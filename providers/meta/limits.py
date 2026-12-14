@@ -6,13 +6,15 @@ Per-account rate limiter to protect Meta accounts from excessive API requests.
 import time
 from collections import deque
 
+from providers.meta.client import MetaAPIError
+
 
 _CALL_HISTORY: dict[str, deque[float]] = {}
 WINDOW_SECONDS = 3600  # 1 hour
 
 
-class RateLimitError(Exception):
-    """Raised when an account reaches its hourly API call limit."""
+class RateLimitError(MetaAPIError):
+    pass
 
 
 def check_and_record(account_id: str, max_calls_per_hour: int = 30) -> None:
@@ -24,10 +26,8 @@ def check_and_record(account_id: str, max_calls_per_hour: int = 30) -> None:
         history.popleft()
 
     if len(history) >= max_calls_per_hour:
-        raise RateLimitError(
-            f"BLOCKED [meta/limits.py]: Rate limit reached for {account_id} "
-            f"({max_calls_per_hour} calls/hour). Wait before retrying."
-        )
+        message = "Meta account API rate limit reached."
+        raise RateLimitError(message)
 
     history.append(now)
 

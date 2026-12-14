@@ -40,6 +40,26 @@ def get_ad_accounts_info() -> list[dict[str, Any]]:
     return fetch_all("ad_accounts_info", order_by="account_name ASC")
 
 
+def get_accounts(*, enabled: bool | None = None) -> list[dict[str, Any]]:
+    filters = {"enabled": enabled} if enabled is not None else None
+    return fetch_all("accounts", filters, "name ASC, account_id ASC")
+
+
+def set_account_enabled(account_id: str, enabled: bool) -> bool:
+    if not fetch_all("accounts", {"account_id": account_id}, limit=1):
+        return False
+    updated_at = _now_iso()
+    run_query(
+        """
+        UPDATE accounts SET enabled = %s, updated_at = %s
+        WHERE account_id = %s
+        """,
+        (enabled, updated_at, account_id),
+        fetch=False,
+    )
+    return True
+
+
 def _upsert_insights(table: str, rows: list[dict[str, Any]]) -> int:
     if not rows:
         return 0
@@ -51,12 +71,17 @@ def upsert_campaigns(campaigns: list[dict[str, Any]]) -> int:
     return _upsert_insights("campaigns", campaigns)
 
 
-def get_campaigns(account_id: str | None = None, status: str | None = None) -> list[dict[str, Any]]:
+def get_campaigns(
+    account_id: str | None = None,
+    status: str | None = None,
+    date_preset: str = "last_7d",
+) -> list[dict[str, Any]]:
     filters = {}
     if account_id and account_id != "ALL":
         filters["account_id"] = account_id
     if status and status != "ALL":
         filters["effective_status"] = status
+    filters["date_preset"] = date_preset
     return fetch_all("campaigns", filters, "spend DESC, name ASC")
 
 
@@ -68,13 +93,32 @@ def upsert_ads_creatives(ads: list[dict[str, Any]]) -> int:
     return _upsert_insights("ads_creatives", ads)
 
 
-def get_ad_sets(account_id: str | None = None) -> list[dict[str, Any]]:
+def get_ad_sets(account_id: str | None = None, date_preset: str = "last_7d") -> list[dict[str, Any]]:
     filters = {"account_id": account_id} if account_id and account_id != "ALL" else None
+    filters = {**(filters or {}), "date_preset": date_preset}
     return fetch_all("ad_sets", filters, "spend DESC, name ASC")
 
 
-def get_ads_creatives(account_id: str | None = None) -> list[dict[str, Any]]:
-    filters = {"account_id": account_id} if account_id and account_id != "ALL" else None
+def get_daily_insights(
+    account_id: str | None,
+    date_start: str,
+    date_stop: str,
+) -> list[dict[str, Any]]:
+    query = "SELECT * FROM daily_ad_insights WHERE date_start >= %s AND date_start <= %s"
+    parameters: list[Any] = [date_start, date_stop]
+    if account_id and account_id != "ALL":
+        query += " AND account_id = %s"
+        parameters.append(account_id)
+    query += " ORDER BY date_start DESC, spend DESC"
+    return run_query(query, parameters)
+
+
+def get_ads_creatives(
+    account_id: str | None = None,
+    date_preset: str = "last_7d",
+) -> list[dict[str, Any]]:
+    filters = {"account_id": account_id} if account_id and account_id != "ALL" else {}
+    filters["date_preset"] = date_preset
     return fetch_all("ads_creatives", filters, "spend DESC, name ASC")
 
 

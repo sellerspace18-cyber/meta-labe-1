@@ -94,6 +94,93 @@ Live MySQL, Meta, and AI provider calls were not part of these checks. They depe
 - Verification result: active module resolution passed; no missing modules. Pylance's workspace-wide import scan still reports legacy `ai` and `data` references in archived files (which remain intentionally unchanged); its `meta` result conflicts with the runtime module-spec check, where `meta.ads` resolves.
 - Secret handling: no `.env` or `accounts.json` was opened.
 
+### Step 9 — restrict reporting to database ads loading
+
+- Removed `build_summary`, `detect_alerts`, `report_bundle`, their helper, and the dependent legacy overview route.
+- Verification command: `python -m compileall -q backend\services\reporting.py backend\routers\ads.py; if ($?) { Write-Output 'reporting and dependent route compilation: PASS' }; python -c "import ast, pathlib; tree=ast.parse(pathlib.Path('backend/services/reporting.py').read_text(encoding='utf-8')); functions=[node.name for node in tree.body if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))]; assert functions == ['load_ads_data'], functions; print('reporting function surface: PASS')"`.
+- Verification result: compilation passed and AST inspection found only `load_ads_data`.
+- Verification command: `rg 'def (build_summary|detect_alerts|report_bundle)|report_bundle\(' backend -g "*.py"`.
+- Verification result: no active backend reporting references to the deleted functions.
+- Secret handling: no `.env` or `accounts.json` was opened.
+
+### Step 10 — restrict FastAPI routes and add structured error handling
+
+- Implemented only `GET /api/health`, `GET /api/status`, `POST /api/emergency-stop`, `GET /api/accounts`, `PATCH /api/accounts/{account_id}/toggle`, `GET /api/ads/campaigns`, `GET /api/ads/adsets`, `GET /api/ads/insights`, `POST /api/ads/sync`, `GET /api/settings`, and `PUT /api/settings`. Disabled the generated docs routes.
+- Error handlers now return the required `{error_code, message}` body; database errors map to 500, Meta auth error #200 to 403, other Meta errors to 502, and emergency-stop refusal to 423. API errors are logged through `logger/`.
+- Verification command: `venv\Scripts\python.exe -m compileall -q backend; if ($?) { Write-Output 'backend compilation: PASS' }`.
+- Verification result: backend compilation passed. The system `python` does not have FastAPI; subsequent API validation used the existing project `venv`.
+- Verification command: `venv\Scripts\python.exe -c "from backend.routers import ads, health, settings; routers=(health.router, ads.router, settings.router); routes=sorted((method, '/api'+route.path) for router in routers for route in router.routes for method in route.methods if method not in {'HEAD','OPTIONS'}); expected=sorted([('GET','/api/health'),('GET','/api/status'),('POST','/api/emergency-stop'),('GET','/api/accounts'),('PATCH','/api/accounts/{account_id}/toggle'),('GET','/api/ads/campaigns'),('GET','/api/ads/adsets'),('GET','/api/ads/insights'),('POST','/api/ads/sync'),('GET','/api/settings'),('PUT','/api/settings')]); assert routes == expected, routes; print('active route inventory: PASS')"`.
+- Verification result: route inventory exactly matches the requested 11 endpoints; FastAPI's included routers are lazy, so inventory was read from the three registered routers.
+- Verification command: `venv\Scripts\python.exe -c "from fastapi.testclient import TestClient; from backend.main import app; response=TestClient(app).get('/api/health'); assert response.status_code == 200 and response.json() == {'status':'ok','service':'meta-lab-api'}, response.text; print('FastAPI TestClient health: PASS (200)')"`.
+- Verification result: health endpoint returned the expected HTTP 200 response.
+- Verification command: `git diff --check; if ($?) { Write-Output 'git diff --check: PASS' }`.
+- Verification result: passed; only Git line-ending normalization warnings were reported.
+- Secret handling: no `.env` or `accounts.json` was opened.
+
+### Step 11 — verify structured API error mapping
+
+- Verification command: a PowerShell here-string piped to `venv\Scripts\python.exe -` used FastAPI `TestClient` and mocks for `/api/ads/sync` (Meta auth error #200 and other Meta error), `/api/accounts` (database query error), and `/api/settings` (invalid secret-setting field).
+- Verification result: all four responses matched the required `{error_code, message}` shape and mapped to 403 `META_AUTH_200`, 502 `META_API_ERR`, 500 `DB_QUERY_ERR`, and 422 `CONFIG_ERR`.
+- The first test mock targeted the service symbol after the router had imported its alias and did not intercept the request; corrected the mock target to `backend.routers.ads.list_accounts`. The corrected verification passed.
+- Secret handling: verification used synthetic error messages only; no `.env` or `accounts.json` was opened.
+
+### Step 12 — reconcile imports and entry point
+
+- Updated root `main.py` to launch `backend.main:app` and refreshed `PROJECT_MAP.md` for the moved layers, supported routes, and run command.
+- Verification command: `venv\Scripts\python.exe -m compileall -q database logger providers backend main.py; if ($?) { Write-Output 'moved application compilation: PASS' }; venv\Scripts\python.exe -c "from backend.main import app; from main import main; print('backend application and root launcher imports: PASS')"`.
+- Verification result: compilation and imports passed.
+- Verification command: `rg '^[ \t]+(from|import) ' backend database logger providers tests main.py config.py -g "*.py"`.
+- Verification result: no imports were found inside functions or blocks.
+- Verification command: `rg '^(from|import) (api|services|meta|data|ai|analysis|bot)(\.|\s|$)' backend database logger providers tests main.py config.py -g "*.py"`.
+- Verification result: no stale active imports were found.
+- Verification command: `git diff --check; if ($?) { Write-Output 'git diff --check: PASS' }; rg 'backend\.main:app' main.py`.
+- Verification result: whitespace check passed and root launcher points to `backend.main:app`.
+- Secret handling: no `.env` or `accounts.json` was opened.
+
+### Step 13 — add endpoint and error-path tests
+
+- Added `tests/test_api.py` with TestClient coverage for all 11 supported endpoints, account/settings validation, structured database and Meta errors, and the persisted emergency-stop sync refusal. External provider and DB boundaries are mocked.
+- Added `pytest>=8.0` to `requirements.txt` because the requested test runner was absent from the existing project environment; installed it with `venv\Scripts\python.exe -m pip install "pytest>=8.0"`.
+- Added `pytest.ini` with `testpaths = tests` so archived legacy tests are not collected as active tests. The initial `venv\Scripts\python.exe -m pytest -q` run collected an archived smoke test with obsolete imports and failed; after limiting discovery to `tests/`, the suite passed.
+- Verification command: `venv\Scripts\python.exe -m compileall -q database logger providers backend; if ($?) { Write-Output 'requested compileall modules: PASS' }`.
+- Verification result: `requested compileall modules: PASS`.
+- Verification command: `venv\Scripts\python.exe -m pytest -q`.
+- Verification result: `17 passed in 4.73s`.
+- Secret handling: tests use synthetic values and mocks; no `.env` or `accounts.json` was opened.
+
+### Step 14 — final required verification
+
+- The first `venv\Scripts\pytest.exe` invocation could not import `backend`; added `pythonpath = .` to `pytest.ini` and reran the executable successfully.
+- Command run: `venv\Scripts\python.exe -m compileall database logger providers backend; if ($?) { Write-Output 'python -m compileall database logger providers backend: PASS'; venv\Scripts\pytest.exe }`.
+- Result: compileall passed; `18 passed in 4.33s`.
+- Command run: `venv\Scripts\uvicorn.exe backend.main:app --port 8001`.
+- Result: Uvicorn started successfully on `127.0.0.1:8001`.
+- Health request command: `$response = Invoke-WebRequest -Uri 'http://127.0.0.1:8001/api/health' -UseBasicParsing; if ($response.StatusCode -ne 200 -or $response.Content -ne '{"status":"ok","service":"meta-lab-api"}') { throw 'Health response did not match expected output.' }; Write-Output ('Live health request: HTTP ' + $response.StatusCode + ' ' + $response.Content); (Get-NetTCPConnection -LocalPort 8001 -State Listen | Select-Object -First 1 -ExpandProperty OwningProcess)`.
+- Health result: `HTTP 200 {"status":"ok","service":"meta-lab-api"}`.
+- Stop command: `Stop-Process -Id 79312; Start-Sleep -Seconds 1; $listener = Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue; if ($listener) { throw 'API port remained in use.' }; Write-Output 'Final Uvicorn process stopped after successful health verification.'`.
+- Stop result: verification server stopped and port 8001 was released.
+- Secret handling: no `.env` or `accounts.json` was opened.
+
+### Step 15 — final source invariants
+
+- Verification command: `venv\Scripts\python.exe -c "import ast, pathlib; from backend.routers import ads, health, settings; routers=(health.router, ads.router, settings.router); routes=sorted((method, '/api'+route.path) for router in routers for route in router.routes for method in route.methods if method not in {'HEAD','OPTIONS'}); assert len(routes)==11, routes; tree=ast.parse(pathlib.Path('backend/services/reporting.py').read_text(encoding='utf-8')); functions=[node.name for node in tree.body if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef))]; assert functions == ['load_ads_data'], functions; print('final route and reporting invariants: PASS')"`.
+- Verification result: exactly 11 API routes and only `load_ads_data` in the reporting service.
+- Verification command: `git diff --check; if ($?) { Write-Output 'final whitespace check: PASS' }; git --no-pager status --short`.
+- Verification result: whitespace passed. Worktree contains the requested Python/backend/database/documentation/test changes; no `frontend/` files changed.
+- Verification command: `rg '^[ \t]+(from|import) |^(from|import) (api|services|meta|data|ai|analysis|bot)(\.|\s|$)' backend database logger providers tests main.py config.py -g "*.py"`.
+- Verification result: no nested imports or stale active package imports.
+
+### Step 8 — move API and sync service into backend
+
+- Command run: `git mv api backend; git mv services backend\services; git mv backend\services\meta_sync.py backend\services\sync_service.py; git --no-pager status --short; Get-ChildItem backend -Name; Get-ChildItem backend\services -Name`.
+- Result: the FastAPI package moved to `backend/`, service modules moved to `backend/services/`, and `meta_sync.py` was renamed `sync_service.py`.
+- Implementation: sync now reads the persistent emergency-stop state, refuses stopped syncs, calls `providers.meta`, and persists provider results via `database/`. Account repository operations now use MySQL; status and stop operations use `get_system_state`/`set_system_state`.
+- Verification command: `python -m compileall -q database providers backend\services; if ($?) { Write-Output 'database, providers, and backend service compilation: PASS' }; python -c "from backend.services.sync_service import sync_enabled_accounts; from database.repo import get_system_state, set_system_state; print('moved service imports: PASS')"`.
+- Verification result: compilation and moved service imports passed.
+- Verification command: `git diff --check; if ($?) { Write-Output 'git diff --check: PASS' }`.
+- Verification result: passed after removing an extra blank line found on the first check. Git emitted line-ending normalization warnings only.
+- Secret handling: no `.env` or `accounts.json` was opened.
+
 ### Step 4 — persist emergency-stop state
 
 - Schema change: added MySQL `system_state` with the requested `key`, `value`, and `updated_at` columns. The inspected schema did not contain an `accounts` table, so added one with `account_id`, `name`, `enabled`, `rate_limit_per_hour`, and `updated_at` to support the requested account import while preserving enabled state.
@@ -223,3 +310,14 @@ except Exception:
     raise SystemExit(1)
 '@ | python -
 ```
+
+### Step 7 — move Meta providers
+
+- Command run: `New-Item -ItemType Directory -Force providers | Out-Null; git mv meta providers\meta; git --no-pager status --short; Get-ChildItem providers\meta -Name`.
+- Result: `git mv` moved `meta/__init__.py`, `ads.py`, `client.py`, and `limits.py` under `providers/meta/`.
+- Provider updates: added `providers/__init__.py`; moved all active provider imports to `providers.meta`; added typed `MetaAuthError`/`MetaAPIError` with logger reporting; removed the unused discovery and Meta write methods.
+- Verification command: `python -m compileall -q providers; if ($?) { Write-Output 'provider compilation: PASS' }`.
+- Verification result: `provider compilation: PASS`.
+- Verification commands: `rg 'from (database|backend)(\.|\s|$)|import (database|backend)(\.|\s|$)' providers -g "*.py"` and `rg 'from meta\.|import meta\.' providers -g "*.py"`.
+- Verification results: no provider imports of database/backend or the old top-level `meta` package.
+- Secret handling: no `.env` or `accounts.json` was opened.

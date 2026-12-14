@@ -1,0 +1,265 @@
+"""API contract and error-mapping tests without MySQL or live Meta calls."""
+
+from unittest.mock import Mock
+
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import app
+from database import DatabaseError
+from logger import ErrorCode
+from providers.meta.client import MetaAPIError, MetaAuthError, meta_get
+
+
+@pytest.fixture
+def client() -> TestClient:
+    return TestClient(app)
+
+
+def test_health(client: TestClient) -> None:
+    response = client.get("/api/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "service": "meta-lab-api"}
+
+
+def test_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "backend.routers.health.application_status",
+        lambda **_: {
+            "safety_mode": "READ_ONLY",
+            "configured_safety_mode": "READ_ONLY",
+            "emergency_stop": False,
+            "database": {"connected": True, "campaign_rows": 2},
+            "secrets": {"meta_ads_token": False},
+        },
+    )
+    response = client.get("/api/status")
+    assert response.status_code == 200
+    assert response.json()["emergency_stop"] is False
+
+
+def test_emergency_stop_persists_state(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    persist = Mock()
+    monkeypatch.setattr("backend.services.health.set_system_state", persist)
+    response = client.post("/api/emergency-stop")
+    assert response.status_code == 200
+    assert response.json() == {"emergency_stop": True, "safety_mode": "READ_ONLY"}
+    persist.assert_called_once_with("emergency_stop", "true")
+
+
+def test_get_accounts(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows = [{"account_id": "act_test", "name": "Test", "enabled": False}]
+    monkeypatch.setattr("backend.routers.ads.list_accounts", lambda: rows)
+    response = client.get("/api/accounts")
+    assert response.status_code == 200
+    assert response.json() == {"accounts": rows}
+
+
+def test_toggle_account(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    toggle = Mock(return_value={"account_id": "act_test", "enabled": True})
+    monkeypatch.setattr("backend.routers.ads.toggle_account", toggle)
+    response = client.patch(
+        "/api/accounts/act_test/toggle",
+        json={"enabled": True},
+    )
+    assert response.status_code == 200
+    assert response.json() == {"account_id": "act_test", "enabled": True}
+    toggle.assert_called_once_with("act_test", True)
+
+
+def test_toggle_missing_account_is_structured(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("backend.routers.ads.toggle_account", lambda *_: None)
+    response = client.patch(
+        "/api/accounts/missing/toggle",
+        json={"enabled": False},
+    )
+    assert response.status_code == 404
+    assert set(response.json()) == {"error_code", "message"}
+
+
+def test_campaigns_filters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    loader = Mock(return_value={"campaigns": [{"campaign_id": "c1"}]})
+    monkeypatch.setattr("backend.routers.ads.load_ads_data", loader)
+    response = client.get(
+        "/api/ads/campaigns",
+        params={"date_preset": "yesterday", "account_id": "act_test", "status": "ACTIVE"},
+    )
+    assert response.status_code == 200
+    assert response.json() == [{"campaign_id": "c1"}]
+    loader.assert_called_once_with(
+        date_preset="yesterday",
+        account_id="act_test",
+        status="ACTIVE",
+    )
+
+
+def test_adsets_filters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    loader = Mock(return_value={"ad_sets": [{"ad_set_id": "s1"}]})
+    monkeypatch.setattr("backend.routers.ads.load_ads_data", loader)
+    response = client.get(
+        "/api/ads/adsets",
+        params={"date_preset": "last_30d", "account_id": "act_test"},
+    )
+    assert response.status_code == 200
+    assert response.json() == [{"ad_set_id": "s1"}]
+    loader.assert_called_once_with(date_preset="last_30d", account_id="act_test")
+
+
+def test_insights_filters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    query = Mock(return_value=[{"ad_id": "a1"}])
+    monkeypatch.setattr("backend.routers.ads.get_daily_insights", query)
+    response = client.get(
+        "/api/ads/insights",
+        params={
+            "date_preset": "last_7d",
+            "account_id": "act_test",
+            "date_start": "2026-01-03",
+            "date_stop": "2026-01-08",
+        },
+    )
+    assert response.status_code == 200
+    assert response.json() == [{"ad_id": "a1"}]
+    query.assert_called_once_with("act_test", "2026-01-03", "2026-01-08")
+
+
+def test_insights_rejects_invalid_range(client: TestClient) -> None:
+    response = client.get(
+        "/api/ads/insights",
+        params={"date_start": "2026-01-08", "date_stop": "2026-01-03"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "CONFIG_ERR"
+
+
+def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("backend.services.sync_service.config.reload_config", lambda: None)
+    monkeypatch.setattr("backend.services.sync_service.get_system_state", lambda *_: "false")
+    monkeypatch.setattr(
+        "backend.services.sync_service.enabled_accounts",
+        lambda: [{"account_id": "act_test", "name": "Test", "rate_limit_per_hour": 10}],
+    )
+    provider = Mock(return_value={
+        "account": {"account_id": "act_test", "name": "Test"},
+        "campaigns": [{"campaign_id": "c1"}],
+        "ad_sets": [],
+        "ads": [],
+        "daily_insights": [],
+        "platform_insights": [],
+        "audience_insights": [],
+        "account_name": "Test",
+    })
+    monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", provider)
+    monkeypatch.setattr("backend.services.sync_service.upsert_ad_account_info", Mock())
+    monkeypatch.setattr("backend.services.sync_service.upsert_campaigns", Mock(return_value=1))
+    monkeypatch.setattr("backend.services.sync_service.upsert_ad_sets", Mock())
+    monkeypatch.setattr("backend.services.sync_service.upsert_ads_creatives", Mock())
+    monkeypatch.setattr("backend.services.sync_service.upsert_rows", Mock())
+    monkeypatch.setattr("backend.services.sync_service.add_log", Mock())
+
+    response = client.post("/api/ads/sync", params={"date_preset": "yesterday"})
+    assert response.status_code == 200
+    assert response.json()["accounts_synced"] == 1
+    assert response.json()["campaigns_saved"] == 1
+    provider.assert_called_once()
+
+
+def test_sync_refuses_when_emergency_stop_is_persisted(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("backend.services.sync_service.config.reload_config", lambda: None)
+    monkeypatch.setattr("backend.services.sync_service.get_system_state", lambda *_: "true")
+    fetch = Mock()
+    monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", fetch)
+    response = client.post("/api/ads/sync")
+    assert response.status_code == 423
+    assert response.json() == {
+        "error_code": "CONFIG_ERR",
+        "message": "Meta sync is blocked while emergency stop is active.",
+    }
+    fetch.assert_not_called()
+
+
+def test_settings_get_and_put(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    status = {
+        "safety_mode": "READ_ONLY",
+        "emergency_stop": False,
+        "secrets": {"meta_ads_token": False},
+    }
+    values = {
+        "DEFAULT_DATE_PRESET": "last_7d",
+        "ALERT_MAX_CPA": 25.0,
+        "ALERT_MIN_SPEND": 0.0,
+        "ALERT_MAX_FREQUENCY": 3.0,
+        "LOW_DATA_CLICKS": 20,
+    }
+    monkeypatch.setattr("backend.routers.settings.application_status", lambda **_: status)
+    monkeypatch.setattr("backend.routers.settings.operational_settings", lambda: values)
+    get_response = client.get("/api/settings")
+    assert get_response.status_code == 200
+    assert get_response.json()["secret_status"] == {"meta_ads_token": False}
+    assert "meta_ads_token" not in get_response.json()
+
+    update = Mock(return_value={**values, "ALERT_MAX_CPA": 30.0})
+    monkeypatch.setattr("backend.routers.settings.update_operational_settings", update)
+    put_response = client.put("/api/settings", json={"alert_max_cpa": 30})
+    assert put_response.status_code == 200
+    assert put_response.json()["alert_max_cpa"] == 30.0
+    update.assert_called_once_with({"ALERT_MAX_CPA": 30.0})
+
+
+def test_settings_reject_secret_fields(client: TestClient) -> None:
+    response = client.put("/api/settings", json={"meta_ads_token": "synthetic-token"})
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "CONFIG_ERR"
+    assert "synthetic-token" not in response.text
+
+
+def test_meta_error_200_is_typed_and_redacted(monkeypatch: pytest.MonkeyPatch) -> None:
+    provider_token = "synthetic-provider-token"
+    logged = Mock()
+
+    class ErrorResponse:
+        ok = False
+        status_code = 400
+
+        def json(self) -> dict[str, object]:
+            return {"error": {"code": 200, "message": f"Invalid token: {provider_token}"}}
+
+    monkeypatch.setattr("providers.meta.client.config.reload_config", lambda: None)
+    monkeypatch.setattr("providers.meta.client.requests.get", lambda *_, **__: ErrorResponse())
+    monkeypatch.setattr("providers.meta.client.log_error", logged)
+    with pytest.raises(MetaAuthError) as error:
+        meta_get("me", provider_token)
+    assert error.value.error_code == "META_AUTH_200"
+    assert provider_token not in str(error.value)
+    assert provider_token not in repr(logged.call_args)
+
+
+@pytest.mark.parametrize(
+    ("error", "status_code", "error_code"),
+    [
+        (MetaAuthError("authorization rejected", code=200), 403, "META_AUTH_200"),
+        (MetaAPIError("provider unavailable"), 502, "META_API_ERR"),
+        (DatabaseError(ErrorCode.DB_QUERY_ERR, "database query failed"), 500, "DB_QUERY_ERR"),
+    ],
+)
+def test_errors_are_structured(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+    status_code: int,
+    error_code: str,
+) -> None:
+    if isinstance(error, DatabaseError):
+        monkeypatch.setattr("backend.routers.ads.list_accounts", Mock(side_effect=error))
+        response = client.get("/api/accounts")
+    else:
+        monkeypatch.setattr("backend.routers.ads.sync_enabled_accounts", Mock(side_effect=error))
+        response = client.post("/api/ads/sync")
+    assert response.status_code == status_code
+    assert response.json()["error_code"] == error_code
+    assert set(response.json()) == {"error_code", "message"}

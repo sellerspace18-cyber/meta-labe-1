@@ -7,18 +7,32 @@ Enforces safety modes (READ_ONLY, DRY_RUN, LIVE) and EMERGENCY_STOP.
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
+
 import requests
 import config
+from logger import ErrorCode, log_error
 
 REQUEST_TIMEOUT_SEC = 15
 
 
-class MetaClientError(Exception):
-    """Clear error raised when Meta API communication fails or is blocked by safety rules."""
-
-    def __init__(self, message: str, code: str | int | None = None) -> None:
-        super().__init__(message)
+class MetaProviderError(Exception):
+    def __init__(self, message: str, *, code: str | int | None = None) -> None:
         self.code = code
+        self.error_code = ErrorCode.META_API_ERR.value
+        log_error(ErrorCode.META_API_ERR, "providers.meta", message)
+        super().__init__(message)
+
+
+class MetaAuthError(MetaProviderError):
+    def __init__(self, message: str, *, code: str | int | None = None) -> None:
+        self.code = code
+        self.error_code = ErrorCode.META_AUTH_200.value
+        log_error(ErrorCode.META_AUTH_200, "providers.meta", message)
+        Exception.__init__(self, message)
+
+
+class MetaAPIError(MetaProviderError):
+    pass
 
 
 def _base_url() -> str:
@@ -44,9 +58,7 @@ def _safe_message(message: str, *additional_secrets: str) -> str:
 
 def _get_headers(token: str) -> dict[str, str]:
     if not token:
-        raise MetaClientError(
-            "ERROR [meta/client.py]: Meta token is empty in .env."
-        )
+        raise MetaAPIError("Meta access is not configured.")
     return {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
@@ -64,18 +76,16 @@ def meta_get(endpoint: str, token: str, params: dict[str, Any] | None = None) ->
             params=params or {},
             timeout=REQUEST_TIMEOUT_SEC,
         )
-    except requests.RequestException as exc:
-        raise MetaClientError(
-            f"ERROR [meta/client.py]: Network error ({type(exc).__name__})."
-        ) from exc
+    except requests.RequestException:
+        raise MetaAPIError("Meta request failed.") from None
 
     try:
         data = response.json()
-    except ValueError as exc:
-        raise MetaClientError(
-            f"ERROR [meta/client.py]: Invalid JSON response (HTTP {response.status_code})."
-        ) from exc
+    except ValueError:
+        raise MetaAPIError(f"Meta returned an invalid response (HTTP {response.status_code}).") from None
 
+    if not isinstance(data, dict):
+        raise MetaAPIError("Meta returned an invalid response.")
     if not response.ok or "error" in data:
         err = data.get("error", {})
         msg = _safe_message(
@@ -83,11 +93,12 @@ def meta_get(endpoint: str, token: str, params: dict[str, Any] | None = None) ->
             token,
         )
         code = err.get("code", "unknown")
-        raise MetaClientError(f"ERROR [meta/client.py]: Meta API error (code {code}): {msg}", code=code)
+        message = f"Meta API error: {msg}"
+        if str(code) == "200":
+            raise MetaAuthError(message, code=code)
+        raise MetaAPIError(message, code=code)
 
     return data
-
-
 def meta_get_all(
     endpoint: str,
     token: str,
@@ -109,7 +120,7 @@ def meta_get_all(
         if not next_url:
             return rows
         if next_url in seen_next_urls:
-            raise MetaClientError("ERROR [meta/client.py]: Repeated pagination URL received.")
+            raise MetaAPIError("Meta returned a repeated pagination URL.")
         seen_next_urls.add(next_url)
 
         parsed = urlsplit(next_url)
@@ -120,9 +131,7 @@ def meta_get_all(
             or parsed.netloc.lower() != expected.netloc.lower()
             or not parsed.path.startswith(version_prefix)
         ):
-            raise MetaClientError(
-                "ERROR [meta/client.py]: Refusing pagination outside the configured Graph API."
-            )
+            raise MetaAPIError("Meta returned a pagination URL outside the configured Graph API.")
 
         current_endpoint = parsed.path[len(version_prefix):]
         current_params = {
@@ -130,48 +139,4 @@ def meta_get_all(
             for key, values in parse_qs(parsed.query, keep_blank_values=True).items()
             if key.lower() != "access_token" and values
         }
-
-
-def meta_post(endpoint: str, token: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """
-    Protected POST request to Meta Graph API.
-    Blocked in READ_ONLY or EMERGENCY_STOP. Simulated in DRY_RUN.
-    """
-    config.reload_config()
-    mode = config.get_effective_mode()
-
-    if mode == "READ_ONLY":
-        raise MetaClientError(
-            "BLOCKED [meta/client.py]: Write action blocked because mode is READ_ONLY or EMERGENCY_STOP is ON."
-        )
-
-    if mode == "DRY_RUN":
-        return {"dry_run": True, "endpoint": endpoint, "status": "simulated"}
-
-    config.reload_config()
-    url = f"{_base_url()}/{endpoint.lstrip('/')}"
-    try:
-        response = requests.post(
-            url,
-            headers=_get_headers(token),
-            json=payload,
-            timeout=REQUEST_TIMEOUT_SEC,
-        )
-        data = response.json()
-    except (requests.RequestException, ValueError) as exc:
-        raise MetaClientError(
-            f"ERROR [meta/client.py]: POST failed ({type(exc).__name__})."
-        ) from exc
-
-    if not response.ok or "error" in data:
-        err = data.get("error", {})
-        msg = _safe_message(
-            str(err.get("message", f"HTTP {response.status_code}")),
-            token,
-        )
-        code = err.get("code", "unknown")
-        raise MetaClientError(f"ERROR [meta/client.py]: Meta API error (code {code}): {msg}")
-
-    return data
-
 

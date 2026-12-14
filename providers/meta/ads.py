@@ -8,8 +8,8 @@ from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 import config
-from meta.client import MetaClientError, meta_get, meta_get_all
-from meta.limits import RateLimitError, check_and_record
+from providers.meta.client import MetaAPIError, meta_get, meta_get_all
+from providers.meta.limits import RateLimitError, check_and_record
 
 DATE_PRESETS = {"today", "yesterday", "last_7d", "last_30d"}
 CAMPAIGN_FIELDS = (
@@ -185,62 +185,19 @@ def _action_value(actions: Any, action_type: str = "video_view") -> int:
     ))
 
 
-def discover_ad_accounts() -> list[dict[str, Any]]:
-    """Read and sanitize accessible ad account metadata from Meta."""
-    config.reload_config()
-    if not config.META_ADS_TOKEN:
-        raise MetaClientError("ERROR [meta/ads.py]: META_ADS_TOKEN is empty in .env.")
-    before_request = lambda: check_and_record("meta_account_discovery")
-    discovered = meta_get_all(
-        "me/adaccounts",
-        config.META_ADS_TOKEN,
-        params={"fields": ACCOUNT_FIELDS, "limit": 100},
-        before_request=before_request,
-    )
-    return [
-        {
-            **account,
-            "name": _safe_content(account.get("name") or ""),
-            "business_name": _safe_content(account.get("business_name") or ""),
-        }
-        for account in discovered
-    ]
-
-
-def discover_pages() -> list[dict[str, Any]]:
-    """Read accessible pages; missing page permissions are an expected empty result."""
-    config.reload_config()
-    if not config.META_PAGE_TOKEN and not config.META_ADS_TOKEN:
-        return []
-    token = config.META_ADS_TOKEN or config.META_PAGE_TOKEN
-    try:
-        return meta_get_all(
-            "me/accounts",
-            token,
-            params={"fields": "id,name,category,fan_count", "limit": 100},
-            before_request=lambda: check_and_record("meta_account_discovery"),
-        )
-    except MetaClientError as exc:
-        if str(exc.code) in {"10", "200"}:
-            return []
-        raise
-
-
 def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> dict[str, Any]:
     """Fetch and normalize an account's Meta data without writing application storage."""
     config.reload_config()
     if date_preset not in DATE_PRESETS:
-        raise MetaClientError(f"ERROR [meta/ads.py]: Unsupported date preset: {date_preset}.")
+        raise MetaAPIError("Unsupported date preset.")
 
     token = config.META_ADS_TOKEN
     if not token:
-        raise MetaClientError("ERROR [meta/ads.py]: META_ADS_TOKEN is empty in .env.")
+        raise MetaAPIError("Meta ads access is not configured.")
 
     raw_id = str(account.get("id", ""))
     if not raw_id or "REPLACE_WITH" in raw_id:
-        raise MetaClientError(
-            "ERROR [meta/ads.py]: Set a real Ad Account ID in accounts.json first."
-        )
+        raise MetaAPIError("A valid ad account ID is required.")
 
     account_id = _normalize_account_id(raw_id)
     account_name = str(account.get("name", account_id))

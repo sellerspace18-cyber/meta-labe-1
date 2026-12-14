@@ -7,7 +7,7 @@ import config
 
 def main() -> None:
     config.reload_config()
-    uvicorn.run("api.main:app", host=config.API_HOST, port=config.API_PORT)
+    uvicorn.run("backend.main:app", host=config.API_HOST, port=config.API_PORT)
 
 
 if __name__ == "__main__":
