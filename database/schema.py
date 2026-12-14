@@ -4,6 +4,30 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
+    "accounts": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS accounts (
+                account_id VARCHAR(64) PRIMARY KEY,
+                name VARCHAR(255) NOT NULL,
+                enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                rate_limit_per_hour INT UNSIGNED NOT NULL DEFAULT 30,
+                updated_at VARCHAR(64) NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": ("account_id", "name", "enabled", "rate_limit_per_hour", "updated_at"),
+        "primary_key": ("account_id",),
+    },
+    "system_state": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS system_state (
+                `key` VARCHAR(100) PRIMARY KEY,
+                `value` TEXT NOT NULL,
+                updated_at VARCHAR(64) NOT NULL
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": ("key", "value", "updated_at"),
+        "primary_key": ("key",),
+    },
     "ad_accounts_info": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS ad_accounts_info (
@@ -271,46 +295,6 @@ TABLES: dict[str, dict[str, Any]] = {
         """,
         "columns": ("setting_key", "setting_value", "updated_at"),
         "primary_key": ("setting_key",),
-    },
-    "ai_usage": {
-        "create_sql": """
-            CREATE TABLE IF NOT EXISTS ai_usage (
-                month_key VARCHAR(7) PRIMARY KEY,
-                estimated_cost_usd DECIMAL(14, 8) NOT NULL DEFAULT 0,
-                updated_at VARCHAR(64) NOT NULL
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        """,
-        "columns": ("month_key", "estimated_cost_usd", "updated_at"),
-        "primary_key": ("month_key",),
-        "modify_columns": {
-            "estimated_cost_usd": (
-                "decimal(14,8)",
-                "ALTER TABLE ai_usage MODIFY estimated_cost_usd DECIMAL(14,8) NOT NULL DEFAULT 0",
-            ),
-        },
-    },
-    "ai_usage_logs": {
-        "create_sql": """
-            CREATE TABLE IF NOT EXISTS ai_usage_logs (
-                id BIGINT AUTO_INCREMENT PRIMARY KEY,
-                provider VARCHAR(32) NOT NULL,
-                model VARCHAR(128) NOT NULL,
-                task_name VARCHAR(128) NOT NULL,
-                prompt_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                completion_tokens BIGINT UNSIGNED NOT NULL DEFAULT 0,
-                estimated_cost_usd DECIMAL(14, 8) NOT NULL DEFAULT 0,
-                status VARCHAR(32) NOT NULL,
-                summary VARCHAR(512) NOT NULL DEFAULT '',
-                created_at VARCHAR(64) NOT NULL,
-                INDEX idx_ai_usage_logs_created_at (created_at)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        """,
-        "columns": (
-            "id", "provider", "model", "task_name", "prompt_tokens",
-            "completion_tokens", "estimated_cost_usd", "status", "summary",
-            "created_at",
-        ),
-        "primary_key": ("id",),
     },
     "logs": {
         "create_sql": """

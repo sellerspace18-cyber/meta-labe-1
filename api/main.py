@@ -4,7 +4,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 import config
-from api.routers import ads, ai, analysis, health, settings, webhooks
+from api.routers import ads, health, settings
 
 config.reload_config()
 
@@ -22,7 +22,4 @@ app.add_middleware(
 )
 app.include_router(health.router, prefix="/api")
 app.include_router(ads.router, prefix="/api")
-app.include_router(analysis.router, prefix="/api")
-app.include_router(ai.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
-app.include_router(webhooks.router, prefix="/api")

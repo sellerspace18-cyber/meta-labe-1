@@ -4,8 +4,8 @@ from datetime import datetime, timezone
 from typing import Any
 
 import config
-from data.database import upsert_rows
-from data.repo import add_log, upsert_ad_sets, upsert_ad_account_info, upsert_ads_creatives, upsert_campaigns
+from database.database import upsert_rows
+from database.repo import add_log, upsert_ad_sets, upsert_ad_account_info, upsert_ads_creatives, upsert_campaigns
 from meta.ads import discover_ad_accounts as fetch_discovered_ad_accounts
 from meta.ads import fetch_ad_account
 from services.accounts import add_discovered_ad_accounts, enabled_ad_accounts

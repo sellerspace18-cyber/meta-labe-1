@@ -1,0 +1,428 @@
+"""Validated MySQL connections and generic database operations."""
+
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, NoReturn
+
+import mysql.connector
+from mysql.connector import Error as MySQLError
+
+import config
+from database import DatabaseError
+from database.schema import TABLES
+from logger import ErrorCode, log_error
+
+
+def _connect(*, use_database: bool = True):
+    try:
+        config.reload_config()
+    except Exception:
+        _raise_database_error(
+            ErrorCode.CONFIG_ERR,
+            "database",
+            "Database configuration could not be loaded.",
+        )
+    options: dict[str, Any] = {
+        "host": config.MYSQL_HOST,
+        "port": config.MYSQL_PORT,
+        "user": config.MYSQL_USER,
+        "password": config.MYSQL_PASSWORD,
+        "charset": "utf8mb4",
+    }
+    if use_database:
+        options["database"] = config.MYSQL_DATABASE
+    try:
+        return mysql.connector.connect(**options)
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_CONN_ERR,
+            "database",
+            "MySQL connection failed.",
+        )
+
+
+def init_db() -> None:
+    """Create the configured database and registered tables when requested."""
+    try:
+        config.reload_config()
+    except Exception:
+        _raise_database_error(
+            ErrorCode.CONFIG_ERR,
+            "database",
+            "Database configuration could not be loaded.",
+        )
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", config.MYSQL_DATABASE):
+        _raise_database_error(
+            ErrorCode.CONFIG_ERR,
+            "database",
+            "MYSQL_DATABASE must be a simple database identifier.",
+        )
+
+    connection = _connect(use_database=False)
+    try:
+        cursor = _cursor(connection)
+        try:
+            cursor.execute(
+                f"CREATE DATABASE IF NOT EXISTS `{config.MYSQL_DATABASE}` "
+                "CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci"
+            )
+            connection.commit()
+        finally:
+            _close_cursor(cursor)
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL database initialization failed.",
+        )
+    finally:
+        _close_connection(connection)
+
+    connection = _connect()
+    try:
+        cursor = _cursor(connection)
+        try:
+            for table, specification in TABLES.items():
+                cursor.execute(specification["create_sql"])
+                added_columns = specification.get("add_columns", {})
+                modified_columns = specification.get("modify_columns", {})
+                if not added_columns and not modified_columns:
+                    continue
+
+                cursor.execute(f"SHOW COLUMNS FROM `{table}`")
+                existing_columns = {
+                    str(row[0]): str(row[1]).lower()
+                    for row in cursor.fetchall()
+                }
+                for column, statement in added_columns.items():
+                    if column not in existing_columns:
+                        cursor.execute(statement)
+                for column, (expected_type, statement) in modified_columns.items():
+                    if existing_columns.get(column) != expected_type:
+                        cursor.execute(statement)
+            connection.commit()
+        finally:
+            _close_cursor(cursor)
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL schema initialization failed.",
+        )
+    finally:
+        _close_connection(connection)
+
+    _import_accounts_json_once()
+
+
+def _import_accounts_json_once() -> None:
+    if not config.ACCOUNTS_FILE.is_file():
+        return
+
+    connection = _connect()
+    try:
+        cursor = _cursor(connection, dictionary=True)
+        try:
+            now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+            cursor.execute(
+                """
+                INSERT IGNORE INTO system_state (`key`, `value`, updated_at)
+                VALUES (%s, %s, %s)
+                """,
+                ("accounts_json_imported", "pending", now),
+            )
+            cursor.execute(
+                "SELECT `value` FROM system_state WHERE `key` = %s FOR UPDATE",
+                ("accounts_json_imported",),
+            )
+            state = cursor.fetchone()
+            if not state or state["value"] != "pending":
+                connection.commit()
+                return
+
+            cursor.execute("SELECT account_id FROM accounts LIMIT 1 FOR UPDATE")
+            if cursor.fetchone():
+                cursor.execute(
+                    """
+                    UPDATE system_state SET `value` = %s, updated_at = %s
+                    WHERE `key` = %s
+                    """,
+                    ("skipped_non_empty", now, "accounts_json_imported"),
+                )
+                connection.commit()
+                return
+
+            with config.ACCOUNTS_FILE.open("r", encoding="utf-8") as account_file:
+                data = json.load(account_file)
+            if not isinstance(data, dict) or not isinstance(data.get("ad_accounts", []), list):
+                raise ValueError("Account configuration must contain an ad_accounts list.")
+
+            accounts = []
+            for account in data.get("ad_accounts", []):
+                if not isinstance(account, dict):
+                    raise ValueError("Each imported account must be an object.")
+                account_id = str(account.get("id") or "").strip()
+                if not account_id:
+                    continue
+                enabled = account.get("enabled", False)
+                rate_limit = account.get("rate_limit_per_hour", 30)
+                if not isinstance(enabled, bool) or isinstance(rate_limit, bool):
+                    raise ValueError("Imported account settings have invalid types.")
+                rate_limit = int(rate_limit)
+                if rate_limit < 1:
+                    raise ValueError("Imported account rate limits must be positive.")
+                accounts.append((
+                    account_id,
+                    str(account.get("name") or account_id),
+                    enabled,
+                    rate_limit,
+                    now,
+                ))
+
+            if accounts:
+                cursor.executemany(
+                    """
+                    INSERT INTO accounts
+                        (account_id, name, enabled, rate_limit_per_hour, updated_at)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    accounts,
+                )
+            cursor.execute(
+                """
+                UPDATE system_state SET `value` = %s, updated_at = %s
+                WHERE `key` = %s
+                """,
+                ("imported", now, "accounts_json_imported"),
+            )
+            connection.commit()
+        except MySQLError:
+            _rollback(connection)
+            _raise_database_error(
+                ErrorCode.DB_QUERY_ERR,
+                "database",
+                "MySQL account import failed.",
+            )
+        except (OSError, json.JSONDecodeError, TypeError, ValueError):
+            _rollback(connection)
+            _raise_database_error(
+                ErrorCode.CONFIG_ERR,
+                "database",
+                "The account configuration could not be imported.",
+            )
+        except Exception:
+            _rollback(connection)
+            _raise_database_error(
+                ErrorCode.INTERNAL_ERR,
+                "database",
+                "An unexpected error occurred during account import.",
+            )
+        finally:
+            _close_cursor(cursor)
+    finally:
+        _close_connection(connection)
+
+
+def fetch_all(
+    table: str,
+    filters: dict[str, Any] | None = None,
+    order_by: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    specification = TABLES.get(table)
+    if specification is None:
+        raise ValueError(f"Unknown table: {table}")
+    allowed_columns = set(specification["columns"])
+    row_filters = filters or {}
+    if not row_filters.keys() <= allowed_columns:
+        raise ValueError("Filter contains an unknown column.")
+
+    query = f"SELECT * FROM `{table}`"
+    parameters: list[Any] = []
+    if row_filters:
+        clauses = []
+        for column, value in row_filters.items():
+            if value is None:
+                clauses.append(f"`{column}` IS NULL")
+            else:
+                clauses.append(f"`{column}` = %s")
+                parameters.append(value)
+        query += " WHERE " + " AND ".join(clauses)
+
+    if order_by:
+        order_terms = []
+        for term in order_by.split(","):
+            parts = term.strip().split()
+            if not parts or parts[0] not in allowed_columns or len(parts) > 2:
+                raise ValueError("Order contains an unknown column or direction.")
+            direction = parts[1].upper() if len(parts) == 2 else "ASC"
+            if direction not in {"ASC", "DESC"}:
+                raise ValueError("Invalid order direction.")
+            order_terms.append(f"`{parts[0]}` {direction}")
+        query += " ORDER BY " + ", ".join(order_terms)
+
+    if limit is not None:
+        if isinstance(limit, bool) or int(limit) < 0:
+            raise ValueError("Limit must be non-negative.")
+        query += " LIMIT %s"
+        parameters.append(int(limit))
+    return run_query(query, parameters)
+
+
+def insert_row(table: str, data: dict[str, Any]) -> int:
+    specification = TABLES.get(table)
+    if specification is None or not data or not data.keys() <= set(specification["columns"]):
+        raise ValueError("Unknown table or invalid row columns.")
+    columns = list(data)
+    values = [_database_value(data[column]) for column in columns]
+    placeholders = ", ".join(["%s"] * len(columns))
+    column_names = ", ".join(f"`{column}`" for column in columns)
+    query = f"INSERT INTO `{table}` ({column_names}) VALUES ({placeholders})"
+    return run_query(query, values, fetch=False)
+
+
+def upsert_rows(table: str, rows: list[dict[str, Any]]) -> int:
+    specification = TABLES.get(table)
+    if specification is None:
+        raise ValueError(f"Unknown table: {table}")
+    allowed_columns = set(specification["columns"])
+    if any(not row or not row.keys() <= allowed_columns for row in rows):
+        raise ValueError("Row contains an unknown column.")
+    if not rows:
+        return 0
+
+    init_db()
+    connection = _connect()
+    try:
+        cursor = _cursor(connection)
+        try:
+            primary_key = specification.get("primary_key", ())
+            for row in rows:
+                columns = list(row)
+                values = [_database_value(row[column]) for column in columns]
+                column_names = ", ".join(f"`{column}`" for column in columns)
+                placeholders = ", ".join(["%s"] * len(columns))
+                query = f"INSERT INTO `{table}` ({column_names}) VALUES ({placeholders})"
+                if primary_key and all(column in row for column in primary_key):
+                    updates = [column for column in columns if column not in primary_key]
+                    if not updates:
+                        updates = list(primary_key)
+                    query += " ON DUPLICATE KEY UPDATE " + ", ".join(
+                        f"`{column}`=VALUES(`{column}`)" for column in updates
+                    )
+                cursor.execute(query, values)
+            connection.commit()
+            return len(rows)
+        except MySQLError:
+            _rollback(connection)
+            _raise_database_error(
+                ErrorCode.DB_QUERY_ERR,
+                "database",
+                "MySQL upsert failed.",
+            )
+        except Exception:
+            _rollback(connection)
+            _raise_database_error(
+                ErrorCode.INTERNAL_ERR,
+                "database",
+                "An unexpected error occurred during MySQL upsert.",
+            )
+        finally:
+            _close_cursor(cursor)
+    finally:
+        _close_connection(connection)
+
+
+def run_query(
+    sql: str,
+    params: tuple[Any, ...] | list[Any] | None = None,
+    *,
+    fetch: bool = True,
+) -> Any:
+    """Execute a parameterized query against the configured MySQL database."""
+    init_db()
+    connection = _connect()
+    try:
+        cursor = _cursor(connection, dictionary=fetch)
+        try:
+            cursor.execute(sql, params or ())
+            if fetch and cursor.with_rows:
+                return cursor.fetchall()
+            if not cursor.with_rows:
+                connection.commit()
+            return cursor.rowcount
+        except MySQLError:
+            _raise_database_error(
+                ErrorCode.DB_QUERY_ERR,
+                "database",
+                "MySQL query failed.",
+            )
+        finally:
+            _close_cursor(cursor)
+    finally:
+        _close_connection(connection)
+
+
+def _database_value(value: Any) -> Any:
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, separators=(",", ":"))
+    return value
+
+
+def _rollback(connection: Any) -> None:
+    try:
+        connection.rollback()
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL transaction rollback failed.",
+        )
+
+
+def _cursor(connection: Any, **options: Any) -> Any:
+    try:
+        return connection.cursor(**options)
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL cursor creation failed.",
+        )
+
+
+def _close_cursor(cursor: Any) -> None:
+    try:
+        cursor.close()
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL cursor close failed.",
+        )
+
+
+def _close_connection(connection: Any) -> None:
+    try:
+        connection.close()
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_CONN_ERR,
+            "database",
+            "MySQL connection close failed.",
+        )
+
+
+def _raise_database_error(
+    error_code: ErrorCode,
+    module: str,
+    message: str,
+) -> NoReturn:
+    log_error(error_code, module, message)
+    raise DatabaseError(error_code, message) from None
+
+
+if __name__ == "__main__":
+    init_db()
+    print("MySQL schema is ready.")

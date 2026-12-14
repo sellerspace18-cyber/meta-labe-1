@@ -3,7 +3,7 @@
 from typing import Any
 
 import config
-from data.repo import get_database_overview
+from database.repo import get_database_overview
 
 
 def application_status(*, check_database: bool = False) -> dict[str, Any]:

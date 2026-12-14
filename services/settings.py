@@ -3,7 +3,7 @@
 from typing import Any
 
 import config
-from data.repo import get_all_settings
+from database.repo import get_all_settings
 
 OPERATIONAL_DEFAULTS: dict[str, Any] = {
     "DEFAULT_DATE_PRESET": "last_7d",
