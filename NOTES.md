@@ -189,6 +189,27 @@ Live MySQL, Meta, and AI provider calls were not part of these checks. They depe
 - Verification result: passed.
 - Verification command: `rg '"accounts"|"system_state"|def get_system_state|def set_system_state|enabled BOOLEAN|`key`|`value`' database -g "*.py"`.
 - Verification result: both schemas, the enabled column, and both helpers are present.
+
+### Step 16 — build the English glassmorphic frontend
+
+- Removed the active `frontend/src/app/ai-analyst/` and `frontend/src/app/cod-waste/` pages and their navigation entries. The reference directory `frontend/dashbord/` was not modified.
+- Updated `frontend/src/services/api.ts` to use `NEXT_PUBLIC_API_BASE_URL` with a `http://127.0.0.1:8001` fallback. It now contains only the 11 approved backend endpoints and parses `{error_code, message}` bodies into `ApiError`.
+- Updated the dashboard shell, safety bar, Ads & Insights page, Settings page, shared UI components, and global glass-style CSS.
+- Added live API and DB status polling, the persistent Emergency Stop control, MySQL account selection and toggles, campaign/ad-set/daily-insight views, manual Meta sync, and read-only settings status.
+- Changed the `lint` script to `eslint src` and excluded `dashbord` from ESLint and TypeScript discovery so the untouched style reference is not type-checked or linted.
+
+- Command run: `npm.cmd run lint` from `frontend/`.
+- Result: passed with no lint errors or warnings.
+- Command run: `npm.cmd run build` from `frontend/`.
+- Result: passed. Next.js compiled successfully, TypeScript completed, and static routes were generated for `/`, `/ads`, `/settings`, and `/_not-found`.
+- Route output:
+
+```text
+┌ ○ /
+├ ○ /_not-found
+├ ○ /ads
+└ ○ /settings
+```
 - Static verification: an initial AST check used an invalid `AnnAssign.targets` attribute and failed; corrected command `python -c "import ast, pathlib; s=ast.parse(pathlib.Path('database/repo.py').read_text(encoding='utf-8')); names={n.name for n in s.body if isinstance(n,(ast.FunctionDef,ast.AsyncFunctionDef))}; assert {'get_system_state','set_system_state'} <= names; t=ast.parse(pathlib.Path('database/schema.py').read_text(encoding='utf-8')); assert any(isinstance(n,ast.AnnAssign) and isinstance(n.target,ast.Name) and n.target.id=='TABLES' for n in t.body); print('system-state helpers and schema declarations: PASS')"` passed.
 - Secret handling: no `.env` or `accounts.json` was opened.
 

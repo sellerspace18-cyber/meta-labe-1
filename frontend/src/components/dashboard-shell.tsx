@@ -7,11 +7,8 @@ import { useEffect, useState } from "react";
 import { api, SafetyStatus } from "@/services/api";
 
 const navigation = [
-  { href: "/", label: "Overview" },
   { href: "/ads", label: "Ads & Insights" },
-  { href: "/cod-waste", label: "COD & Waste Radar" },
-  { href: "/ai-analyst", label: "AI Analyst" },
-  { href: "/settings", label: "Settings & Info" },
+  { href: "/settings", label: "Settings" },
 ];
 
 export function DashboardShell({ children }: { children: React.ReactNode }) {
@@ -21,10 +18,25 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   const [notice, setNotice] = useState("");
 
   useEffect(() => {
-    api.status().then((value) => {
-      setStatus(value);
-      setApiOnline(true);
-    }).catch(() => setApiOnline(false));
+    let active = true;
+    async function refreshStatus() {
+      try {
+        await api.health();
+        const value = await api.status();
+        if (active) {
+          setStatus(value);
+          setApiOnline(true);
+        }
+      } catch {
+        if (active) setApiOnline(false);
+      }
+    }
+    refreshStatus();
+    const interval = window.setInterval(refreshStatus, 15000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
   }, []);
 
   async function activateEmergencyStop() {
@@ -38,6 +50,7 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
   }
 
   const mode = status?.safety_mode ?? "READ_ONLY";
+  const emergencyActive = status?.emergency_stop ?? false;
 
   return (
     <div className="app-frame">
@@ -51,8 +64,16 @@ export function DashboardShell({ children }: { children: React.ReactNode }) {
           <span className={`api-indicator ${apiOnline ? "online" : "offline"}`}>
             <span className="status-dot" /> API {apiOnline ? "Connected" : "Unavailable"}
           </span>
-          <button className="stop-button" type="button" onClick={activateEmergencyStop}>
-            Emergency Stop
+          <span className={`db-indicator ${status?.database.connected ? "online" : "offline"}`}>
+            DB {status?.database.connected ? "Connected" : "Unavailable"}
+          </span>
+          <button
+            className={`stop-button ${emergencyActive ? "active" : ""}`}
+            type="button"
+            onClick={activateEmergencyStop}
+            disabled={emergencyActive}
+          >
+            {emergencyActive ? "Emergency Stop Active" : "Emergency Stop"}
           </button>
         </div>
       </header>
