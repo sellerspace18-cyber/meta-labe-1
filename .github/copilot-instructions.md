@@ -1,46 +1,36 @@
 # meta-lab: permanent rules
 
 ## Security
-- Never print, log, return or write raw tokens, passwords or .env values. Use variable names or masks (****1234).
-- Never open .env or accounts.json. Read key names from .env.example only.
+- Never open, read, write, or print `.env` or `accounts.json`; read key names from `.env.example` only.
+- Treat `APP_ENCRYPTION_KEY` and `MYSQL_PASSWORD` as secrets; never print, log, or return their values. Use variable names or masks (****1234).
 - SAFETY_MODE=READ_ONLY by default.
-- The logger must redact anything resembling a token or password.
+- The logger must redact values resembling tokens or passwords.
 
 ## Code quality
-- All imports at the top of the file. Never inside functions.
-- No dead code, no stubs, no obvious comments. Small single-purpose files.
-- No hardcoded paths. Use pathlib.Path(__file__).resolve() and config.py / .env.
-- Only implement what the task names. No extra pages or features.
+- Keep all imports at the top of each file.
+- Use small, single-purpose files; avoid dead code and stubs.
+- Do not hardcode paths; use `pathlib.Path(__file__).resolve()` and project configuration.
 
 ## Scope
-Only: health and safety status (READ-ONLY + emergency stop), accounts list and
-toggle, Meta ads/insights read from MySQL plus manual Sync from Meta, settings.
-Out-of-scope code (AI analyst, COD, WhatsApp, webhooks, analysis, bot) goes to
-archive/ and is not rebuilt in the new layers.
+- Meta Ads and Sandbox.
+- Noyau Providers and Vault.
+- Meta Pages.
+- Meta Cloud API (`messaging`).
+- DeepSeek AI Chat.
+- The isolated `whatsapp_web_bridge/` four-stage conversation pipeline:
+  Ingestion -> DeepSeek Understanding -> Phone-linked Storage -> Human-approved Draft Reply.
 
 ## Layers (each imports only from layers below it)
-logger -> database -> providers -> backend -> frontend
-- logger/: logging only. Writes logs/app.log and logs/errors.log, defines error codes, redacts secrets.
-- database/: MySQL only. No Meta, no HTTP, no UI.
-- providers/: external APIs only (providers/meta/, providers/ai/). No DB, no HTTP server code.
-- backend/: FastAPI on port 8001. The only bridge between frontend and database+providers.
-  Sync flow lives in backend/services/sync_service.py: call providers/meta, then store via database/.
-- frontend/: Next.js App Router, TypeScript, Tailwind. Talks only to backend through src/services/api.ts using NEXT_PUBLIC_API_URL.
-- archive/: parked out-of-scope code. Nothing imports from it.
-- logs/: app.log and errors.log.
-
-## Decisions
-- MySQL is the source of truth for accounts. accounts.json is only a one-time import.
-- Emergency stop sets a flag persisted in MySQL. While set, all Meta calls and syncs are refused.
-- Keep frontend/dashbord/ until the new frontend is built and verified. Use it only as a style reference.
+`logger -> database -> providers -> backend -> frontend`
+- `whatsapp_web_bridge/` is a standalone, isolated Baileys service.
+- Keep layer dependencies one-way; the backend bridges the frontend to database and providers.
 
 ## Errors
-Codes: DB_CONN_ERR, DB_QUERY_ERR, META_AUTH_200, META_API_ERR, CONFIG_ERR, INTERNAL_ERR.
-Log format: [timestamp] [ERROR_CODE] [module] - explanation.
-Every caught error returns {"error_code": "...", "message": "..."} with a proper HTTP status
-(Meta #200 -> META_AUTH_200 / 403, other Meta errors -> 502, DB -> 500).
+Codes: `DB_CONN_ERR`, `DB_QUERY_ERR`, `META_AUTH_200`, `META_API_ERR`, `CONFIG_ERR`, `INTERNAL_ERR`.
+- Log format: `[timestamp] [ERROR_CODE] [module] - explanation`.
+- Caught errors return `{"error_code": "...", "message": "..."}` with an appropriate HTTP status.
+- Meta error #200 -> `META_AUTH_200` / 403; other Meta errors -> 502; DB errors -> 500.
 
 ## Working method
-- Finish and verify the current step before touching the next.
-- After each step, append the exact commands run and their results to NOTES.md.
-- If a verification fails, fix it and re-run. Do not move on.
+- Finish and verify one step before moving to the next; fix failed verification and rerun it.
+- Keep `NOTES.md` concise (max 40 lines, current state only).
