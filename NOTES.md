@@ -858,3 +858,14 @@ except Exception:
 - Added the authenticated Messaging route, navigation entry, channel and stored-message views, webhook configuration guidance, explicit live-verification confirmation, and a two-step WhatsApp send flow. Initial page requests read stored data only; no Meta verify or send action runs on mount.
 - Commands run: `& $env:ComSpec /c 'cd /d frontend && npm.cmd run lint && npm.cmd run build'`; `git diff --check`.
 - Results: ESLint passed; production build and TypeScript checks passed, and `/messaging` was generated; `git diff --check` passed.
+
+### Phase 7 - isolated Meta Pages frontend
+
+- Added the Pages feature module with typed `/api/pages` clients, stored Facebook/Instagram page cards, and Posts, Comments, and Insights workspace tabs. Initial feature load only requests stored pages; selecting a page loads its stored data.
+- Added Confirm & Sync, Confirm & Publish, and Confirm & Reply workflows; no sync, publish, or reply request is made automatically. A missing/unusable Pages token error surfaces a banner linking to Noyau / Connections.
+- Added the authenticated `/pages` route and Pages navigation link. The root layout supplies the same AuthProvider and DashboardShell used by `/messaging`.
+- Command run: `& $env:ComSpec /c 'cd /d frontend && npm.cmd run lint && npm.cmd run build'`
+- Result: ESLint passed; production build and TypeScript checks passed; `/pages` was generated as a static route.
+- Command run: `git diff --check`
+- Result: passed.
+- The production build rewrote `frontend/next-env.d.ts` to reference generated `.next/types` files; restored its pre-build `.next/dev/types` references so no generated unrelated change remains.
