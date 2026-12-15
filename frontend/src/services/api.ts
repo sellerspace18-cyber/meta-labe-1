@@ -65,6 +65,7 @@ export async function baseRequest<T>(
   try {
     response = await fetch(`${apiBaseUrl}${path}`, {
       ...init,
+      credentials: "include",
       headers: { "Content-Type": "application/json", ...init?.headers },
     });
   } catch {
@@ -82,6 +83,13 @@ export async function baseRequest<T>(
 
   const body = await response.json().catch(() => ({})) as Partial<ApiErrorBody>;
   if (!response.ok) {
+    if (
+      response.status === 401 &&
+      typeof window !== "undefined" &&
+      window.location.pathname !== "/login"
+    ) {
+      window.location.replace("/login");
+    }
     const error = new ApiError(body, path);
     emitTrace({
       status: "error",

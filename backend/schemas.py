@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DatePreset = Literal["today", "yesterday", "last_7d", "last_30d"]
 SafetyMode = Literal["READ_ONLY", "DRY_RUN", "LIVE"]
@@ -12,6 +12,68 @@ SafetyMode = Literal["READ_ONLY", "DRY_RUN", "LIVE"]
 class HealthResponse(BaseModel):
     status: Literal["ok"]
     service: str
+
+
+class AuthUserResponse(BaseModel):
+    id: int
+    username: str
+    role: Literal["ADMIN", "USER"]
+    permissions: list[str]
+
+
+class UserResponse(AuthUserResponse):
+    is_active: bool
+    created_by: int | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class UserListResponse(BaseModel):
+    users: list[UserResponse]
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=1024)
+
+    @field_validator("username")
+    @classmethod
+    def username_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Username must not be empty.")
+        return cleaned
+
+
+class CreateUserRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=8, max_length=1024)
+
+    @field_validator("username")
+    @classmethod
+    def username_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Username must not be empty.")
+        return cleaned
+
+
+class CredentialsUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    username: str | None = Field(default=None, min_length=1, max_length=64)
+    password: str | None = Field(default=None, min_length=8, max_length=1024)
+    target_user_id: int | None = Field(default=None, ge=1)
+
+    @model_validator(mode="after")
+    def credentials_must_be_present(self) -> "CredentialsUpdateRequest":
+        if self.username is None and self.password is None:
+            raise ValueError("At least one credential must be provided.")
+        if self.username is not None:
+            self.username = self.username.strip()
+            if not self.username:
+                raise ValueError("Username must not be empty.")
+        return self
 
 
 class SafetyStatus(BaseModel):

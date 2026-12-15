@@ -3,6 +3,9 @@
 import { useEffect, useState, type FormEvent } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
+import { authApi } from "@/features/auth/api";
+import { useAuth } from "@/features/auth/AuthProvider";
+import type { ManagedUser } from "@/features/auth/types";
 import { settingsApi } from "./api";
 import type { Account, SettingsData } from "./types";
 
@@ -12,6 +15,7 @@ type SettingsDraft = Pick<
 >;
 
 export function SettingsFeature() {
+  const { user, updateUser } = useAuth();
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
   const [accounts, setAccounts] = useState<Account[]>([]);
@@ -20,6 +24,14 @@ export function SettingsFeature() {
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [credentialsUsername, setCredentialsUsername] = useState(user?.username ?? "");
+  const [credentialsPassword, setCredentialsPassword] = useState("");
+  const [managedUsers, setManagedUsers] = useState<ManagedUser[]>([]);
+  const [newUsername, setNewUsername] = useState("");
+  const [newPassword, setNewPassword] = useState("");
+  const [accessError, setAccessError] = useState("");
+  const [accessNotice, setAccessNotice] = useState("");
+  const [accessSaving, setAccessSaving] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -41,6 +53,21 @@ export function SettingsFeature() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (user?.role !== "ADMIN") return;
+    let active = true;
+    authApi.users()
+      .then((result) => {
+        if (active) setManagedUsers(result.users);
+      })
+      .catch((requestError: unknown) => {
+        if (active) setAccessError(messageFor(requestError, "User list could not be loaded."));
+      });
+    return () => {
+      active = false;
+    };
+  }, [user?.role]);
 
   async function saveSettings(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -69,6 +96,46 @@ export function SettingsFeature() {
 
   function updateDraft<Key extends keyof SettingsDraft>(key: Key, value: SettingsDraft[Key]) {
     setDraft((current) => current ? { ...current, [key]: value } : current);
+  }
+
+  async function saveCredentials(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!user) return;
+    setAccessSaving(true);
+    setAccessError("");
+    setAccessNotice("");
+    try {
+      const updated = await authApi.updateCredentials({
+        username: credentialsUsername.trim(),
+        ...(credentialsPassword ? { password: credentialsPassword } : {}),
+      });
+      updateUser(updated);
+      setCredentialsUsername(updated.username);
+      setCredentialsPassword("");
+      setAccessNotice("Your credentials have been updated.");
+    } catch (requestError) {
+      setAccessError(messageFor(requestError, "Credentials could not be updated."));
+    } finally {
+      setAccessSaving(false);
+    }
+  }
+
+  async function addUser(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setAccessSaving(true);
+    setAccessError("");
+    setAccessNotice("");
+    try {
+      const created = await authApi.createUser(newUsername.trim(), newPassword);
+      setManagedUsers((current) => [...current, created]);
+      setNewUsername("");
+      setNewPassword("");
+      setAccessNotice(`User ${created.username} was added.`);
+    } catch (requestError) {
+      setAccessError(messageFor(requestError, "User could not be created."));
+    } finally {
+      setAccessSaving(false);
+    }
   }
 
   return (
@@ -156,6 +223,77 @@ export function SettingsFeature() {
           </div>
         </Panel>
       )}
+      <Panel title="User & Access Management">
+        {accessError && <ErrorMessage>{accessError}</ErrorMessage>}
+        {accessNotice && <p className="success-message" role="status">{accessNotice}</p>}
+        <form className="access-form" onSubmit={(event) => void saveCredentials(event)}>
+          <label className="field">
+            <span>Username</span>
+            <input
+              autoComplete="username"
+              minLength={1}
+              maxLength={64}
+              required
+              value={credentialsUsername}
+              onChange={(event) => setCredentialsUsername(event.target.value)}
+            />
+          </label>
+          <label className="field">
+            <span>New password <small>(leave blank to keep current)</small></span>
+            <input
+              autoComplete="new-password"
+              minLength={8}
+              type="password"
+              value={credentialsPassword}
+              onChange={(event) => setCredentialsPassword(event.target.value)}
+            />
+          </label>
+          <button className="button button-primary" type="submit" disabled={accessSaving}>
+            {accessSaving ? "Saving…" : "Confirm & Save"}
+          </button>
+        </form>
+
+        {user?.role === "ADMIN" && (
+          <div className="user-management">
+            <h3>Admin user management</h3>
+            <form className="access-form" onSubmit={(event) => void addUser(event)}>
+              <label className="field">
+                <span>New username</span>
+                <input
+                  autoComplete="off"
+                  maxLength={64}
+                  minLength={1}
+                  required
+                  value={newUsername}
+                  onChange={(event) => setNewUsername(event.target.value)}
+                />
+              </label>
+              <label className="field">
+                <span>Temporary password</span>
+                <input
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  type="password"
+                  value={newPassword}
+                  onChange={(event) => setNewPassword(event.target.value)}
+                />
+              </label>
+              <button className="button button-secondary" type="submit" disabled={accessSaving}>
+                Add User
+              </button>
+            </form>
+            <div className="user-list" aria-label="Users">
+              {managedUsers.length ? managedUsers.map((managedUser) => (
+                <div className="user-row" key={managedUser.id}>
+                  <div><strong>{managedUser.username}</strong><small>User ID {managedUser.id}</small></div>
+                  <span className="role-badge">{managedUser.role}</span>
+                </div>
+              )) : <EmptyState>No users are available.</EmptyState>}
+            </div>
+          </div>
+        )}
+      </Panel>
     </>
   );
 }

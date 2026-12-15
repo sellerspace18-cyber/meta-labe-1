@@ -5,19 +5,21 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncGenerator
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import ads, ai_agent, connections, health, info, sandbox, settings, snapshots
+from backend.routers import ads, ai_agent, auth, connections, health, info, sandbox, settings, snapshots
 from backend.schemas import ErrorResponse
+from backend.services.auth import require_auth
 from backend.services.scheduler import auto_sync_loop
 from backend.services.sandbox import SandboxAdsDisabledError
 from backend.services.sync_service import EmergencyStopError
 from database import DatabaseError
+from database.users_repo import ensure_admin_from_env
 from logger import ErrorCode, log_error
 from providers.meta.client import MetaProviderError
 
@@ -26,6 +28,7 @@ config.reload_config()
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    ensure_admin_from_env()
     scheduler_task = asyncio.create_task(auto_sync_loop())
     try:
         yield
@@ -48,19 +51,20 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=list(config.CORS_ORIGINS),
-    allow_credentials=False,
+    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
 app.include_router(health.router, prefix="/api")
-app.include_router(ads.router, prefix="/api")
-app.include_router(settings.router, prefix="/api")
-app.include_router(snapshots.router, prefix="/api")
-app.include_router(sandbox.router, prefix="/api")
-app.include_router(info.router, prefix="/api")
-app.include_router(ai_agent.router, prefix="/api")
-app.include_router(connections.router, prefix="/api")
+app.include_router(auth.router, prefix="/api")
+app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(settings.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(snapshots.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(info.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(ai_agent.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(connections.router, prefix="/api", dependencies=[Depends(require_auth)])
 
 
 def _error_response(

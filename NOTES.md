@@ -483,6 +483,24 @@ except Exception:
 - Result: passed with exit code 0. Next.js compiled successfully, TypeScript finished successfully, all 7 static pages were generated, and `/ads` was prerendered.
 - Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
 
+### Step 25 - single-owner/admin authentication and shared sessions
+
+- Added the MySQL users table and repository with salted PBKDF2-SHA256 password hashes, first-user-only environment admin seeding, and credential operations.
+- Added signed HMAC-SHA256 HttpOnly cookie sessions, login/logout/current-user endpoints, admin-only user listing/creation, and own/admin-target credential updates. Protected all API routers except health, login, and logout, and enabled credentialed localhost CORS.
+- Added the shared frontend auth provider, login page, cookie-enabled API requests with 401 redirect, user identity/logout controls, and user/access management in Settings. `frontend/dashbord/` was left untouched.
+- Added authenticated API test setup and auth tests for sessions, unauthenticated access, non-admin denial, credential updates, and admin seeding.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed (exit code 0).
+- Command run: `.\venv\Scripts\pytest.exe tests\test_auth.py`
+- Result: first run exposed a missing concrete 204 logout response status; fixed and reran successfully (4 passed).
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: passed; 61 tests passed in 20.06s.
+- Command run: `Set-Location frontend; & $env:ComSpec /c 'npm.cmd run lint && npm.cmd run build'`
+- Result: first lint run flagged synchronous state updates in effects; fixed and reran successfully. ESLint and production build passed, including TypeScript checks and `/login` static output.
+- Command run: `git diff --check`
+- Result: passed; only Git LF-to-CRLF working-copy warnings were reported.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
 ### Step 22 — add sync progress and duplicate-sync protection
 
 - Added a thread-safe in-memory sync lock and progress state, with status-only `GET /api/ads/sync/status`, five-stage updates, and a 409 response for overlapping manual syncs. Automatic sync skips rather than overlapping an active sync.

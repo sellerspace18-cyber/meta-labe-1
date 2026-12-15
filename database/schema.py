@@ -4,6 +4,29 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
+    "users": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS users (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                username VARCHAR(64) NOT NULL,
+                password_hash VARCHAR(255) NOT NULL,
+                role ENUM('ADMIN', 'USER') NOT NULL DEFAULT 'USER',
+                permissions_json JSON NOT NULL DEFAULT (JSON_ARRAY('*')),
+                is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                created_by BIGINT UNSIGNED NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_users_username (username),
+                INDEX idx_users_active_role (is_active, role)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "username", "password_hash", "role", "permissions_json",
+            "is_active", "created_by", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
     "meta_connections": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS meta_connections (

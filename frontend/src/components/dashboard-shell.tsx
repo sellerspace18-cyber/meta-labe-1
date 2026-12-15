@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { NotificationBell } from "@/features/notifications";
+import { useAuth } from "@/features/auth/AuthProvider";
 import { baseRequest } from "@/services/api";
 
 interface SafetyStatus {
@@ -22,11 +23,13 @@ const navigation = [
 
 export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
+  const { user, loading: authLoading, logout } = useAuth();
   const [status, setStatus] = useState<SafetyStatus | null>(null);
   const [apiOnline, setApiOnline] = useState(false);
   const [actionError, setActionError] = useState("");
 
   useEffect(() => {
+    if (pathname === "/login" || authLoading) return;
     let active = true;
     async function refreshStatus() {
       try {
@@ -56,7 +59,10 @@ export function DashboardShell({ children }: { children: ReactNode }) {
       active = false;
       window.clearInterval(interval);
     };
-  }, []);
+  }, [authLoading, pathname]);
+
+  if (pathname === "/login") return <>{children}</>;
+  if (authLoading) return <main className="auth-loading">Checking your session…</main>;
 
   async function toggleEmergencyStop() {
     const currentlyActive = status?.emergency_stop ?? false;
@@ -89,6 +95,21 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <div className="safety-bar" aria-label="Safety status">
           <span className={`api-indicator ${apiOnline ? "online" : "offline"}`}><span className="status-dot" />Backend <strong>{apiOnline ? "Online" : "Offline"}</strong></span>
           <span className={`db-indicator ${status?.database.connected ? "online" : "offline"}`}><span className="status-dot" />MySQL <strong>{status?.database.connected ? "Connected" : "Unavailable"}</strong></span>
+          {user && (
+            <div className="session-user" aria-label="Signed-in user">
+              <span>{user.username}</span>
+              <span className="role-badge">{user.role}</span>
+              <button
+                className="button button-secondary logout-button"
+                type="button"
+                onClick={() => void logout().catch((error: unknown) => {
+                  setActionError(error instanceof Error ? error.message : "Logout failed.");
+                })}
+              >
+                Logout
+              </button>
+            </div>
+          )}
           <button
             className={`stop-button ${emergencyActive ? "active" : ""}`}
             type="button"
