@@ -378,3 +378,15 @@ except Exception:
 - Result: 27 tests passed in 8.37 seconds.
 - Ran `git diff --check`
 - Result: passed (exit code 0); Git reported an LF-to-CRLF warning for NOTES.md only.
+
+### Step 18 — redesign and modularize the frontend
+
+- Preserved `frontend/dashbord/` completely untouched.
+- Replaced the active frontend shell and route entrypoints with an English dark SaaS design and strict feature folders under `frontend/src/features/`.
+- Added a thin shared request helper and trace emitter in `frontend/src/services/api.ts`; feature-specific API clients own their endpoints.
+- Added notifications, toast alerts, copyable trace records, Ads & Insights, AI Agent chat, App Info diagnostics, and Settings features.
+- Did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+- Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run lint`
+- Result: passed, `npm notice run eslint src`, no errors or warnings.
+- Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run build`
+- Result: passed. Next.js compiled successfully, TypeScript completed, all 7 static pages/prerequisite routes were collected, and `/`, `/ads`, `/ai-agent`, `/info`, and `/settings` were generated.
