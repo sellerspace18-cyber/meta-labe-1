@@ -17,10 +17,12 @@ export interface Permission {
 
 export interface MetaConnection {
   id: number;
+  token_name: string;
   business_name: string;
   account_id: string;
   account_type: AccountType;
   app_id: string;
+  api_version: string;
   page_id: string;
   token_last4: string;
   has_token: boolean;
@@ -35,6 +37,24 @@ export interface MetaConnection {
   updated_at: string;
 }
 
+export interface MetaConnectionHistory {
+  id: number;
+  connection_id: number;
+  token_name: string;
+  business_name: string;
+  account_id: string;
+  account_type: AccountType;
+  app_id: string;
+  api_version: string;
+  token_last4: string;
+  status: ConnectionStatus;
+  change_reason: string | null;
+  last_error: string | null;
+  changed_by: string | null;
+  has_app_secret: boolean;
+  created_at: string;
+}
+
 export interface MetaEvent {
   id: number;
   account_id: string;
@@ -46,15 +66,63 @@ export interface MetaEvent {
 }
 
 export interface ConnectionDraft {
+  token_name: string;
   business_name: string;
   account_id: string;
   account_type: AccountType;
   app_id: string;
+  api_version: string;
   page_id: string;
   access_token: string;
   app_secret: string;
   rate_limit_per_hour: number;
   enabled: boolean;
+  change_reason: string;
+}
+
+export type AIProviderName = "GEMINI" | "OPENAI" | "ANTHROPIC" | "OPENROUTER" | "CUSTOM";
+export type AIConnectionStatus = "ACTIVE" | "FAILED" | "RATE_LIMITED" | "PAUSED";
+
+export interface AIConnection {
+  id: number;
+  provider_name: AIProviderName;
+  token_name: string;
+  model_name: string;
+  base_url: string | null;
+  key_last4: string;
+  has_api_key: boolean;
+  status: AIConnectionStatus;
+  enabled: boolean;
+  is_default: boolean;
+  last_verified_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AIConnectionHistory {
+  id: number;
+  connection_id: number;
+  provider_name: AIProviderName;
+  token_name: string;
+  model_name: string;
+  base_url: string | null;
+  key_last4: string;
+  status: AIConnectionStatus;
+  change_reason: string | null;
+  last_error: string | null;
+  changed_by: string | null;
+  created_at: string;
+}
+
+export interface AIConnectionDraft {
+  provider_name: AIProviderName;
+  token_name: string;
+  model_name: string;
+  base_url: string;
+  api_key: string;
+  is_default: boolean;
+  enabled: boolean;
+  change_reason: string;
 }
 
 export interface VaultItem {
