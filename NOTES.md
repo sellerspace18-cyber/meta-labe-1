@@ -2,9 +2,9 @@
 
 ## Current project status
 
-- The active stack is `logger/ -> database/ -> providers/ -> backend/ -> frontend/`, with parked features in `archive/` and active API tests in `tests/`. See `PROJECT_MAP.md` for layer boundaries and the 12 supported API endpoints.
-- The application supports health/safety status, emergency stop, MySQL-backed account listing/toggling, ads and insights read from MySQL, manual Meta sync, and settings.
-- `SAFETY_MODE=READ_ONLY` is the default. The emergency-stop flag is persisted in MySQL and blocks Meta calls and syncs while active.
+- The active stack is `logger/ -> database/ -> providers/ -> backend/ -> frontend/`, with parked features in `archive/` and active API tests in `tests/`. See `PROJECT_MAP.md` for layer boundaries and the 19 registered API endpoints.
+- The application supports health/safety status, emergency stop, MySQL-backed account listing/toggling, stored ads and insights, manual and optional scheduled Meta sync, durable snapshots, settings, and guarded Sandbox ad creation.
+- `SAFETY_MODE=READ_ONLY` is the default. Sync reads Meta data only; Sandbox ad creation is separately opt-in, uses its dedicated token, and creates paused objects. The emergency-stop flag is persisted in MySQL and blocks Meta calls and syncs while active.
 - MySQL is the source of truth for accounts. `accounts.json` is only a one-time import source.
 - `.env.example` and `frontend/.env.local.example` contain safe placeholders/local URLs only. Never copy real credentials into docs, logs, UI, or examples.
 - `frontend/dashbord/` remains in place as a style reference; do not remove it until the replacement frontend receives visual sign-off.
@@ -49,7 +49,7 @@ pytest
 
 ## Safety and verification
 
-- Keep `SAFETY_MODE=READ_ONLY` for normal operation. Sync is manual and reads Meta data; it does not perform writes to Meta.
+- Keep `SAFETY_MODE=READ_ONLY` for normal operation. Manual and optional scheduled sync read Meta data; only explicit, enabled Sandbox ad creation writes paused test objects.
 - Emergency stop is a MySQL-persisted flag. While active, Meta calls and syncs are refused.
 - Never open or publish `.env`, `frontend/.env.local`, or `accounts.json` when reviewing configuration. The example files are the safe source for configuration names.
 - Final required verification commands are recorded in the Final Report below. Tests mock the external database/provider boundaries; they do not prove live service access.
@@ -152,6 +152,43 @@ The implementation history below records the staged cleanup and prior checks. Fo
 - Stop command: `Stop-Process -Id 79312; Start-Sleep -Seconds 1; $listener = Get-NetTCPConnection -LocalPort 8001 -State Listen -ErrorAction SilentlyContinue; if ($listener) { throw 'API port remained in use.' }; Write-Output 'Final Uvicorn process stopped after successful health verification.'`.
 - Stop result: verification server stopped and port 8001 was released.
 - Secret handling: no `.env` or `accounts.json` was opened.
+
+### Step 2 — add metrics, durable snapshots, and snapshot maintenance
+
+- Added normalized campaign/ad-set/ad conversions from Meta `actions` and ROAS from `purchase_roas`. Sync writes one new `sync_snapshots` batch per enabled account without removing older batches.
+- Added isolated snapshot listing, comparison with metric deltas, and item edit/delete service and routes. Read routes use only `database/snapshots_repo.py`.
+- Verification command: `.\venv\Scripts\python.exe -m compileall -q providers\meta\ads.py backend\services\sync_service.py backend\services\snapshots.py backend\routers\snapshots.py backend\schemas.py`.
+- Verification result: passed.
+- Verification command: `.\venv\Scripts\pytest.exe -q tests\test_snapshots_db.py tests\test_api.py`.
+- Verification result: `30 passed in 20.71s`.
+- Secret handling: no `.env`, `frontend/.env.local`, or `accounts.json` was opened.
+
+### Step 2 — persist controls and schedule automatic sync
+
+- Added MySQL `system_state`-backed auto-sync, interval, sandbox-enable, and emergency-stop controls. Intervals are bounded to 20–60 minutes; account toggles remain MySQL-backed.
+- Added the async auto-sync loop to FastAPI lifespan and registered snapshot routes. The scheduler records automatic batches with source `auto`, checks emergency stop, and never invokes Meta during read endpoints.
+- Verification command: `.\venv\Scripts\python.exe -m compileall -q backend\services\settings.py backend\services\scheduler.py backend\routers\settings.py backend\main.py backend\schemas.py`.
+- Verification result: passed.
+- Verification command: `.\venv\Scripts\pytest.exe -q tests\test_api.py`.
+- Verification result: `27 passed in 17.07s`.
+- Secret handling: no `.env`, `frontend/.env.local`, or `accounts.json` was opened.
+
+### Step 2 — isolate and guard Sandbox ad creation
+
+- Added `/api/sandbox/status` and explicit `/api/sandbox/ads` creation backed only by `META_SANDBOX_ADS_TOKEN`, `META_SANDBOX_AD_ACCOUNT_ID`, and `META_SANDBOX_PAGE_ID`. The campaign, ad set, and ad are created paused; emergency stop and the persisted Sandbox-enable flag are checked before every request.
+- Updated `PROJECT_MAP.md` and `.env.example` with the new API surface and safe Sandbox configuration keys.
+- Verification command: `.\venv\Scripts\python.exe -m compileall database logger providers backend`.
+- Verification result: passed.
+- Verification command: `.\venv\Scripts\pytest.exe`.
+- Verification result: `38 passed in 17.38s`.
+- Verification command: `git diff --check`.
+- Verification result: passed; Git reported only existing LF-to-CRLF normalization warnings.
+- Route inventory command: `.\venv\Scripts\python.exe -c "from backend.routers import ads, ai_agent, health, info, sandbox, settings, snapshots; routers=(health.router, ads.router, settings.router, snapshots.router, sandbox.router, info.router, ai_agent.router); routes=sorted((method, '/api'+route.path) for router in routers for route in router.routes for method in route.methods if method not in {'HEAD','OPTIONS'}); assert len(routes) == 19, routes; print('registered router inventory: PASS (19 endpoints)')"`
+- Route inventory result: passed; all 19 declared endpoints were accounted for, including the existing AI-agent route.
+- Meta call-boundary command: `rg "fetch_ad_account\(|requests\.post\(" backend providers -g "*.py"`.
+- Meta call-boundary result: ad reads are called by sync service only; the only Meta POST is the isolated Sandbox provider.
+- A direct `app.routes` inventory probe encountered FastAPI's lazy `_IncludedRouter` wrappers and returned no route entries; the corrected declared-router inventory above passed.
+- Final validation used mocked provider/database boundaries. No live Meta calls were made; no `.env`, `frontend/.env.local`, or `accounts.json` was opened.
 
 ### Step 15 — final source invariants
 

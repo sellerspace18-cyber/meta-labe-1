@@ -264,7 +264,7 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
     )
     provider = Mock(return_value={
         "account": {"account_id": "act_test", "name": "Test"},
-        "campaigns": [{"campaign_id": "c1"}],
+        "campaigns": [{"campaign_id": "c1", "conversions": 2, "results": 2}],
         "ad_sets": [],
         "ads": [],
         "daily_insights": [],
@@ -274,10 +274,13 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
     })
     monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", provider)
     monkeypatch.setattr("backend.services.sync_service.upsert_ad_account_info", Mock())
-    monkeypatch.setattr("backend.services.sync_service.upsert_campaigns", Mock(return_value=1))
+    upsert_campaigns = Mock(return_value=1)
+    monkeypatch.setattr("backend.services.sync_service.upsert_campaigns", upsert_campaigns)
     monkeypatch.setattr("backend.services.sync_service.upsert_ad_sets", Mock())
     monkeypatch.setattr("backend.services.sync_service.upsert_ads_creatives", Mock())
     monkeypatch.setattr("backend.services.sync_service.upsert_rows", Mock())
+    create_snapshot = Mock()
+    monkeypatch.setattr("backend.services.sync_service.create_snapshot", create_snapshot)
     monkeypatch.setattr("backend.services.sync_service.add_log", Mock())
 
     response = client.post("/api/ads/sync", params={"date_preset": "yesterday"})
@@ -285,6 +288,29 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
     assert response.json()["accounts_synced"] == 1
     assert response.json()["campaigns_saved"] == 1
     provider.assert_called_once()
+    upsert_campaigns.assert_called_once_with([{"campaign_id": "c1", "results": 2}])
+    create_snapshot.assert_called_once_with(
+        "act_test",
+        [{
+            "campaign_id": "c1",
+            "campaign_name": "",
+            "status": "",
+            "objective": "",
+            "daily_budget": 0,
+            "spend": 0,
+            "impressions": 0,
+            "clicks": 0,
+            "reach": 0,
+            "frequency": 0,
+            "cpc": 0,
+            "cpm": 0,
+            "ctr": 0,
+            "conversions": 2,
+            "roas": 0,
+        }],
+        source="manual",
+        total_campaigns=1,
+    )
 
 
 def test_sync_refuses_when_emergency_stop_is_persisted(
@@ -366,6 +392,9 @@ def test_settings_get_and_put(client: TestClient, monkeypatch: pytest.MonkeyPatc
         "secrets": {"meta_ads_token": False},
     }
     values = {
+        "AUTO_SYNC_ENABLED": False,
+        "AUTO_SYNC_INTERVAL_MINUTES": 30,
+        "SANDBOX_ADS_ENABLED": False,
         "DEFAULT_DATE_PRESET": "last_7d",
         "ALERT_MAX_CPA": 25.0,
         "ALERT_MIN_SPEND": 0.0,

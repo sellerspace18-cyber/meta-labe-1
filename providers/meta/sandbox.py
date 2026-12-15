@@ -1,0 +1,148 @@
+"""Guarded Meta ad creation using only the dedicated sandbox credential."""
+
+import json
+import os
+from typing import Any, Callable
+
+import config
+import requests
+from providers.meta.client import MetaAPIError, MetaAuthError
+
+_REQUEST_TIMEOUT_SEC = 15
+_TEST_BUDGET_MINOR_UNITS = "100"
+
+
+def sandbox_token_configured() -> bool:
+    config.reload_config()
+    return bool(os.getenv("META_SANDBOX_ADS_TOKEN", "").strip())
+
+
+def _sandbox_configuration() -> tuple[str, str, str]:
+    config.reload_config()
+    token = os.getenv("META_SANDBOX_ADS_TOKEN", "").strip()
+    account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
+    page_id = os.getenv("META_SANDBOX_PAGE_ID", "").strip()
+    if not token:
+        raise MetaAPIError("The dedicated Meta sandbox ads token is not configured.")
+    if account_id.startswith("act_"):
+        account_id = account_id[4:]
+    if not account_id.isdigit() or not page_id.isdigit():
+        raise MetaAPIError("Valid Meta sandbox account and page IDs are required.")
+    return token, f"act_{account_id}", page_id
+
+
+def _post(
+    endpoint: str,
+    token: str,
+    payload: dict[str, Any],
+    before_request: Callable[[], None] | None = None,
+) -> str:
+    url = (
+        f"{config.META_GRAPH_BASE_URL.rstrip('/')}/"
+        f"{config.META_API_VERSION}/{endpoint.lstrip('/')}"
+    )
+    if before_request is not None:
+        before_request()
+    try:
+        response = requests.post(
+            url,
+            headers={"Authorization": f"Bearer {token}"},
+            data=payload,
+            timeout=_REQUEST_TIMEOUT_SEC,
+        )
+    except requests.RequestException:
+        raise MetaAPIError("Meta sandbox request failed.") from None
+    try:
+        result = response.json()
+    except ValueError:
+        raise MetaAPIError("Meta sandbox returned an invalid response.") from None
+    if not isinstance(result, dict):
+        raise MetaAPIError("Meta sandbox returned an invalid response.")
+    if not response.ok or "error" in result:
+        api_error = result.get("error")
+        code = api_error.get("code") if isinstance(api_error, dict) else None
+        if str(code) == "200":
+            raise MetaAuthError("Meta sandbox authorization failed.", code=code)
+        raise MetaAPIError(
+            f"Meta sandbox API request failed (HTTP {response.status_code}).",
+            code=code,
+        )
+    object_id = result.get("id")
+    if not object_id:
+        raise MetaAPIError("Meta sandbox did not return a created object ID.")
+    return str(object_id)
+
+
+def create_test_ad(
+    *,
+    before_request: Callable[[], None] | None = None,
+) -> dict[str, str]:
+    token, account_id, page_id = _sandbox_configuration()
+    campaign_id = _post(
+        f"{account_id}/campaigns",
+        token,
+        {
+            "name": "Meta Lab Sandbox Test Campaign",
+            "objective": "OUTCOME_TRAFFIC",
+            "status": "PAUSED",
+            "special_ad_categories": "[]",
+        },
+        before_request,
+    )
+    ad_set_id = _post(
+        f"{account_id}/adsets",
+        token,
+        {
+            "name": "Meta Lab Sandbox Test Ad Set",
+            "campaign_id": campaign_id,
+            "daily_budget": _TEST_BUDGET_MINOR_UNITS,
+            "billing_event": "IMPRESSIONS",
+            "optimization_goal": "LINK_CLICKS",
+            "bid_strategy": "LOWEST_COST_WITHOUT_CAP",
+            "targeting": json.dumps({
+                "geo_locations": {"countries": ["US"]},
+                "age_min": 18,
+                "age_max": 65,
+                "publisher_platforms": ["facebook"],
+                "facebook_positions": ["feed"],
+            }),
+            "status": "PAUSED",
+        },
+        before_request,
+    )
+    creative_id = _post(
+        f"{account_id}/adcreatives",
+        token,
+        {
+            "name": "Meta Lab Sandbox Test Creative",
+            "object_story_spec": json.dumps({
+                "page_id": page_id,
+                "link_data": {
+                    "link": "https://example.com",
+                    "message": "Meta Lab sandbox test ad.",
+                    "call_to_action": {
+                        "type": "LEARN_MORE",
+                        "value": {"link": "https://example.com"},
+                    },
+                },
+            }),
+        },
+        before_request,
+    )
+    ad_id = _post(
+        f"{account_id}/ads",
+        token,
+        {
+            "name": "Meta Lab Sandbox Test Ad",
+            "adset_id": ad_set_id,
+            "creative": json.dumps({"creative_id": creative_id}),
+            "status": "PAUSED",
+        },
+        before_request,
+    )
+    return {
+        "campaign_id": campaign_id,
+        "ad_set_id": ad_set_id,
+        "creative_id": creative_id,
+        "ad_id": ad_id,
+    }

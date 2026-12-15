@@ -45,6 +45,9 @@ class SyncResponse(BaseModel):
 class SettingsResponse(BaseModel):
     safety_mode: SafetyMode
     emergency_stop: bool
+    auto_sync_enabled: bool
+    auto_sync_interval_minutes: int
+    sandbox_ads_enabled: bool
     default_date_preset: DatePreset
     alert_max_cpa: float
     alert_min_spend: float
@@ -56,11 +59,48 @@ class SettingsResponse(BaseModel):
 class SettingsUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    auto_sync_enabled: bool | None = None
+    auto_sync_interval_minutes: int | None = None
+    sandbox_ads_enabled: bool | None = None
+    emergency_stop: bool | None = None
     default_date_preset: DatePreset | None = None
     alert_max_cpa: float | None = Field(default=None, ge=0)
     alert_min_spend: float | None = Field(default=None, ge=0)
     alert_max_frequency: float | None = Field(default=None, ge=0)
     low_data_clicks: int | None = Field(default=None, ge=0)
+
+
+class SnapshotItemUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    campaign_name: str | None = Field(default=None, max_length=255)
+    ad_name: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, max_length=64)
+    objective: str | None = Field(default=None, max_length=128)
+    daily_budget: float | None = Field(default=None, ge=0)
+    spend: float | None = Field(default=None, ge=0)
+    impressions: int | None = Field(default=None, ge=0)
+    clicks: int | None = Field(default=None, ge=0)
+    reach: int | None = Field(default=None, ge=0)
+    frequency: float | None = Field(default=None, ge=0)
+    cpc: float | None = Field(default=None, ge=0)
+    cpm: float | None = Field(default=None, ge=0)
+    ctr: float | None = Field(default=None, ge=0)
+    conversions: float | None = Field(default=None, ge=0)
+    roas: float | None = Field(default=None, ge=0)
+    user_note: str | None = Field(default=None, max_length=10000)
+
+
+class SandboxStatusResponse(BaseModel):
+    token_configured: bool
+    sandbox_ads_enabled: bool
+
+
+class SandboxAdCreateResponse(BaseModel):
+    campaign_id: str
+    ad_set_id: str
+    creative_id: str
+    ad_id: str
 
 
 class ErrorResponse(BaseModel):

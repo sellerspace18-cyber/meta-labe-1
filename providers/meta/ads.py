@@ -4,12 +4,12 @@ Read-only Meta Marketing API synchronization through meta/client.py.
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
 import config
 from providers.meta.client import MetaAPIError, meta_get, meta_get_all
-from providers.meta.limits import RateLimitError, check_and_record
+from providers.meta.limits import check_and_record
 
 DATE_PRESETS = {"today", "yesterday", "last_7d", "last_30d"}
 CAMPAIGN_FIELDS = (
@@ -110,8 +110,8 @@ def _primary_result(
     return 0, ""
 
 
-def _purchase_value(action_values: list[dict[str, Any]]) -> float:
-    by_type = _action_map(action_values)
+def _purchase_roas(purchase_roas: Any) -> float:
+    by_type = _action_map(purchase_roas)
     for action_type in (
         "offsite_conversion.fb_pixel_purchase", "purchase",
         "omni_purchase", "onsite_conversion.purchase",
@@ -185,7 +185,12 @@ def _action_value(actions: Any, action_type: str = "video_view") -> int:
     ))
 
 
-def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> dict[str, Any]:
+def fetch_ad_account(
+    account: dict[str, Any],
+    date_preset: str = "last_7d",
+    *,
+    before_request: Callable[[], None] | None = None,
+) -> dict[str, Any]:
     """Fetch and normalize an account's Meta data without writing application storage."""
     config.reload_config()
     if date_preset not in DATE_PRESETS:
@@ -204,6 +209,8 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
     limit = int(account.get("rate_limit_per_hour", 30))
 
     def record_request() -> None:
+        if before_request is not None:
+            before_request()
         check_and_record(account_id, limit)
 
     record_request()
@@ -250,8 +257,7 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
         results, _ = _primary_result(objective, actions)
         spend = _number(insight.get("spend"))
         cost_per_result = spend / results if results else 0.0
-        purchase_value = _purchase_value(action_values)
-        roas = purchase_value / spend if purchase_value and spend else 0.0
+        roas = _purchase_roas(insight.get("purchase_roas"))
 
         rows_to_save.append(
             {
@@ -270,6 +276,7 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
                 "stop_time": campaign.get("stop_time", ""),
                 "spend": round(spend, 2),
                 "results": results,
+                "conversions": results,
                 "cost_per_result": round(cost_per_result, 2),
                 "reach": int(_number(insight.get("reach"))),
                 "impressions": int(_number(insight.get("impressions"))),
@@ -305,8 +312,7 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
         actions = insight.get("actions", []) if isinstance(insight.get("actions", []), list) else []
         action_values = insight.get("action_values", []) if isinstance(insight.get("action_values", []), list) else []
         spend = _number(insight.get("spend"))
-        purchase_value = _purchase_value(action_values)
-        roas = purchase_value / spend if purchase_value and spend else 0.0
+        roas = _purchase_roas(insight.get("purchase_roas"))
         ad_set_rows.append({
             "ad_set_id": str(ad_set["id"]),
             "campaign_id": str(ad_set.get("campaign_id", "")),
@@ -352,8 +358,7 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
         actions = insight.get("actions", []) if isinstance(insight.get("actions", []), list) else []
         action_values = insight.get("action_values", []) if isinstance(insight.get("action_values", []), list) else []
         spend = _number(insight.get("spend"))
-        purchase_value = _purchase_value(action_values)
-        roas = purchase_value / spend if purchase_value and spend else 0.0
+        roas = _purchase_roas(insight.get("purchase_roas"))
         creative = ad.get("creative") if isinstance(ad.get("creative"), dict) else {}
         ad_rows.append({
             "ad_id": str(ad["id"]),
@@ -404,10 +409,9 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
         campaign_id = str(insight.get("campaign_id") or "")
         objective = objective_by_campaign.get(campaign_id, "")
         actions = insight.get("actions", [])
-        action_values = insight.get("action_values", [])
         results, _ = _primary_result(objective, actions if isinstance(actions, list) else [])
         spend = _number(insight.get("spend"))
-        purchase_value = _purchase_value(action_values if isinstance(action_values, list) else [])
+        roas = _purchase_roas(insight.get("purchase_roas"))
         daily_rows.append({
             "ad_id": ad_id,
             "date_start": date_start,
@@ -424,7 +428,7 @@ def fetch_ad_account(account: dict[str, Any], date_preset: str = "last_7d") -> d
             "frequency": _number(insight.get("frequency")),
             "results": results,
             "cost_per_result": round(spend / results, 4) if results else 0,
-            "roas": round(purchase_value / spend, 4) if purchase_value and spend else 0,
+            "roas": round(roas, 4),
             "video_3s_views": _action_value(insight.get("video_play_actions")),
             "video_p50": _action_value(insight.get("video_p50_watched_actions")),
             "video_p100": _action_value(insight.get("video_p100_watched_actions")),

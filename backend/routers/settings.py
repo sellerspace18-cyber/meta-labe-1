@@ -14,6 +14,9 @@ def _settings_response(values: dict[str, str | float | int]) -> SettingsResponse
     return SettingsResponse(
         safety_mode=status["safety_mode"],
         emergency_stop=status["emergency_stop"],
+        auto_sync_enabled=bool(values["AUTO_SYNC_ENABLED"]),
+        auto_sync_interval_minutes=int(values["AUTO_SYNC_INTERVAL_MINUTES"]),
+        sandbox_ads_enabled=bool(values["SANDBOX_ADS_ENABLED"]),
         default_date_preset=values["DEFAULT_DATE_PRESET"],
         alert_max_cpa=float(values["ALERT_MAX_CPA"]),
         alert_min_spend=float(values["ALERT_MIN_SPEND"]),

@@ -1,6 +1,9 @@
 """FastAPI application for the supported Meta Lab API."""
 
+import asyncio
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
+from typing import AsyncGenerator
 
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -9,8 +12,10 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import ads, ai_agent, health, info, settings
+from backend.routers import ads, ai_agent, health, info, sandbox, settings, snapshots
 from backend.schemas import ErrorResponse
+from backend.services.scheduler import auto_sync_loop
+from backend.services.sandbox import SandboxAdsDisabledError
 from backend.services.sync_service import EmergencyStopError
 from database import DatabaseError
 from logger import ErrorCode, log_error
@@ -18,24 +23,41 @@ from providers.meta.client import MetaProviderError
 
 config.reload_config()
 
+
+@asynccontextmanager
+async def lifespan(_: FastAPI) -> AsyncGenerator[None, None]:
+    scheduler_task = asyncio.create_task(auto_sync_loop())
+    try:
+        yield
+    finally:
+        scheduler_task.cancel()
+        try:
+            await scheduler_task
+        except asyncio.CancelledError:
+            pass
+
+
 app = FastAPI(
     title="Meta Lab API",
-    description="Read-only Meta ads data and operational safety controls.",
+    description="Meta ads data, operational safety controls, and isolated sandbox tools.",
     version="1.0.0",
     docs_url=None,
     redoc_url=None,
     openapi_url=None,
+    lifespan=lifespan,
 )
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(config.CORS_ORIGINS),
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "PUT"],
+    allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
     allow_headers=["Content-Type"],
 )
 app.include_router(health.router, prefix="/api")
 app.include_router(ads.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
+app.include_router(snapshots.router, prefix="/api")
+app.include_router(sandbox.router, prefix="/api")
 app.include_router(info.router, prefix="/api")
 app.include_router(ai_agent.router, prefix="/api")
 
@@ -59,6 +81,8 @@ def _error_response(
 def _request_layer(request: Request) -> str:
     if request.url.path == "/api/ads/sync":
         return "backend.sync"
+    if request.url.path.startswith("/api/sandbox/"):
+        return "backend.sandbox"
     if request.url.path == "/api/info":
         return "backend.info"
     return "backend"
@@ -94,7 +118,24 @@ async def emergency_stop_error_handler(request: Request, error: EmergencyStopErr
             request,
             ErrorCode.CONFIG_ERR,
             str(error),
-            "backend.sync",
+            _request_layer(request),
+        ),
+    )
+
+
+@app.exception_handler(SandboxAdsDisabledError)
+async def sandbox_disabled_error_handler(
+    request: Request,
+    error: SandboxAdsDisabledError,
+) -> JSONResponse:
+    log_error(ErrorCode.CONFIG_ERR, "backend.sandbox", error)
+    return JSONResponse(
+        status_code=403,
+        content=_error_response(
+            request,
+            ErrorCode.CONFIG_ERR,
+            str(error),
+            "backend.sandbox",
         ),
     )
 
