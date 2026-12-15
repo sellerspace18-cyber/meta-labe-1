@@ -3,6 +3,7 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi.responses import JSONResponse
 
 from backend.schemas import (
     NoyauEventListResponse,
@@ -23,7 +24,8 @@ from backend.schemas import (
 )
 from backend.services import providers_registry
 from backend.services.auth import require_auth
-from database.providers_repo import import_env_providers
+from database.providers_repo import get_provider_presets, import_env_providers
+from logger import ErrorCode, log_error
 
 
 router = APIRouter(
@@ -32,11 +34,29 @@ router = APIRouter(
 )
 
 
+def _provider_validation_error(error: ValueError) -> JSONResponse:
+    log_error(ErrorCode.CONFIG_ERR, "backend.providers_registry", error)
+    return JSONResponse(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        content={
+            "error_code": ErrorCode.CONFIG_ERR.value,
+            "message": str(error),
+        },
+    )
+
+
 @router.get("", response_model=ProviderListResponse)
 def get_providers() -> ProviderListResponse:
     return ProviderListResponse(
         providers=providers_registry.list_external_providers(),
     )
+
+
+@router.get("/presets")
+def get_provider_presets_route(
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, list[dict[str, Any]]]:
+    return {"presets": get_provider_presets()}
 
 
 @router.get("/events", response_model=NoyauEventListResponse)
@@ -80,13 +100,16 @@ def get_provider_summary(
 def post_provider(
     request: ProviderCreate,
     current_user: dict[str, Any] = Depends(require_auth),
-) -> ProviderResponse:
-    return ProviderResponse(
-        **providers_registry.create_external_provider(
-            request.model_dump(exclude_none=True),
-            changed_by=str(current_user["username"]),
+) -> ProviderResponse | JSONResponse:
+    try:
+        return ProviderResponse(
+            **providers_registry.create_external_provider(
+                request.model_dump(exclude_none=True),
+                changed_by=str(current_user["username"]),
+            )
         )
-    )
+    except ValueError as error:
+        return _provider_validation_error(error)
 
 
 @router.patch("/{provider_id}", response_model=ProviderResponse)
@@ -94,12 +117,15 @@ def patch_provider(
     request: ProviderUpdate,
     provider_id: int = Path(..., ge=1),
     current_user: dict[str, Any] = Depends(require_auth),
-) -> ProviderResponse:
-    provider = providers_registry.update_external_provider(
-        provider_id,
-        request.model_dump(exclude_unset=True, exclude_none=True),
-        changed_by=str(current_user["username"]),
-    )
+) -> ProviderResponse | JSONResponse:
+    try:
+        provider = providers_registry.update_external_provider(
+            provider_id,
+            request.model_dump(exclude_unset=True, exclude_none=True),
+            changed_by=str(current_user["username"]),
+        )
+    except ValueError as error:
+        return _provider_validation_error(error)
     if provider is None:
         raise HTTPException(status_code=404, detail="Provider was not found.")
     return ProviderResponse(**provider)

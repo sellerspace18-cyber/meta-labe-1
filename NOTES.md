@@ -661,6 +661,39 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
 
+### Noyau provider presets and auth-variable validation
+
+- Added the authenticated `/api/providers/presets` catalog, including required variable metadata for Meta Production, Meta Sandbox, Meta Pages, WhatsApp Cloud API, and DeepSeek AI.
+- Provider create/update now reject raw-looking `auth_var_key` values with a redacted-log-safe `CONFIG_ERR` 400 response that explains the field expects a variable key name.
+- Commands run: `python -m pytest tests/test_providers_registry.py -q`; `.\venv\Scripts\python.exe -m pytest tests/test_providers_registry.py -q`.
+- Results: system Python did not have pytest installed (`No module named pytest`); project-venv pytest passed (15 tests).
+- Initial project-venv test result: 5 failures exposed the test fixture's default authenticated override and the global HTTP error handler's generic message. Updated the auth test to remove/restore the fixture override and returned an explicit 400 error response from the provider routes; rerun passed.
+- Pylance file syntax checks for `database/providers_repo.py`, `backend/routers/providers_registry.py`, and `tests/test_providers_registry.py`: no syntax errors.
+- Command run: `git --no-pager diff --check`.
+- Result: passed.
+
+### Noyau provider setup UI
+
+- Extended the `/ads-configuration` feature with the provider preset selector, key-reference dropdown/custom-key choice, and preset schema checklist. The checklist shows configured masked values and guarded reveal/copy/rotate/edit/delete actions, or a required/optional badge with a prefilled add-variable form.
+- Commands run: `Set-Location frontend; npm.cmd run lint`; `Set-Location frontend; npm.cmd run build`; `.\venv\Scripts\python.exe -m pytest tests/test_providers_registry.py -q`; `git --no-pager diff --check`.
+- Results: frontend lint passed with no warnings; Next.js production build passed and generated `/ads-configuration`; provider registry tests passed (15 tests); diff check passed (only Git LF-to-CRLF notices for `NOTES.md` and generated `frontend/next-env.d.ts`).
+
+### Final provider presets verification
+
+- Aligned environment imports with the catalog's production auth key and API-version/model defaults; imported Meta and DeepSeek providers now use the same defaults as Quick Preset.
+- Command run: `.\venv\Scripts\python.exe -m pytest tests/test_providers_registry.py -q`
+- Result: 15 tests passed in 2.57s.
+- Command run: `.\venv\Scripts\python.exe -m compileall -q database backend providers logger tests config.py main.py`
+- Result: passed.
+- Command run: `.\venv\Scripts\python.exe -m pytest -q`
+- Result: 120 tests passed in 6.97s.
+- Command run: `Set-Location frontend; npm.cmd run lint`
+- Result: passed with no warnings.
+- Command run: `Set-Location frontend; npm.cmd run build`
+- Result: production build passed; `/ads-configuration` was generated. Restored the build-generated `frontend/next-env.d.ts` changes so the generated file is not part of this feature diff.
+- Command run: `git --no-pager diff --check`
+- Result: passed; Git emitted only LF-to-CRLF working-copy notices for `NOTES.md`.
+
 ### Meta sandbox diagnostics and campaign payload
 
 - Added `is_adset_budget_sharing_enabled: "false"` to the campaign creation payload in `providers/meta/sandbox.py`.

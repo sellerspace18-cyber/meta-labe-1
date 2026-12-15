@@ -43,6 +43,7 @@ export interface Provider {
 }
 
 export interface ProviderDraft {
+  slug: string;
   name: string;
   category: ProviderCategory;
   description: string;
@@ -55,12 +56,36 @@ export interface ProviderDraft {
   enabled: boolean;
 }
 
+export interface ProviderPresetVariable {
+  key: string;
+  label: string;
+  description: string;
+  is_secret: boolean;
+  required: boolean;
+  default_value?: string;
+  placeholder: string;
+}
+
+export interface ProviderPreset {
+  slug: string;
+  name: string;
+  category: ProviderCategory;
+  base_url: string;
+  test_endpoint: string;
+  auth_method: ProviderAuthMethod;
+  auth_param_name: string;
+  auth_var_key: string;
+  variables: ProviderPresetVariable[];
+}
+
 export interface ProviderVariableDraft {
   var_key: string;
   var_type: ProviderVariableType;
   value: string;
   is_secret: boolean;
   description: string;
+  var_name?: string;
+  placeholder?: string;
   status?: ProviderVariableStatus;
 }
 

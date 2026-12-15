@@ -2,6 +2,7 @@ import { baseRequest } from "@/services/api";
 import type {
   Provider,
   ProviderDraft,
+  ProviderPreset,
   NoyauEvent,
   NoyauSeverity,
   NoyauSummary,
@@ -28,6 +29,7 @@ function queryString(filters: Record<string, string | number | undefined>) {
 
 export const providersApi = {
   list: () => baseRequest<{ providers: Provider[] }>("/api/providers"),
+  presets: () => baseRequest<{ presets: ProviderPreset[] }>("/api/providers/presets"),
   summary: () => baseRequest<NoyauSummary>("/api/providers/summary"),
   events: ({ providerId, severity, limit = 100 }: ProviderListFilters = {}) =>
     baseRequest<{ events: NoyauEvent[] }>(`/api/providers/events${queryString({

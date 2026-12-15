@@ -13,6 +13,8 @@ import type {
   ProviderCategory,
   ProviderDraft,
   ProviderHistoryEntry,
+  ProviderPreset,
+  ProviderPresetVariable,
   ProviderStatus,
   ProviderVariable,
   ProviderVariableDraft,
@@ -24,6 +26,7 @@ import type {
 type Tab = "providers" | "events" | "history";
 
 const EMPTY_PROVIDER_DRAFT: ProviderDraft = {
+  slug: "",
   name: "",
   category: "CUSTOM",
   description: "",
@@ -42,6 +45,8 @@ const EMPTY_VARIABLE_DRAFT: ProviderVariableDraft = {
   value: "",
   is_secret: true,
   description: "",
+  var_name: "",
+  placeholder: "",
 };
 
 const EMPTY_ROTATION_DRAFT = {
@@ -64,6 +69,7 @@ const SEVERITIES: Array<NoyauSeverity | "ALL"> = ["ALL", "CRITICAL", "WARNING", 
 
 export function AdsConfigFeature() {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [presets, setPresets] = useState<ProviderPreset[]>([]);
   const [summary, setSummary] = useState<NoyauSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -75,6 +81,7 @@ export function AdsConfigFeature() {
   const [providerModalOpen, setProviderModalOpen] = useState(false);
   const [providerDraft, setProviderDraft] = useState<ProviderDraft>(EMPTY_PROVIDER_DRAFT);
   const [editingProviderId, setEditingProviderId] = useState<number | null>(null);
+  const [customAuthVarKey, setCustomAuthVarKey] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
   const [expandedProviderId, setExpandedProviderId] = useState<number | null>(null);
   const [variablesLoading, setVariablesLoading] = useState(false);
@@ -98,12 +105,14 @@ export function AdsConfigFeature() {
 
   useEffect(() => {
     let active = true;
-    providersApi.list()
-      .then((result) => {
-        if (active) setProviders(result.providers);
+    Promise.all([providersApi.list(), providersApi.presets()])
+      .then(([providerResult, presetResult]) => {
+        if (!active) return;
+        setProviders(providerResult.providers);
+        setPresets(presetResult.presets);
       })
       .catch((requestError: unknown) => {
-        if (active) setError(messageFor(requestError, "Providers could not be loaded."));
+        if (active) setError(messageFor(requestError, "Providers and presets could not be loaded."));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -214,12 +223,14 @@ export function AdsConfigFeature() {
   function openCreateProvider() {
     setProviderDraft(EMPTY_PROVIDER_DRAFT);
     setEditingProviderId(null);
+    setCustomAuthVarKey(false);
     setProviderModalOpen(true);
     setError("");
   }
 
   function openEditProvider(provider: Provider) {
     setProviderDraft({
+      slug: provider.slug,
       name: provider.name,
       category: provider.category,
       description: provider.description ?? "",
@@ -231,6 +242,9 @@ export function AdsConfigFeature() {
       auth_var_key: provider.auth_var_key ?? "",
       enabled: provider.enabled,
     });
+    const presetKeys = presets.find((preset) => preset.slug === provider.slug)?.variables.map((item) => item.key) ?? [];
+    const knownKeys = new Set([...provider.variables.map((item) => item.var_key), ...presetKeys]);
+    setCustomAuthVarKey(Boolean(provider.auth_var_key && !knownKeys.has(provider.auth_var_key)));
     setEditingProviderId(provider.id);
     setProviderModalOpen(true);
     setError("");
@@ -240,11 +254,12 @@ export function AdsConfigFeature() {
     setProviderModalOpen(false);
     setEditingProviderId(null);
     setProviderDraft(EMPTY_PROVIDER_DRAFT);
+    setCustomAuthVarKey(false);
   }
 
   async function saveProvider(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    const slug = slugFrom(providerDraft.name);
+    const slug = providerDraft.slug.trim() || slugFrom(providerDraft.name);
     if (!slug) {
       setError("Provider name must include at least one letter or number.");
       return;
@@ -380,6 +395,21 @@ export function AdsConfigFeature() {
     setError("");
   }
 
+  function openCreatePresetVariable(schema: ProviderPresetVariable) {
+    setVariableDraft({
+      var_key: schema.key,
+      var_type: variableTypeForPreset(schema),
+      value: schema.default_value ?? "",
+      is_secret: schema.is_secret,
+      description: schema.description,
+      var_name: schema.label,
+      placeholder: schema.placeholder,
+    });
+    setEditingVariableId(null);
+    setVariableModalOpen(true);
+    setError("");
+  }
+
   function openEditVariable(variable: ProviderVariable) {
     setVariableDraft({
       var_key: variable.var_key,
@@ -406,8 +436,13 @@ export function AdsConfigFeature() {
     setSavingVariable(true);
     setError("");
     setNotice("");
-    const { value, status, ...details } = variableDraft;
-    const values = { ...details, description: details.description.trim() };
+    const { value, status } = variableDraft;
+    const values = {
+      var_key: variableDraft.var_key,
+      var_type: variableDraft.var_type,
+      is_secret: variableDraft.is_secret,
+      description: variableDraft.description.trim(),
+    };
     try {
       if (editingVariableId === null) {
         await providersApi.createVariable(expandedProvider.id, { ...values, value });
@@ -530,6 +565,12 @@ export function AdsConfigFeature() {
   const providerName = (providerId: number | null, fallback: string) => (
     providers.find((provider) => provider.id === providerId)?.name ?? fallback
   );
+  const editingProvider = providers.find((provider) => provider.id === editingProviderId);
+  const activePreset = presets.find((preset) => preset.slug === providerDraft.slug);
+  const authVariableKeys = Array.from(new Set([
+    ...(activePreset?.variables.map((item) => item.key) ?? []),
+    ...(editingProvider?.variables.map((item) => item.var_key) ?? []),
+  ]));
 
   return (
     <>
@@ -603,10 +644,12 @@ export function AdsConfigFeature() {
                         {expandedProviderId === provider.id && (
                           <VariableDetails
                             provider={provider}
+                            preset={presets.find((preset) => preset.slug === provider.slug)}
                             loading={variablesLoading}
                             revealedVariables={revealedVariables}
                             busyVariableId={busyVariableId}
                             onAdd={openCreateVariable}
+                            onAddPresetVariable={openCreatePresetVariable}
                             onReveal={(variable) => void toggleVariableReveal(variable)}
                             onCopy={(variable) => void copyVariableValue(variable)}
                             onEdit={openEditVariable}
@@ -717,7 +760,38 @@ export function AdsConfigFeature() {
             </div>
             {error && <ErrorMessage>{error}</ErrorMessage>}
             <form className="provider-form" onSubmit={(event) => void saveProvider(event)}>
-              <label className="field"><span>Provider name</span><input required maxLength={255} value={providerDraft.name} onChange={(event) => setProviderDraft((current) => ({ ...current, name: event.target.value }))} /></label>
+              {editingProviderId === null && (
+                <label className="field">
+                  <span>Quick Preset</span>
+                  <select
+                    value={presets.some((preset) => preset.slug === providerDraft.slug) ? providerDraft.slug : ""}
+                    onChange={(event) => {
+                      const preset = presets.find((item) => item.slug === event.target.value);
+                      setCustomAuthVarKey(false);
+                      if (!preset) {
+                        setProviderDraft(EMPTY_PROVIDER_DRAFT);
+                        return;
+                      }
+                      setProviderDraft((current) => ({
+                        ...current,
+                        slug: preset.slug,
+                        name: preset.name,
+                        category: preset.category,
+                        base_url: preset.base_url,
+                        test_endpoint: preset.test_endpoint,
+                        auth_method: preset.auth_method,
+                        auth_param_name: preset.auth_param_name,
+                        auth_var_key: preset.auth_var_key,
+                      }));
+                    }}
+                  >
+                    <option value="">Start from scratch</option>
+                    {presets.map((preset) => <option key={preset.slug} value={preset.slug}>{preset.name}</option>)}
+                  </select>
+                </label>
+              )}
+              <label className="field"><span>Provider slug</span><input required maxLength={128} value={providerDraft.slug} onChange={(event) => setProviderDraft((current) => ({ ...current, slug: event.target.value }))} /></label>
+              <label className="field"><span>Provider name</span><input required maxLength={255} value={providerDraft.name} onChange={(event) => setProviderDraft((current) => ({ ...current, name: event.target.value, slug: !current.slug || current.slug === slugFrom(current.name) ? slugFrom(event.target.value) : current.slug }))} /></label>
               <label className="field"><span>Category</span><select value={providerDraft.category} onChange={(event) => setProviderDraft((current) => ({ ...current, category: event.target.value as ProviderCategory }))}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
               <label className="field"><span>Description</span><input value={providerDraft.description} onChange={(event) => setProviderDraft((current) => ({ ...current, description: event.target.value }))} /></label>
               <label className="field"><span>Job</span><input maxLength={255} value={providerDraft.job} onChange={(event) => setProviderDraft((current) => ({ ...current, job: event.target.value }))} /></label>
@@ -725,7 +799,34 @@ export function AdsConfigFeature() {
               <label className="field"><span>Test endpoint</span><input maxLength={255} value={providerDraft.test_endpoint} onChange={(event) => setProviderDraft((current) => ({ ...current, test_endpoint: event.target.value }))} /></label>
               <label className="field"><span>Auth method</span><select value={providerDraft.auth_method} onChange={(event) => setProviderDraft((current) => ({ ...current, auth_method: event.target.value as ProviderAuthMethod }))}>{AUTH_METHODS.map((method) => <option key={method} value={method}>{method.replaceAll("_", " ")}</option>)}</select></label>
               <label className="field"><span>Auth parameter name</span><input maxLength={128} value={providerDraft.auth_param_name} onChange={(event) => setProviderDraft((current) => ({ ...current, auth_param_name: event.target.value }))} /></label>
-              <label className="field"><span>Auth variable key</span><input maxLength={128} value={providerDraft.auth_var_key} onChange={(event) => setProviderDraft((current) => ({ ...current, auth_var_key: event.target.value }))} /></label>
+              <label className="field">
+                <span>Variable Key Reference (not the secret token)</span>
+                <select
+                  value={customAuthVarKey ? "__custom__" : providerDraft.auth_var_key}
+                  onChange={(event) => {
+                    if (event.target.value === "__custom__") {
+                      setCustomAuthVarKey(true);
+                      setProviderDraft((current) => ({ ...current, auth_var_key: "" }));
+                    } else {
+                      setCustomAuthVarKey(false);
+                      setProviderDraft((current) => ({ ...current, auth_var_key: event.target.value }));
+                    }
+                  }}
+                >
+                  <option value="">Select a configured variable</option>
+                  {authVariableKeys.map((key) => <option key={key} value={key}>{key}</option>)}
+                  <option value="__custom__">Custom key name…</option>
+                </select>
+                {customAuthVarKey && (
+                  <input
+                    aria-label="Custom variable key name"
+                    maxLength={64}
+                    placeholder="e.g. DEEPSEEK_API_KEY"
+                    value={providerDraft.auth_var_key}
+                    onChange={(event) => setProviderDraft((current) => ({ ...current, auth_var_key: event.target.value }))}
+                  />
+                )}
+              </label>
               <label className="toggle-control provider-enabled-toggle"><span>{providerDraft.enabled ? "Enabled" : "Disabled"}</span><input type="checkbox" checked={providerDraft.enabled} onChange={(event) => setProviderDraft((current) => ({ ...current, enabled: event.target.checked }))} /></label>
               <div className="provider-form-actions">
                 <button className="button button-secondary" type="button" onClick={closeProviderModal}>Cancel</button>
@@ -747,9 +848,10 @@ export function AdsConfigFeature() {
             </div>
             {error && <ErrorMessage>{error}</ErrorMessage>}
             <form className="provider-form" onSubmit={(event) => void saveVariable(event)}>
-              <label className="field"><span>Variable key</span><input required maxLength={128} value={variableDraft.var_key} onChange={(event) => setVariableDraft((current) => ({ ...current, var_key: event.target.value }))} /></label>
+              <label className="field"><span>Variable key{variableDraft.var_name ? ` — ${variableDraft.var_name}` : ""}</span><input required maxLength={128} value={variableDraft.var_key} onChange={(event) => setVariableDraft((current) => ({ ...current, var_key: event.target.value }))} /></label>
               <label className="field"><span>Variable type</span><select value={variableDraft.var_type} onChange={(event) => setVariableDraft((current) => ({ ...current, var_type: event.target.value as ProviderVariableType }))}>{VARIABLE_TYPES.map((type) => <option key={type} value={type}>{type}</option>)}</select></label>
-              <label className="field"><span>Value{editingVariableId !== null ? " (optional replacement)" : ""}</span><input required={editingVariableId === null} type="password" autoComplete="new-password" maxLength={8192} value={variableDraft.value} onChange={(event) => setVariableDraft((current) => ({ ...current, value: event.target.value }))} /></label>
+              <label className="field"><span>Value{editingVariableId !== null ? " (optional replacement)" : ""}</span><input required={editingVariableId === null} type={variableDraft.is_secret ? "password" : "text"} autoComplete={variableDraft.is_secret ? "new-password" : "off"} maxLength={8192} placeholder={variableDraft.placeholder} value={variableDraft.value} onChange={(event) => setVariableDraft((current) => ({ ...current, value: event.target.value }))} /></label>
+              {variableDraft.description && <small className="provider-variable-help">{variableDraft.description}</small>}
               <label className="field"><span>Description</span><input value={variableDraft.description} onChange={(event) => setVariableDraft((current) => ({ ...current, description: event.target.value }))} /></label>
               <label className="toggle-control provider-enabled-toggle"><span>Secret value</span><input type="checkbox" checked={variableDraft.is_secret} onChange={(event) => setVariableDraft((current) => ({ ...current, is_secret: event.target.checked }))} /></label>
               {editingVariableId !== null && (
@@ -848,10 +950,12 @@ function ProviderRows({
 
 function VariableDetails({
   provider,
+  preset,
   loading,
   revealedVariables,
   busyVariableId,
   onAdd,
+  onAddPresetVariable,
   onReveal,
   onCopy,
   onEdit,
@@ -859,28 +963,82 @@ function VariableDetails({
   onRotate,
 }: {
   provider: Provider;
+  preset?: ProviderPreset;
   loading: boolean;
   revealedVariables: Record<number, string>;
   busyVariableId: number | null;
   onAdd: () => void;
+  onAddPresetVariable: (schema: ProviderPresetVariable) => void;
   onReveal: (variable: ProviderVariable) => void;
   onCopy: (variable: ProviderVariable) => void;
   onEdit: (variable: ProviderVariable) => void;
   onDelete: (variable: ProviderVariable) => void;
   onRotate: (variable: ProviderVariable) => void;
 }) {
+  const configuredByKey = new Map(provider.variables.map((variable) => [variable.var_key, variable]));
+  const presetKeys = new Set(preset?.variables.map((item) => item.key) ?? []);
+  const additionalVariables = provider.variables.filter((variable) => !presetKeys.has(variable.var_key));
+
   return (
     <section className="noyau-variable-panel" aria-label={`${provider.name} variables`}>
+      {preset && (
+        <div className="credentials-checklist">
+          <div className="noyau-variable-heading">
+            <strong>Credentials &amp; Variables Checklist</strong>
+            <span className="muted">{preset.name} setup requirements</span>
+          </div>
+          <div className="credentials-checklist-list">
+            {preset.variables.map((schema) => {
+              const variable = configuredByKey.get(schema.key);
+              const revealed = variable ? revealedVariables[variable.id] : undefined;
+              return (
+                <article className="credentials-checklist-item" key={schema.key}>
+                  <div className="credentials-checklist-copy">
+                    <strong>{schema.label}</strong>
+                    <code>{schema.key}</code>
+                    <small>{schema.description}</small>
+                  </div>
+                  <div className="credentials-checklist-value">
+                    {variable ? (
+                      <>
+                        <span className="status-tag status-live">Configured</span>
+                        <code className="provider-masked-value">{revealed ?? variable.masked_value}</code>
+                      </>
+                    ) : (
+                      <span className={`status-tag ${schema.required ? "status-critical" : "status-warning"}`}>
+                        {schema.required ? "Missing Required" : "Optional"}
+                      </span>
+                    )}
+                  </div>
+                  <div className="provider-row-actions credentials-checklist-actions">
+                    {variable ? (
+                      <>
+                        <button className="text-button" type="button" disabled={busyVariableId === variable.id} aria-pressed={revealed !== undefined} onClick={() => onReveal(variable)}>{busyVariableId === variable.id ? "Loading…" : revealed !== undefined ? "Mask" : "Reveal"}</button>
+                        <button className="text-button" type="button" disabled={busyVariableId === variable.id} onClick={() => onCopy(variable)}>Copy</button>
+                        <button className="text-button" type="button" onClick={() => onRotate(variable)}>Rotate Token</button>
+                        <button className="text-button" type="button" onClick={() => onEdit(variable)}>Edit</button>
+                        <button className="text-button text-danger" type="button" disabled={busyVariableId === variable.id} onClick={() => onDelete(variable)}>Delete</button>
+                      </>
+                    ) : (
+                      <button className="button button-secondary" type="button" onClick={() => onAddPresetVariable(schema)}>+ Add {schema.key}</button>
+                    )}
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+        </div>
+      )}
       <div className="noyau-variable-heading">
-        <strong>Registered Variables</strong>
+        <strong>{preset ? "Additional Registered Variables" : "Registered Variables"}</strong>
         <button className="button button-secondary" type="button" onClick={onAdd}>+ Add Variable</button>
       </div>
-      {loading ? <EmptyState>Loading provider variables…</EmptyState> : provider.variables.length ? (
+      {loading ? <EmptyState>Loading provider variables…</EmptyState> : additionalVariables.length ? (
         <div className="table-wrap">
           <table className="provider-table provider-variable-table">
             <thead><tr><th>Variable</th><th>Type</th><th>Description</th><th>Value</th><th>Status</th><th>Actions</th></tr></thead>
             <tbody>
-              {provider.variables.map((variable) => {
+              {additionalVariables.map((variable) => {
                 const revealed = revealedVariables[variable.id];
                 return (
                   <tr key={variable.id}>
@@ -904,13 +1062,21 @@ function VariableDetails({
             </tbody>
           </table>
         </div>
-      ) : <EmptyState>No variables are configured for this provider.</EmptyState>}
+      ) : <EmptyState>{preset ? "All configured variables are covered by the checklist." : "No variables are configured for this provider."}</EmptyState>}
     </section>
   );
 }
 
 function effectiveStatus(provider: Provider): ProviderStatus {
   return provider.enabled ? provider.status : "DISABLED";
+}
+
+function variableTypeForPreset(schema: ProviderPresetVariable): ProviderVariableType {
+  if (schema.is_secret && schema.key.endsWith("_TOKEN")) return "TOKEN";
+  if (schema.key.endsWith("_API_KEY")) return "API_KEY";
+  if (schema.key.endsWith("_SECRET")) return "PASSWORD";
+  if (schema.key.endsWith("_ID") || schema.key.includes("_ID_")) return "ID";
+  return "CONFIG";
 }
 
 function providerStatusClass(status: ProviderStatus) {

@@ -88,6 +88,18 @@ def _validate_provider(values: dict[str, Any]) -> None:
         raise ValueError("Provider auth method is invalid.")
     if "status" in values and values["status"] not in _STATUSES:
         raise ValueError("Provider status is invalid.")
+    auth_var_key = values.get("auth_var_key")
+    if auth_var_key is not None:
+        auth_var_key = str(auth_var_key)
+        if (
+            len(auth_var_key) > 64
+            or any(character.isspace() for character in auth_var_key)
+            or auth_var_key.lower().startswith(("sk-", "eaag"))
+        ):
+            raise ValueError(
+                "auth_var_key must be the variable key name "
+                "(e.g. DEEPSEEK_API_KEY), not the secret value itself."
+            )
 
 
 def _validate_variable(values: dict[str, Any]) -> None:
@@ -272,6 +284,252 @@ def get_provider(provider_id: int) -> dict[str, Any] | None:
 def get_provider_by_slug(slug: str) -> dict[str, Any] | None:
     rows = fetch_all("external_providers", {"slug": slug.strip().lower()}, limit=1)
     return _provider_public(rows[0]) if rows else None
+
+
+def get_provider_presets() -> list[dict[str, Any]]:
+    return [
+        {
+            "slug": "meta-production",
+            "name": "Meta Ads Production",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_ADS_TOKEN",
+            "variables": [
+                {
+                    "key": "META_ADS_TOKEN",
+                    "label": "Meta Ads access token",
+                    "description": "Long-lived token for production ad accounts; create or manage it in Meta Business Settings under System Users.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the production access token",
+                },
+                {
+                    "key": "META_APP_ID",
+                    "label": "Meta App ID",
+                    "description": "Numeric ID from your app's Meta for Developers dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "Your Meta App ID",
+                },
+                {
+                    "key": "META_APP_SECRET",
+                    "label": "Meta App Secret",
+                    "description": "Secret from Meta for Developers under App Settings > Basic.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the Meta App Secret",
+                },
+                {
+                    "key": "META_API_VERSION",
+                    "label": "Meta API version",
+                    "description": "Graph API version enabled for the app; see Meta for Developers > App Dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "default_value": "v21.0",
+                    "placeholder": "v21.0",
+                },
+                {
+                    "key": "META_BUSINESS_ID",
+                    "label": "Meta Business ID",
+                    "description": "Business portfolio ID shown in Meta Business Settings > Business Info.",
+                    "is_secret": False,
+                    "required": False,
+                    "placeholder": "Your Business ID (optional)",
+                },
+            ],
+        },
+        {
+            "slug": "meta-sandbox",
+            "name": "Meta Sandbox",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_SANDBOX_ADS_TOKEN",
+            "variables": [
+                {
+                    "key": "META_SANDBOX_ADS_TOKEN",
+                    "label": "Meta Sandbox access token",
+                    "description": "Token reserved for the sandbox ad account; generate it in Meta Business Settings or the Graph API Explorer.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the sandbox access token",
+                },
+                {
+                    "key": "META_SANDBOX_AD_ACCOUNT_ID",
+                    "label": "Sandbox ad account ID",
+                    "description": "Test ad account ID from Meta Business Settings > Accounts > Ad Accounts; include the act_ prefix.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "act_123456789",
+                },
+                {
+                    "key": "META_PAGE_ID",
+                    "label": "Meta Page ID",
+                    "description": "Facebook Page ID shown in the Page's About section or Meta Business Suite.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "Your Page ID",
+                },
+                {
+                    "key": "META_APP_ID",
+                    "label": "Meta App ID",
+                    "description": "Numeric ID from your app's Meta for Developers dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "Your Meta App ID",
+                },
+                {
+                    "key": "META_APP_SECRET",
+                    "label": "Meta App Secret",
+                    "description": "Secret from Meta for Developers under App Settings > Basic.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the Meta App Secret",
+                },
+                {
+                    "key": "META_API_VERSION",
+                    "label": "Meta API version",
+                    "description": "Graph API version enabled for the app; see Meta for Developers > App Dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "default_value": "v21.0",
+                    "placeholder": "v21.0",
+                },
+            ],
+        },
+        {
+            "slug": "meta-pages",
+            "name": "Meta Pages FB/IG",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_PAGE_TOKEN",
+            "variables": [
+                {
+                    "key": "META_PAGE_TOKEN",
+                    "label": "Meta Page access token",
+                    "description": "Page access token from Meta Graph API Explorer or the connected Page in Meta Business Suite.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the Page access token",
+                },
+                {
+                    "key": "META_PAGE_ID",
+                    "label": "Meta Page ID",
+                    "description": "Facebook Page ID shown in the Page's About section or Meta Business Suite.",
+                    "is_secret": False,
+                    "required": False,
+                    "placeholder": "Your Page ID (optional)",
+                },
+                {
+                    "key": "META_APP_ID",
+                    "label": "Meta App ID",
+                    "description": "Numeric ID from your app's Meta for Developers dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "Your Meta App ID",
+                },
+                {
+                    "key": "META_APP_SECRET",
+                    "label": "Meta App Secret",
+                    "description": "Secret from Meta for Developers under App Settings > Basic.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the Meta App Secret",
+                },
+                {
+                    "key": "META_API_VERSION",
+                    "label": "Meta API version",
+                    "description": "Graph API version enabled for the app; see Meta for Developers > App Dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "default_value": "v21.0",
+                    "placeholder": "v21.0",
+                },
+            ],
+        },
+        {
+            "slug": "meta-whatsapp",
+            "name": "WhatsApp Cloud API",
+            "category": "MESSAGING",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_WHATSAPP_TOKEN",
+            "variables": [
+                {
+                    "key": "META_WHATSAPP_TOKEN",
+                    "label": "WhatsApp access token",
+                    "description": "System user access token from Meta Business Settings with WhatsApp permissions.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the WhatsApp access token",
+                },
+                {
+                    "key": "META_WHATSAPP_PHONE_ID_1",
+                    "label": "WhatsApp Phone Number ID",
+                    "description": "Phone Number ID shown in Meta for Developers > WhatsApp > API Setup.",
+                    "is_secret": False,
+                    "required": True,
+                    "placeholder": "Your Phone Number ID",
+                },
+                {
+                    "key": "META_WHATSAPP_VERIFY_TOKEN",
+                    "label": "Webhook verify token",
+                    "description": "Private verification phrase you choose when configuring the webhook in Meta for Developers.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Choose a private verification phrase",
+                },
+                {
+                    "key": "META_API_VERSION",
+                    "label": "Meta API version",
+                    "description": "Graph API version enabled for the app; see Meta for Developers > App Dashboard.",
+                    "is_secret": False,
+                    "required": True,
+                    "default_value": "v21.0",
+                    "placeholder": "v21.0",
+                },
+            ],
+        },
+        {
+            "slug": "deepseek-ai",
+            "name": "DeepSeek AI",
+            "category": "AI",
+            "base_url": "https://api.deepseek.com",
+            "test_endpoint": "/models",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "DEEPSEEK_API_KEY",
+            "variables": [
+                {
+                    "key": "DEEPSEEK_API_KEY",
+                    "label": "DeepSeek API key",
+                    "description": "Create or copy an API key from the DeepSeek Platform console under API Keys.",
+                    "is_secret": True,
+                    "required": True,
+                    "placeholder": "Paste the DeepSeek API key",
+                },
+                {
+                    "key": "DEEPSEEK_MODEL",
+                    "label": "DeepSeek model",
+                    "description": "Model name supported by your DeepSeek account; see the DeepSeek API documentation.",
+                    "is_secret": False,
+                    "required": True,
+                    "default_value": "deepseek-chat",
+                    "placeholder": "deepseek-chat",
+                },
+            ],
+        },
+    ]
 
 
 def create_provider(
@@ -764,7 +1022,7 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
             "test_endpoint": "/me",
             "auth_method": "BEARER_HEADER",
             "auth_param_name": "Authorization",
-            "auth_var_key": "META_ACCESS_TOKEN",
+            "auth_var_key": "META_ADS_TOKEN",
             "vars": (
                 ("META_ADS_TOKEN", "META_ADS_TOKEN", "TOKEN"),
                 ("META_ACCESS_TOKEN", "META_ACCESS_TOKEN", "TOKEN"),
@@ -887,8 +1145,10 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
         }
         for env_key, var_key, var_type in spec["vars"]:
             value = os.getenv(env_key, "").strip()
+            if env_key == "META_API_VERSION" and not value:
+                value = "v21.0"
             if env_key == "DEEPSEEK_MODEL" and not value:
-                value = "deepseek-flash"
+                value = "deepseek-chat"
             if not value:
                 continue
             if var_key in existing_keys:

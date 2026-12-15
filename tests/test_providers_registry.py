@@ -415,6 +415,112 @@ def test_noyau_events_history_and_summary_routes(monkeypatch) -> None:
     assert summary_response.json()["rate_limited_providers"] == 1
 
 
+def test_provider_presets_route_is_authenticated() -> None:
+    previous_override = app.dependency_overrides.pop(require_auth, None)
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/providers/presets")
+    finally:
+        if previous_override is not None:
+            app.dependency_overrides[require_auth] = previous_override
+    assert response.status_code == 401
+
+
+def test_provider_presets_route_returns_catalog() -> None:
+    app.dependency_overrides[require_auth] = lambda: {"username": "test-admin"}
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/providers/presets")
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
+
+    assert response.status_code == 200
+    presets = {item["slug"]: item for item in response.json()["presets"]}
+    assert set(presets) == {
+        "meta-production",
+        "meta-sandbox",
+        "meta-pages",
+        "meta-whatsapp",
+        "deepseek-ai",
+    }
+    expected_auth_keys = {
+        "meta-production": "META_ADS_TOKEN",
+        "meta-sandbox": "META_SANDBOX_ADS_TOKEN",
+        "meta-pages": "META_PAGE_TOKEN",
+        "meta-whatsapp": "META_WHATSAPP_TOKEN",
+        "deepseek-ai": "DEEPSEEK_API_KEY",
+    }
+    expected_variables = {
+        "meta-production": {
+            "META_ADS_TOKEN", "META_APP_ID", "META_APP_SECRET",
+            "META_API_VERSION", "META_BUSINESS_ID",
+        },
+        "meta-sandbox": {
+            "META_SANDBOX_ADS_TOKEN", "META_SANDBOX_AD_ACCOUNT_ID",
+            "META_PAGE_ID", "META_APP_ID", "META_APP_SECRET", "META_API_VERSION",
+        },
+        "meta-pages": {
+            "META_PAGE_TOKEN", "META_PAGE_ID", "META_APP_ID",
+            "META_APP_SECRET", "META_API_VERSION",
+        },
+        "meta-whatsapp": {
+            "META_WHATSAPP_TOKEN", "META_WHATSAPP_PHONE_ID_1",
+            "META_WHATSAPP_VERIFY_TOKEN", "META_API_VERSION",
+        },
+        "deepseek-ai": {"DEEPSEEK_API_KEY", "DEEPSEEK_MODEL"},
+    }
+    for slug, preset in presets.items():
+        assert preset["auth_var_key"] == expected_auth_keys[slug]
+        variables = {item["key"]: item for item in preset["variables"]}
+        assert set(variables) == expected_variables[slug]
+        assert all(
+            {"key", "label", "description", "is_secret", "required", "placeholder"} <= item.keys()
+            for item in variables.values()
+        )
+        if slug.startswith("meta-"):
+            assert variables["META_API_VERSION"]["default_value"] == "v21.0"
+    assert presets["meta-production"]["variables"][-1]["required"] is False
+    assert presets["meta-pages"]["variables"][1]["required"] is False
+    deepseek_variables = {
+        item["key"]: item for item in presets["deepseek-ai"]["variables"]
+    }
+    assert deepseek_variables["DEEPSEEK_API_KEY"]["is_secret"] is True
+    assert deepseek_variables["DEEPSEEK_API_KEY"]["required"] is True
+    assert deepseek_variables["DEEPSEEK_MODEL"]["default_value"] == "deepseek-chat"
+
+
+@pytest.mark.parametrize(
+    ("method", "path", "auth_var_key"),
+    [
+        ("post", "/api/providers", "sk-fake-secret-token"),
+        ("patch", "/api/providers/3", "EAAGfake-secret-token"),
+        ("post", "/api/providers", "TOKEN WITH WHITESPACE"),
+        ("patch", "/api/providers/3", "A" * 65),
+    ],
+)
+def test_provider_routes_reject_secret_values_as_auth_var_key(
+    method: str,
+    path: str,
+    auth_var_key: str,
+) -> None:
+    app.dependency_overrides[require_auth] = lambda: {"username": "test-admin"}
+    payload = {"auth_var_key": auth_var_key}
+    if method == "post":
+        payload.update({"slug": "invalid-provider", "name": "Invalid Provider"})
+    try:
+        with TestClient(app) as client:
+            response = client.request(method, path, json=payload)
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
+
+    assert response.status_code == 400
+    assert response.json()["message"] == (
+        "auth_var_key must be the variable key name "
+        "(e.g. DEEPSEEK_API_KEY), not the secret value itself."
+    )
+    assert response.json()["error_code"] == "CONFIG_ERR"
+
+
 def test_provider_api_error_event_classifies_rate_limits(monkeypatch) -> None:
     events = []
     monkeypatch.setattr(
@@ -557,7 +663,6 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
     monkeypatch.setenv("META_WHATSAPP_PHONE_ID_3", "phone-3")
     monkeypatch.setenv("META_APP_ID", "app-123")
     monkeypatch.setenv("META_APP_SECRET", "synthetic-app-secret")
-    monkeypatch.setenv("META_API_VERSION", "v22.0")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-key")
     monkeypatch.setenv("AI_PROVIDER", "openai")
     monkeypatch.setenv("AI_MODEL", "gpt-import-test")
@@ -589,6 +694,7 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
                 slug=values["slug"],
                 name=values["name"],
                 category=values["category"],
+                auth_var_key=values["auth_var_key"],
             ),
         ),
     )
@@ -628,13 +734,16 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
 
     assert len(first) == 6
     assert len(second) == 6
+    assert first[0]["auth_var_key"] == "META_ADS_TOKEN"
     assert (1, "META_ACCESS_TOKEN") in variables
     assert (1, "META_ADS_TOKEN") in variables
+    assert variables[(1, "META_API_VERSION")]["value"] == "v21.0"
+    assert variables[(2, "META_API_VERSION")]["value"] == "v21.0"
     assert (2, "META_SANDBOX_ADS_TOKEN") in variables
     assert (3, "META_PAGE_TOKEN") in variables
     assert (4, "META_WHATSAPP_TOKEN") in variables
     assert (5, "DEEPSEEK_API_KEY") in variables
-    assert variables[(5, "DEEPSEEK_MODEL")]["value"] == "deepseek-flash"
+    assert variables[(5, "DEEPSEEK_MODEL")]["value"] == "deepseek-chat"
     assert variables[(5, "DEEPSEEK_API_URL")]["value"] == "https://api.deepseek.test/chat/completions"
     assert (6, "OPENAI_API_KEY") in variables
     assert len(variable_imports) == first_import_count
