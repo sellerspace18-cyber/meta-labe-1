@@ -2,9 +2,12 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, status
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from backend.schemas import (
+    NoyauEventListResponse,
+    NoyauSeverity,
+    NoyauSummaryResponse,
     ProviderCreate,
     ProviderHistoryListResponse,
     ProviderImportResponse,
@@ -14,6 +17,7 @@ from backend.schemas import (
     ProviderUpdate,
     ProviderVariableCreate,
     ProviderVariableListResponse,
+    ProviderVariableRotateRequest,
     ProviderVariableResponse,
     ProviderVariableUpdate,
 )
@@ -33,6 +37,43 @@ def get_providers() -> ProviderListResponse:
     return ProviderListResponse(
         providers=providers_registry.list_external_providers(),
     )
+
+
+@router.get("/events", response_model=NoyauEventListResponse)
+def get_provider_events(
+    provider_id: int | None = Query(default=None, ge=1),
+    severity: NoyauSeverity | None = None,
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> NoyauEventListResponse:
+    return NoyauEventListResponse(
+        events=providers_registry.list_external_provider_events(
+            provider_id=provider_id,
+            severity=severity,
+            limit=limit,
+        ),
+    )
+
+
+@router.get("/history", response_model=ProviderHistoryListResponse)
+def get_all_provider_history(
+    provider_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=100, ge=1, le=500),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> ProviderHistoryListResponse:
+    return ProviderHistoryListResponse(
+        history=providers_registry.list_external_provider_history(
+            provider_id=provider_id,
+            limit=limit,
+        ),
+    )
+
+
+@router.get("/summary", response_model=NoyauSummaryResponse)
+def get_provider_summary(
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> NoyauSummaryResponse:
+    return NoyauSummaryResponse(**providers_registry.noyau_summary())
 
 
 @router.post("", response_model=ProviderResponse, status_code=status.HTTP_201_CREATED)
@@ -133,6 +174,30 @@ def patch_provider_variable(
         provider_id,
         var_id,
         request.model_dump(exclude_unset=True, exclude_none=True),
+        changed_by=str(current_user["username"]),
+    )
+    if variable is None:
+        raise HTTPException(status_code=404, detail="Provider variable was not found.")
+    return ProviderVariableResponse(**variable)
+
+
+@router.post(
+    "/{provider_id}/variables/{var_id}/rotate",
+    response_model=ProviderVariableResponse,
+)
+def rotate_provider_variable(
+    request: ProviderVariableRotateRequest,
+    provider_id: int = Path(..., ge=1),
+    var_id: int = Path(..., ge=1),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> ProviderVariableResponse:
+    variable = providers_registry.rotate_external_provider_variable(
+        provider_id,
+        var_id,
+        request.new_value,
+        request.reason,
+        mark_old_status=request.mark_old_status,
+        error_detail=request.error_detail,
         changed_by=str(current_user["username"]),
     )
     if variable is None:

@@ -661,6 +661,24 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
 
+### Noyau Unified Error/Risk Log and Credential Rotation
+
+- Added the `noyau_events` schema and repository APIs for event recording/listing, provider-history listing, health/risk counts, and transactional encrypted credential rotation. Rotation archives prior encrypted state and metadata in `provider_history` without returning its encrypted value.
+- Added authenticated provider rotation, events, global history, and summary routes, plus automatic Meta/DeepSeek error event recording in provider tests and the sync, sandbox, Pages, messaging, and AI Agent services.
+- Added tests for rotation archival and masking, the new routes, and automatic Meta/DeepSeek error tracking.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_providers_registry.py -q`
+- Result: initial run had 7 passed and 1 failed because the shared logger redacted the benign reason `Key rotation`; reason sanitization was narrowed and the tests were rerun.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_providers_registry.py -q`
+- Result: 8 passed.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_providers_registry.py -q`
+- Result: 9 passed.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed (exit code 0).
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 113 passed in 5.89s.
+- Command run: `git diff --check`
+- Result: passed (exit code 0; Git emitted only an LF-to-CRLF working-copy warning for `NOTES.md`).
+
 - Command run: `.\venv\Scripts\pytest.exe`
 - Result: 81 tests passed in 12.40s.
 - Command run: `git diff --check`

@@ -3,6 +3,12 @@
 from datetime import datetime, timezone
 from types import SimpleNamespace
 
+import pytest
+from fastapi.testclient import TestClient
+
+from backend.main import app
+from backend.services import ai_agent, sandbox
+from backend.services.auth import require_auth
 from database import crypto, providers_repo
 from backend.services import providers_registry as registry_service
 
@@ -167,6 +173,12 @@ def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
         lambda *_args: {"var_key": "OPENAI_API_KEY", "value": "synthetic-key"},
     )
     results = []
+    events = []
+    monkeypatch.setattr(
+        registry_service,
+        "record_noyau_event",
+        lambda **values: events.append(values),
+    )
     monkeypatch.setattr(
         registry_service,
         "update_provider_test_result",
@@ -181,6 +193,8 @@ def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
     passed = registry_service.test_external_provider(3)
     assert passed["status"] == "ACTIVE"
     assert results[-1][1]["last_test_status"] == "PASS"
+    assert events[-1]["event_type"] == "TEST_PASS"
+    assert events[-1]["severity"] == "INFO"
 
     monkeypatch.setattr(
         registry_service.httpx,
@@ -190,6 +204,316 @@ def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
     failed = registry_service.test_external_provider(3)
     assert failed["status"] == "FAILED"
     assert results[-1][1]["last_test_status"] == "FAIL"
+    assert events[-1]["event_type"] == "ERROR"
+    assert events[-1]["severity"] == "CRITICAL"
+    assert events[-1]["error_code"] == "HTTP_401"
+
+
+def test_rotate_provider_variable_archives_and_records_event(monkeypatch) -> None:
+    _configure_encryption(monkeypatch)
+    provider = {"id": 3, "slug": "openai"}
+    variable = {
+        "id": 8,
+        "provider_id": 3,
+        "var_key": "OPENAI_API_KEY",
+        "var_type": "API_KEY",
+        "description": "Synthetic key",
+        "encrypted_value": "encrypted-old-value",
+        "last4": "old4",
+        "is_secret": True,
+        "status": "FAILED",
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+        "updated_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    }
+    statements = []
+
+    class Cursor:
+        def execute(self, sql, params=()):
+            normalized = " ".join(sql.split())
+            bound = tuple(params)
+            statements.append((normalized, bound))
+            if normalized.startswith("UPDATE provider_variables"):
+                variable.update({
+                    "encrypted_value": bound[0],
+                    "last4": bound[1],
+                    "is_secret": True,
+                    "status": "ACTIVE",
+                    "updated_at": bound[2],
+                })
+
+        def fetchone(self):
+            sql = statements[-1][0]
+            if sql.startswith("SELECT slug FROM external_providers"):
+                return dict(provider)
+            return dict(variable)
+
+    cursor = Cursor()
+    monkeypatch.setattr(
+        providers_repo,
+        "run_transaction",
+        lambda operation: operation(cursor),
+    )
+    monkeypatch.setattr(
+        providers_repo,
+        "encrypt_secret",
+        lambda value: f"encrypted:{value}",
+    )
+
+    rotated = providers_repo.rotate_provider_variable(
+        3,
+        8,
+        "synthetic-new-token-9876",
+        "Key rotation",
+        mark_old_status="ROTATED",
+        error_detail="Previous credential rejected.",
+        changed_by="test-admin",
+    )
+
+    assert rotated is not None
+    assert rotated["last4"] == "9876"
+    assert rotated["status"] == "ACTIVE"
+    history_sql, history_params = next(
+        item for item in statements if item[0].startswith("INSERT INTO provider_history")
+    )
+    assert "'ROTATED'" in history_sql
+    assert history_params[1:5] == (
+        "OPENAI_API_KEY",
+        "ROTATED",
+        "Key rotation",
+        "Previous credential rejected.",
+    )
+    assert history_params[5:11] == (
+        "encrypted-old-value",
+        "old4",
+        "API_KEY",
+        True,
+        "FAILED",
+        "test-admin",
+    )
+    update_sql, update_params = next(
+        item for item in statements if item[0].startswith("UPDATE provider_variables")
+    )
+    assert "encrypted_value = %s" in update_sql
+    assert update_params[0] == "encrypted:synthetic-new-token-9876"
+    assert update_params[1] == "9876"
+    assert any(
+        sql.startswith("INSERT INTO noyau_events")
+        and params[4:6] == ("ROTATED", "INFO")
+        for sql, params in statements
+    )
+    assert all("synthetic-new-token-9876" not in str(params) for sql, params in statements if "provider_history" in sql)
+
+
+def test_noyau_events_history_and_summary_routes(monkeypatch) -> None:
+    event_time = datetime.now(timezone.utc).replace(tzinfo=None)
+    event = {
+        "id": 11,
+        "provider_id": 3,
+        "provider_slug": "openai",
+        "var_key": "OPENAI_API_KEY",
+        "source_layer": "backend.services.providers_registry",
+        "event_type": "ERROR",
+        "severity": "CRITICAL",
+        "error_code": "HTTP_401",
+        "message": "Provider authentication failed.",
+        "created_at": event_time,
+    }
+    history = {
+        "id": 12,
+        "provider_id": 3,
+        "var_key": "OPENAI_API_KEY",
+        "action": "ROTATED",
+        "status": "ROTATED",
+        "summary": "Key rotation",
+        "error_detail": None,
+        "changed_by": "test-admin",
+        "created_at": event_time,
+    }
+    variable = {
+        "id": 8,
+        "provider_id": 3,
+        "var_key": "OPENAI_API_KEY",
+        "var_type": "API_KEY",
+        "description": "Synthetic key",
+        "last4": "9876",
+        "masked_value": "\u2022\u2022\u2022\u20229876",
+        "is_secret": True,
+        "status": "ACTIVE",
+        "created_at": event_time,
+        "updated_at": event_time,
+    }
+    rotate_calls = []
+    monkeypatch.setattr(
+        registry_service,
+        "rotate_external_provider_variable",
+        lambda *args, **kwargs: (
+            rotate_calls.append((args, kwargs)),
+            variable,
+        )[1],
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "list_external_provider_events",
+        lambda **_kwargs: [event],
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "list_external_provider_history",
+        lambda **_kwargs: [history],
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "noyau_summary",
+        lambda: {
+            "total_providers": 4,
+            "active_providers": 1,
+            "failed_providers": 1,
+            "rate_limited_providers": 1,
+            "disabled_providers": 1,
+            "critical_events": 2,
+            "warning_events": 3,
+        },
+    )
+    app.dependency_overrides[require_auth] = lambda: {"username": "test-admin"}
+    try:
+        with TestClient(app) as client:
+            rotate_response = client.post(
+                "/api/providers/3/variables/8/rotate",
+                json={
+                    "new_value": "synthetic-new-token-9876",
+                    "reason": "Key rotation",
+                    "mark_old_status": "ROTATED",
+                },
+            )
+            events_response = client.get(
+                "/api/providers/events",
+                params={"provider_id": 3, "severity": "CRITICAL", "limit": 2},
+            )
+            history_response = client.get(
+                "/api/providers/history",
+                params={"provider_id": 3, "limit": 5},
+            )
+            summary_response = client.get("/api/providers/summary")
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
+
+    assert rotate_response.status_code == 200
+    assert rotate_response.json()["last4"] == "9876"
+    assert rotate_calls[0][0] == (
+        3,
+        8,
+        "synthetic-new-token-9876",
+        "Key rotation",
+    )
+    assert rotate_calls[0][1]["changed_by"] == "test-admin"
+    assert events_response.status_code == 200
+    assert events_response.json()["events"][0]["error_code"] == "HTTP_401"
+    assert history_response.status_code == 200
+    assert history_response.json()["history"][0]["action"] == "ROTATED"
+    assert summary_response.status_code == 200
+    assert summary_response.json()["critical_events"] == 2
+    assert summary_response.json()["rate_limited_providers"] == 1
+
+
+def test_provider_api_error_event_classifies_rate_limits(monkeypatch) -> None:
+    events = []
+    monkeypatch.setattr(
+        registry_service,
+        "get_provider_by_slug",
+        lambda _slug: {"id": 5},
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "record_noyau_event",
+        lambda **values: events.append(values),
+    )
+    error = SimpleNamespace(code=613, error_code="META_API_ERR")
+    registry_service.record_provider_api_error(
+        "meta-production",
+        error,
+        source_layer="backend.services.sync_service",
+        var_key="META_ACCESS_TOKEN",
+    )
+
+    assert events[0]["event_type"] == "RATE_LIMIT"
+    assert events[0]["severity"] == "WARNING"
+    assert events[0]["error_code"] == "613"
+
+
+def test_meta_and_deepseek_service_errors_are_recorded(monkeypatch) -> None:
+    recorded = []
+
+    def fail_meta(**_kwargs):
+        raise sandbox.MetaProviderError("Meta request failed.", code=4)
+
+    monkeypatch.setattr(
+        sandbox,
+        "_ensure_sandbox_creation_allowed",
+        lambda: None,
+    )
+    monkeypatch.setattr(
+        sandbox,
+        "resolve_sandbox_provider_options",
+        lambda: {"account_id": "act_123"},
+    )
+    monkeypatch.setattr(
+        sandbox,
+        "create_test_ad",
+        fail_meta,
+    )
+    monkeypatch.setattr(
+        sandbox,
+        "record_meta_error",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        sandbox,
+        "record_provider_api_error",
+        lambda *args, **kwargs: recorded.append((args, kwargs)),
+    )
+
+    with pytest.raises(sandbox.MetaProviderError):
+        sandbox.create_sandbox_ad()
+
+    monkeypatch.setattr(
+        ai_agent,
+        "get_provider_runtime_config",
+        lambda _slug: {
+            "enabled": True,
+            "status": "ACTIVE",
+            "DEEPSEEK_MODEL": "deepseek-flash",
+        },
+    )
+    monkeypatch.setattr(
+        ai_agent.ai_messages_repo,
+        "create_message",
+        lambda *_args, **_kwargs: {"id": 1},
+    )
+
+    def fail_deepseek(*_args, **_kwargs):
+        raise ai_agent.DeepSeekProviderError(
+            "DeepSeek request failed.",
+            code=401,
+        )
+
+    monkeypatch.setattr(
+        ai_agent,
+        "send_chat_completion",
+        fail_deepseek,
+    )
+    monkeypatch.setattr(
+        ai_agent,
+        "record_provider_api_error",
+        lambda *args, **kwargs: recorded.append((args, kwargs)),
+    )
+
+    with pytest.raises(ai_agent.DeepSeekProviderError):
+        ai_agent.chat("Check results")
+
+    assert recorded[0][0][0] == "meta-sandbox"
+    assert recorded[0][1]["source_layer"] == "backend.services.sandbox"
+    assert recorded[1][0][0] == "deepseek-ai"
+    assert recorded[1][1]["source_layer"] == "backend.services.ai_agent"
 
 
 def test_import_env_providers_is_idempotent(monkeypatch) -> None:

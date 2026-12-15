@@ -4,6 +4,7 @@ from typing import Any
 
 import config
 from backend.services.sync_service import EmergencyStopError
+from backend.services.providers_registry import record_provider_api_error
 from database.pages_repo import (
     get_comment as get_comment_row,
     get_page as get_page_row,
@@ -20,7 +21,7 @@ from database.pages_repo import (
 )
 from database.providers_repo import get_provider_runtime_config
 from database.repo import get_system_state
-from providers.meta.client import MetaAPIError
+from providers.meta.client import MetaAPIError, MetaProviderError
 from providers.meta.pages import (
     fetch_pages,
     publish_page_post as publish_meta_page_post,
@@ -108,13 +109,21 @@ def _resolve_pages_credentials() -> dict[str, Any]:
 
 def sync_pages() -> dict[str, Any]:
     _ensure_pages_allowed()
-    credentials = _resolve_pages_credentials()
-    fetched = fetch_pages(
-        credentials["access_token"],
-        api_version=credentials["api_version"],
-        app_id=credentials["app_id"],
-        before_request=_ensure_pages_allowed,
-    )
+    try:
+        credentials = _resolve_pages_credentials()
+        fetched = fetch_pages(
+            credentials["access_token"],
+            api_version=credentials["api_version"],
+            app_id=credentials["app_id"],
+            before_request=_ensure_pages_allowed,
+        )
+    except MetaProviderError as error:
+        record_provider_api_error(
+            "meta-pages",
+            error,
+            source_layer="backend.services.pages",
+        )
+        raise
     pages_saved = upsert_pages(
         credentials["provider_id"],
         fetched["pages"],
@@ -149,47 +158,63 @@ def list_insights(page_id: str) -> list[dict[str, Any]]:
 
 def publish_page_post(page_id: str, message: str) -> dict[str, str]:
     _ensure_pages_allowed(write=True)
-    if get_page_row(page_id) is None:
-        raise PageNotFoundError("The requested Meta Page was not found.")
-    page_token = get_page_token(page_id)
-    if not page_token:
-        raise MetaAPIError("The Meta Page has no stored access token.")
-    credentials = _resolve_pages_credentials()
-    result = publish_meta_page_post(
-        page_id,
-        message,
-        page_token,
-        api_version=credentials["api_version"],
-        app_id=credentials["app_id"],
-        before_request=lambda: _ensure_pages_allowed(write=True),
-    )
-    post_id = result.get("id")
-    if not post_id:
-        raise MetaAPIError("Meta did not return the published post ID.")
-    return {
-        "page_id": page_id,
-        "post_id": str(post_id),
-        "platform": "FACEBOOK",
-    }
+    try:
+        if get_page_row(page_id) is None:
+            raise PageNotFoundError("The requested Meta Page was not found.")
+        page_token = get_page_token(page_id)
+        if not page_token:
+            raise MetaAPIError("The Meta Page has no stored access token.")
+        credentials = _resolve_pages_credentials()
+        result = publish_meta_page_post(
+            page_id,
+            message,
+            page_token,
+            api_version=credentials["api_version"],
+            app_id=credentials["app_id"],
+            before_request=lambda: _ensure_pages_allowed(write=True),
+        )
+        post_id = result.get("id")
+        if not post_id:
+            raise MetaAPIError("Meta did not return the published post ID.")
+        return {
+            "page_id": page_id,
+            "post_id": str(post_id),
+            "platform": "FACEBOOK",
+        }
+    except MetaProviderError as error:
+        record_provider_api_error(
+            "meta-pages",
+            error,
+            source_layer="backend.services.pages",
+        )
+        raise
 
 
 def reply_to_page_comment(comment_id: str, message: str) -> dict[str, Any]:
     _ensure_pages_allowed(write=True)
-    comment = get_comment_row(comment_id)
-    if comment is None:
-        raise PageNotFoundError("The requested Meta comment was not found.")
-    page_token = get_page_token(str(comment["page_id"]))
-    if not page_token:
-        raise MetaAPIError("The Meta Page has no stored access token.")
-    credentials = _resolve_pages_credentials()
-    reply_meta_to_comment(
-        comment_id,
-        message,
-        str(comment["platform"]),
-        page_token,
-        api_version=credentials["api_version"],
-        app_id=credentials["app_id"],
-        before_request=lambda: _ensure_pages_allowed(write=True),
-    )
-    mark_comment_replied(comment_id)
-    return {"comment_id": comment_id, "replied": True}
+    try:
+        comment = get_comment_row(comment_id)
+        if comment is None:
+            raise PageNotFoundError("The requested Meta comment was not found.")
+        page_token = get_page_token(str(comment["page_id"]))
+        if not page_token:
+            raise MetaAPIError("The Meta Page has no stored access token.")
+        credentials = _resolve_pages_credentials()
+        reply_meta_to_comment(
+            comment_id,
+            message,
+            str(comment["platform"]),
+            page_token,
+            api_version=credentials["api_version"],
+            app_id=credentials["app_id"],
+            before_request=lambda: _ensure_pages_allowed(write=True),
+        )
+        mark_comment_replied(comment_id)
+        return {"comment_id": comment_id, "replied": True}
+    except MetaProviderError as error:
+        record_provider_api_error(
+            "meta-pages",
+            error,
+            source_layer="backend.services.pages",
+        )
+        raise

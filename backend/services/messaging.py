@@ -5,6 +5,7 @@ from typing import Any
 
 import config
 from backend.services.sync_service import EmergencyStopError
+from backend.services.providers_registry import record_provider_api_error
 from database.messaging_repo import (
     insert_message,
     list_channels,
@@ -20,6 +21,7 @@ from providers.meta.messaging import (
     send_whatsapp_text,
     verify_whatsapp_number,
 )
+from providers.meta.client import MetaProviderError
 
 
 def _ensure_messaging_allowed() -> None:
@@ -42,6 +44,15 @@ def _variables_map(registry: dict[str, Any]) -> dict[str, Any]:
             if isinstance(item, dict) and item.get("var_key")
         }
     return {}
+
+
+def _record_messaging_error(platform: str, error: MetaProviderError) -> None:
+    provider_slug = "meta-whatsapp" if platform == "WHATSAPP" else "meta-pages"
+    record_provider_api_error(
+        provider_slug,
+        error,
+        source_layer="backend.services.messaging",
+    )
 
 
 def get_webhook_verify_token() -> str:
@@ -196,7 +207,11 @@ def verify_channel(values: dict[str, Any]) -> dict[str, Any]:
     platform = str(values.get("platform") or "WHATSAPP").upper()
     if platform not in {"WHATSAPP", "FACEBOOK", "INSTAGRAM"}:
         raise ValueError("Messaging platform is invalid.")
-    credentials = resolve_messaging_credentials(platform)
+    try:
+        credentials = resolve_messaging_credentials(platform)
+    except MetaProviderError as error:
+        _record_messaging_error(platform, error)
+        raise
     external_account_id = values.get("external_account_id")
     phone_number_id = values.get("phone_number_id")
     status = "UNTESTED"
@@ -207,10 +222,14 @@ def verify_channel(values: dict[str, Any]) -> dict[str, Any]:
             phone_ids = credentials.get("phone_number_ids", [])
             selected_phone_id = str(phone_ids[0]).strip() if phone_ids else ""
         if selected_phone_id:
-            raw_json = verify_whatsapp_number(
-                selected_phone_id,
-                str(credentials["access_token"]),
-            )
+            try:
+                raw_json = verify_whatsapp_number(
+                    selected_phone_id,
+                    str(credentials["access_token"]),
+                )
+            except MetaProviderError as error:
+                _record_messaging_error(platform, error)
+                raise
             status = "ACTIVE"
             phone_number_id = selected_phone_id
             external_account_id = selected_phone_id
@@ -241,7 +260,11 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
     platform = str(values.get("platform") or "").upper()
     if platform not in {"WHATSAPP", "FACEBOOK", "INSTAGRAM"}:
         raise ValueError("Messaging platform is invalid.")
-    credentials = resolve_messaging_credentials(platform)
+    try:
+        credentials = resolve_messaging_credentials(platform)
+    except MetaProviderError as error:
+        _record_messaging_error(platform, error)
+        raise
     text = str(values.get("text") or values.get("message") or "").strip()
     recipient_id = str(
         values.get("recipient_id") or values.get("to_number") or ""
@@ -326,6 +349,8 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
             "result": result,
         }
     except Exception as error:
+        if isinstance(error, MetaProviderError):
+            _record_messaging_error(platform, error)
         insert_message({
             "channel_id": channel_id,
             "platform": platform,
@@ -336,7 +361,7 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
             "message_type": "template" if values.get("template_name") else "text",
             "body": text,
             "status": "FAILED",
-            "raw_json": {"error": str(error)},
+            "raw_json": {"error": type(error).__name__},
         })
         raise
 

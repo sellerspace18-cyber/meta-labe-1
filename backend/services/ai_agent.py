@@ -7,6 +7,7 @@ from typing import Any
 import config
 from database.providers_repo import get_provider_runtime_config
 from backend.schemas import AIAgentChatResponse
+from backend.services.providers_registry import record_provider_api_error
 from backend.services.reporting import DATE_PRESETS, load_ads_data
 from database.repo import get_accounts
 from database import ai_messages_repo
@@ -155,6 +156,12 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
                 model=model,
             )
         except DeepSeekProviderError as error:
+            record_provider_api_error(
+                "deepseek-ai",
+                error,
+                source_layer="backend.services.ai_agent",
+                var_key="DEEPSEEK_API_KEY",
+            )
             ai_messages_repo.create_message(
                 "deepseek-ai",
                 model,

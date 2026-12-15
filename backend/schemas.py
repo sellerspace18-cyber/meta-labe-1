@@ -684,6 +684,23 @@ class ProviderVariableUpdate(BaseModel):
     status: ProviderVariableStatus | None = None
 
 
+class ProviderVariableRotateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    new_value: str = Field(min_length=1, max_length=8192)
+    reason: str = Field(min_length=1, max_length=4000)
+    mark_old_status: ProviderVariableStatus = "ROTATED"
+    error_detail: str | None = Field(default=None, max_length=4000)
+
+    @field_validator("reason")
+    @classmethod
+    def reason_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("A rotation reason is required.")
+        return cleaned
+
+
 class ProviderVariableResponse(BaseModel):
     id: int
     provider_id: int
@@ -732,16 +749,56 @@ class ProviderHistoryResponse(BaseModel):
     id: int
     provider_id: int
     var_key: str | None = None
-    action: Literal["CREATED", "UPDATED", "DELETED", "TEST_PASS", "TEST_FAIL", "ENV_IMPORT"]
+    action: Literal[
+        "CREATED", "UPDATED", "DELETED", "TEST_PASS", "TEST_FAIL",
+        "ENV_IMPORT", "ROTATED",
+    ]
     status: str | None = None
     summary: str | None = None
     error_detail: str | None = None
+    previous_last4: str | None = None
+    previous_var_type: str | None = None
+    previous_is_secret: bool | None = None
+    previous_status: str | None = None
     changed_by: str | None = None
     created_at: datetime
 
 
 class ProviderHistoryListResponse(BaseModel):
     history: list[ProviderHistoryResponse]
+
+
+NoyauEventType = Literal[
+    "ERROR", "RATE_LIMIT", "BAN_RISK", "ROTATED", "TEST_PASS", "TEST_FAIL", "INFO",
+]
+NoyauSeverity = Literal["INFO", "WARNING", "CRITICAL"]
+
+
+class NoyauEventResponse(BaseModel):
+    id: int
+    provider_id: int | None
+    provider_slug: str
+    var_key: str | None
+    source_layer: str
+    event_type: NoyauEventType
+    severity: NoyauSeverity
+    error_code: str | None
+    message: str
+    created_at: datetime
+
+
+class NoyauEventListResponse(BaseModel):
+    events: list[NoyauEventResponse]
+
+
+class NoyauSummaryResponse(BaseModel):
+    total_providers: int
+    active_providers: int
+    failed_providers: int
+    rate_limited_providers: int
+    disabled_providers: int
+    critical_events: int
+    warning_events: int
 
 
 class ProviderRevealResponse(BaseModel):

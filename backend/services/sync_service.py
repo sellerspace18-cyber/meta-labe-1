@@ -7,6 +7,7 @@ from typing import Any
 import config
 from backend.services.accounts import enabled_accounts
 from backend.services.connections import record_meta_error, resolve_meta_credentials
+from backend.services.providers_registry import record_provider_api_error
 from database.database import upsert_rows
 from database.snapshots_repo import create_snapshot
 from database.repo import (
@@ -164,6 +165,11 @@ def sync_enabled_accounts(
                 )
             except MetaProviderError as error:
                 record_meta_error(str(account["account_id"]), error)
+                record_provider_api_error(
+                    "meta-production",
+                    error,
+                    source_layer="backend.services.sync_service",
+                )
                 raise
             _set_sync_progress(
                 step=4,

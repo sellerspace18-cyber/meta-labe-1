@@ -1,12 +1,14 @@
 """MySQL repository for the unified external providers registry."""
 
 import os
+import re
 from datetime import datetime, timezone
 from typing import Any
 
 import config
 from database.crypto import decrypt_secret, encrypt_secret
 from database.database import fetch_all, insert_row, run_query, run_transaction
+from logger import redact
 
 
 _CATEGORIES = {"META", "AI", "MESSAGING", "ANALYTICS", "CUSTOM"}
@@ -14,6 +16,15 @@ _AUTH_METHODS = {"BEARER_HEADER", "QUERY_PARAM", "CUSTOM_HEADER", "NONE"}
 _STATUSES = {"ACTIVE", "UNTESTED", "FAILED", "RATE_LIMITED", "DISABLED"}
 _VAR_TYPES = {"TOKEN", "API_KEY", "PASSWORD", "ID", "CONFIG"}
 _VAR_STATUSES = {"ACTIVE", "FAILED", "ROTATED"}
+_ROTATION_SECRET_ASSIGNMENT = re.compile(
+    r"(?i)\b(?P<key>[A-Z0-9_]*(?:TOKEN|PASSWORD|SECRET|API[ _-]?KEY|"
+    r"ACCESS[ _-]?KEY|CREDENTIAL|AUTHORIZATION)[A-Z0-9_]*)"
+    r"(?P<separator>\s*[:=]\s*[\"']?)(?P<value>[^\"'\s,;&}]+)"
+)
+_ROTATION_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+_ROTATION_PLAINTEXT_CANDIDATE = re.compile(
+    r"(?<![A-Za-z0-9])[A-Za-z0-9._~+/-]{24,}={0,2}(?![A-Za-z0-9])"
+)
 _PROVIDER_FIELDS = {
     "slug", "name", "category", "description", "job", "base_url",
     "test_endpoint", "auth_method", "auth_param_name", "auth_var_key",
@@ -46,6 +57,26 @@ def _provider_public(row: dict[str, Any]) -> dict[str, Any]:
     provider["enabled"] = bool(provider.get("enabled"))
     provider["variables"] = list_provider_variables(int(provider["id"]))
     return provider
+
+
+def _history_public(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: value
+        for key, value in row.items()
+        if key != "previous_value_encrypted"
+    }
+
+
+def _safe_rotation_text(value: str, new_value: str) -> str:
+    message = value.replace(new_value, "[REDACTED]")
+    message = _ROTATION_BEARER.sub("Bearer [REDACTED]", message)
+    message = _ROTATION_SECRET_ASSIGNMENT.sub(
+        lambda match: (
+            f"{match.group('key')}{match.group('separator')}[REDACTED]"
+        ),
+        message,
+    )
+    return _ROTATION_PLAINTEXT_CANDIDATE.sub("[REDACTED]", message)
 
 
 def _validate_provider(values: dict[str, Any]) -> None:
@@ -89,6 +120,141 @@ def _history(
         "changed_by": changed_by,
         "created_at": _now(),
     })
+
+
+def _insert_noyau_event(
+    cursor: Any,
+    *,
+    provider_id: int | None,
+    provider_slug: str,
+    var_key: str | None,
+    source_layer: str,
+    event_type: str,
+    severity: str,
+    error_code: str | None,
+    message: str,
+) -> None:
+    cursor.execute(
+        "INSERT INTO noyau_events "
+        "(provider_id, provider_slug, var_key, source_layer, event_type, severity, "
+        "error_code, message, created_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+        (
+            provider_id,
+            provider_slug,
+            var_key,
+            source_layer,
+            event_type,
+            severity,
+            error_code,
+            redact(message),
+            _now(),
+        ),
+    )
+
+
+def record_noyau_event(
+    *,
+    provider_id: int | None,
+    provider_slug: str,
+    var_key: str | None = None,
+    source_layer: str,
+    event_type: str,
+    severity: str,
+    error_code: str | None = None,
+    message: str,
+) -> None:
+    if event_type not in {
+        "ERROR", "RATE_LIMIT", "BAN_RISK", "ROTATED",
+        "TEST_PASS", "TEST_FAIL", "INFO",
+    }:
+        raise ValueError("Noyau event type is invalid.")
+    if severity not in {"INFO", "WARNING", "CRITICAL"}:
+        raise ValueError("Noyau event severity is invalid.")
+    insert_row("noyau_events", {
+        "provider_id": provider_id,
+        "provider_slug": provider_slug,
+        "var_key": var_key,
+        "source_layer": source_layer,
+        "event_type": event_type,
+        "severity": severity,
+        "error_code": error_code,
+        "message": redact(message),
+        "created_at": _now(),
+    })
+
+
+def list_noyau_events(
+    provider_id: int | None = None,
+    severity: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {}
+    if provider_id is not None:
+        filters["provider_id"] = provider_id
+    if severity is not None:
+        if severity not in {"INFO", "WARNING", "CRITICAL"}:
+            raise ValueError("Noyau event severity is invalid.")
+        filters["severity"] = severity
+    return fetch_all(
+        "noyau_events",
+        filters or None,
+        order_by="created_at DESC, id DESC",
+        limit=max(1, min(int(limit), 500)),
+    )
+
+
+def list_all_provider_history(
+    provider_id: int | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    filters = {"provider_id": provider_id} if provider_id is not None else None
+    return [
+        _history_public(row)
+        for row in fetch_all(
+            "provider_history",
+            filters,
+            order_by="created_at DESC, id DESC",
+            limit=max(1, min(int(limit), 500)),
+        )
+    ]
+
+
+def get_noyau_summary() -> dict[str, int]:
+    provider_counts = run_query(
+        """
+        SELECT
+            COUNT(*) AS total_providers,
+            SUM(CASE WHEN status = 'ACTIVE' AND enabled = TRUE THEN 1 ELSE 0 END)
+                AS active_providers,
+            SUM(CASE WHEN status = 'FAILED' THEN 1 ELSE 0 END) AS failed_providers,
+            SUM(CASE WHEN status = 'RATE_LIMITED' THEN 1 ELSE 0 END)
+                AS rate_limited_providers,
+            SUM(CASE WHEN status = 'DISABLED' OR enabled = FALSE THEN 1 ELSE 0 END)
+                AS disabled_providers
+        FROM external_providers
+        """
+    )
+    event_counts = run_query(
+        """
+        SELECT
+            SUM(CASE WHEN severity = 'CRITICAL' THEN 1 ELSE 0 END) AS critical_events,
+            SUM(CASE WHEN severity = 'WARNING' THEN 1 ELSE 0 END) AS warning_events
+        FROM noyau_events
+        """
+    )
+    providers = provider_counts[0] if provider_counts else {}
+    events = event_counts[0] if event_counts else {}
+    return {
+        key: int(providers.get(key) or 0)
+        for key in (
+            "total_providers", "active_providers", "failed_providers",
+            "rate_limited_providers", "disabled_providers",
+        )
+    } | {
+        key: int(events.get(key) or 0)
+        for key in ("critical_events", "warning_events")
+    }
 
 
 def list_providers() -> list[dict[str, Any]]:
@@ -416,11 +582,111 @@ def reveal_variable(provider_id: int, var_id: int) -> dict[str, str] | None:
 
 
 def list_provider_history(provider_id: int) -> list[dict[str, Any]]:
-    return fetch_all(
-        "provider_history",
-        {"provider_id": provider_id},
-        order_by="created_at DESC, id DESC",
-    )
+    return [
+        _history_public(row)
+        for row in fetch_all(
+            "provider_history",
+            {"provider_id": provider_id},
+            order_by="created_at DESC, id DESC",
+        )
+    ]
+
+
+def rotate_provider_variable(
+    provider_id: int,
+    var_id: int,
+    new_value: str,
+    reason: str,
+    mark_old_status: str = "ROTATED",
+    error_detail: str | None = None,
+    changed_by: str | None = None,
+) -> dict[str, Any] | None:
+    raw_reason = reason.strip()
+    if not new_value or not new_value.strip():
+        raise ValueError("A new provider variable value is required.")
+    if not raw_reason:
+        raise ValueError("A rotation reason is required.")
+    if mark_old_status not in _VAR_STATUSES:
+        raise ValueError("Provider variable status is invalid.")
+
+    timestamp = _now()
+
+    def persist(cursor: Any) -> dict[str, Any] | None:
+        cursor.execute(
+            "SELECT slug FROM external_providers WHERE id = %s FOR UPDATE",
+            (provider_id,),
+        )
+        provider = cursor.fetchone()
+        if provider is None:
+            return None
+        cursor.execute(
+            "SELECT * FROM provider_variables "
+            "WHERE id = %s AND provider_id = %s FOR UPDATE",
+            (var_id, provider_id),
+        )
+        current = cursor.fetchone()
+        if current is None:
+            return None
+
+        var_key = str(current["var_key"])
+        previous_value = current.get("encrypted_value")
+        previous_is_secret = bool(current.get("is_secret"))
+        if previous_value and not previous_is_secret:
+            previous_value = encrypt_secret(str(previous_value))
+        safe_reason = _safe_rotation_text(raw_reason, new_value)
+        safe_error_detail = _safe_rotation_text(error_detail or "", new_value)
+        cursor.execute(
+            "INSERT INTO provider_history "
+            "(provider_id, var_key, action, status, summary, error_detail, "
+            "previous_value_encrypted, previous_last4, previous_var_type, "
+            "previous_is_secret, previous_status, changed_by, created_at) "
+            "VALUES (%s, %s, 'ROTATED', %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
+            (
+                provider_id,
+                var_key,
+                mark_old_status,
+                safe_reason,
+                safe_error_detail or None,
+                previous_value,
+                str(current.get("last4") or "") or None,
+                str(current.get("var_type") or ""),
+                previous_is_secret,
+                str(current.get("status") or ""),
+                changed_by,
+                timestamp,
+            ),
+        )
+        cursor.execute(
+            "UPDATE provider_variables "
+            "SET encrypted_value = %s, last4 = %s, is_secret = TRUE, status = 'ACTIVE', "
+            "updated_at = %s WHERE id = %s AND provider_id = %s",
+            (
+                encrypt_secret(new_value),
+                new_value[-4:],
+                timestamp,
+                var_id,
+                provider_id,
+            ),
+        )
+        _insert_noyau_event(
+            cursor,
+            provider_id=provider_id,
+            provider_slug=str(provider["slug"]),
+            var_key=var_key,
+            source_layer="database.providers_repo",
+            event_type="ROTATED",
+            severity="INFO",
+            error_code=None,
+            message=f"Provider variable {var_key} rotated.",
+        )
+        cursor.execute(
+            "SELECT * FROM provider_variables WHERE id = %s AND provider_id = %s",
+            (var_id, provider_id),
+        )
+        updated = cursor.fetchone()
+        return _mask(dict(updated)) if updated is not None else None
+
+    return run_transaction(persist)
 
 
 def update_provider_test_result(

@@ -72,11 +72,15 @@ TABLES: dict[str, dict[str, Any]] = {
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
                 provider_id BIGINT UNSIGNED NOT NULL,
                 var_key VARCHAR(128) NULL,
-                action ENUM('CREATED', 'UPDATED', 'DELETED', 'TEST_PASS', 'TEST_FAIL', 'ENV_IMPORT')
-                    NOT NULL,
+                action VARCHAR(32) NOT NULL,
                 status VARCHAR(32) NULL,
                 summary TEXT,
                 error_detail TEXT,
+                previous_value_encrypted TEXT NULL,
+                previous_last4 CHAR(4) NULL,
+                previous_var_type VARCHAR(32) NULL,
+                previous_is_secret BOOLEAN NULL,
+                previous_status VARCHAR(32) NULL,
                 changed_by VARCHAR(128) NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 INDEX idx_provider_history_provider_created (provider_id, created_at, id)
@@ -84,7 +88,59 @@ TABLES: dict[str, dict[str, Any]] = {
         """,
         "columns": (
             "id", "provider_id", "var_key", "action", "status", "summary",
-            "error_detail", "changed_by", "created_at",
+            "error_detail", "previous_value_encrypted", "previous_last4",
+            "previous_var_type", "previous_is_secret", "previous_status",
+            "changed_by", "created_at",
+        ),
+        "primary_key": ("id",),
+        "add_columns": {
+            "previous_value_encrypted": (
+                "ALTER TABLE provider_history ADD COLUMN "
+                "previous_value_encrypted TEXT NULL"
+            ),
+            "previous_last4": (
+                "ALTER TABLE provider_history ADD COLUMN previous_last4 CHAR(4) NULL"
+            ),
+            "previous_var_type": (
+                "ALTER TABLE provider_history ADD COLUMN previous_var_type VARCHAR(32) NULL"
+            ),
+            "previous_is_secret": (
+                "ALTER TABLE provider_history ADD COLUMN previous_is_secret BOOLEAN NULL"
+            ),
+            "previous_status": (
+                "ALTER TABLE provider_history ADD COLUMN previous_status VARCHAR(32) NULL"
+            ),
+        },
+        "modify_columns": {
+            "action": (
+                "varchar(32)",
+                "ALTER TABLE provider_history MODIFY COLUMN action VARCHAR(32) NOT NULL",
+            ),
+        },
+    },
+    "noyau_events": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS noyau_events (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_id BIGINT UNSIGNED NULL,
+                provider_slug VARCHAR(128) NOT NULL,
+                var_key VARCHAR(128) NULL,
+                source_layer VARCHAR(64) NOT NULL,
+                event_type ENUM(
+                    'ERROR', 'RATE_LIMIT', 'BAN_RISK', 'ROTATED',
+                    'TEST_PASS', 'TEST_FAIL', 'INFO'
+                ) NOT NULL,
+                severity ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL,
+                error_code VARCHAR(64) NULL,
+                message TEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_noyau_events_provider_created (provider_id, created_at, id),
+                INDEX idx_noyau_events_severity_created (severity, created_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_id", "provider_slug", "var_key", "source_layer",
+            "event_type", "severity", "error_code", "message", "created_at",
         ),
         "primary_key": ("id",),
     },
