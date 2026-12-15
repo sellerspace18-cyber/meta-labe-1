@@ -76,10 +76,30 @@ def _post(
     if not response.ok or "error" in result:
         api_error = result.get("error")
         code = api_error.get("code") if isinstance(api_error, dict) else None
+        error_subcode = (
+            api_error.get("error_subcode")
+            if isinstance(api_error, dict)
+            else None
+        )
+        safe_message = (
+            api_error.get("error_user_msg") or api_error.get("message")
+            if isinstance(api_error, dict)
+            else None
+        )
+        safe_message = str(safe_message or "Meta sandbox API request failed").replace(
+            token,
+            "[REDACTED]",
+        )
+        diagnostic = (
+            f"Meta sandbox API error for {endpoint} "
+            f"(HTTP {response.status_code}): {safe_message}"
+            f" [code={code if code is not None else 'unknown'}"
+            f", error_subcode={error_subcode if error_subcode is not None else 'unknown'}]"
+        )
         if str(code) == "200":
-            raise MetaAuthError("Meta sandbox authorization failed.", code=code)
+            raise MetaAuthError(diagnostic, code=code)
         raise MetaAPIError(
-            f"Meta sandbox API request failed (HTTP {response.status_code}).",
+            diagnostic,
             code=code,
         )
     object_id = result.get("id")
@@ -114,6 +134,7 @@ def create_test_ad(
             "objective": "OUTCOME_TRAFFIC",
             "status": "PAUSED",
             "special_ad_categories": "[]",
+            "is_adset_budget_sharing_enabled": "false",
         },
         before_request,
         account_id,

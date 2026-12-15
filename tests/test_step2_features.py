@@ -246,12 +246,58 @@ def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
         kwargs["headers"]["User-Agent"] == "MetaLab/synthetic-meta-app-id"
         for _, kwargs in requests
     )
+    assert (
+        requests[0][1]["data"]["is_adset_budget_sharing_enabled"]
+        == "false"
+    )
     assert requests[0][1]["data"]["status"] == "PAUSED"
     assert requests[1][1]["data"]["status"] == "PAUSED"
     assert requests[3][1]["data"]["status"] == "PAUSED"
     creative = json.loads(requests[2][1]["data"]["object_story_spec"])
     assert creative["page_id"] == "456"
     assert sandbox_token not in repr(result)
+
+
+def test_sandbox_post_400_error_includes_endpoint_and_safe_meta_diagnostics(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sandbox_token = "synthetic-sandbox-token"
+    monkeypatch.setattr(sandbox.config, "META_GRAPH_BASE_URL", "https://graph.test")
+    monkeypatch.setattr(sandbox, "check_and_record", lambda *_: None)
+
+    class Response:
+        ok = False
+        status_code = 400
+
+        def json(self) -> dict[str, object]:
+            return {
+                "error": {
+                    "code": 100,
+                    "error_subcode": 33,
+                    "error_user_msg": "Invalid campaign parameter",
+                    "message": "Detailed internal message",
+                }
+            }
+
+    monkeypatch.setattr(
+        "providers.meta.sandbox.requests.post",
+        lambda *_args, **_kwargs: Response(),
+    )
+
+    with pytest.raises(MetaAPIError) as error:
+        sandbox._post(
+            "act_123/campaigns",
+            sandbox_token,
+            {"name": "Test"},
+            api_version="v20.0",
+        )
+
+    diagnostic = str(error.value)
+    assert "act_123/campaigns" in diagnostic
+    assert "Invalid campaign parameter" in diagnostic
+    assert "code=100" in diagnostic
+    assert "error_subcode=33" in diagnostic
+    assert sandbox_token not in diagnostic
 
 
 def test_sandbox_creation_is_refused_when_emergency_stop_is_active(

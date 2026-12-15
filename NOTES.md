@@ -661,6 +661,18 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
 
+### Meta sandbox diagnostics and campaign payload
+
+- Added `is_adset_budget_sharing_enabled: "false"` to the campaign creation payload in `providers/meta/sandbox.py`.
+- Updated `_post()` to include the requested endpoint, Meta `error_user_msg` or `message`, code, and `error_subcode` in API errors while redacting the token.
+- Added regression coverage in `tests/test_step2_features.py` for the campaign flag and Meta 400 diagnostics.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed; exit code 0.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 114 tests passed in 11.82s.
+- Command run: `git diff --check`
+- Result: passed; exit code 0.
+
 ### Phase 6 - Noyau Control Center
 
 - Command run: `Set-Location frontend; npm.cmd run lint`
