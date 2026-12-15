@@ -1,0 +1,87 @@
+import express from 'express';
+import pino from 'pino';
+import { config } from './config.js';
+import {
+  getSessionStatus,
+  listSessions,
+  logoutSession,
+  sendMessage,
+  startSession
+} from './sessionManager.js';
+
+const app = express();
+const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
+
+app.use(express.json());
+
+app.get('/health', (_request, response) => {
+  response.json({ status: 'ok', service: 'whatsapp-web-bridge' });
+});
+
+app.use((request, response, next) => {
+  if (config.bridgeSecret && request.get('X-Bridge-Secret') !== config.bridgeSecret) {
+    response.status(401).json({ error_code: 'BRIDGE_AUTH_ERR', message: 'Invalid or missing bridge secret' });
+    return;
+  }
+  next();
+});
+
+app.get('/sessions', async (_request, response) => {
+  try {
+    response.json({ sessions: await listSessions() });
+  } catch {
+    response.status(500).json({ error_code: 'INTERNAL_ERR', message: 'Unable to list sessions' });
+  }
+});
+
+app.post('/sessions/:sessionId/start', async (request, response) => {
+  try {
+    response.status(200).json(await startSession(request.params.sessionId));
+  } catch (error) {
+    const invalidSession = error.message.startsWith('session_id must match');
+    response.status(invalidSession ? 400 : 500).json({
+      error_code: invalidSession ? 'INVALID_SESSION_ID' : 'SESSION_START_ERR',
+      message: invalidSession ? error.message : 'Unable to start session'
+    });
+  }
+});
+
+app.get('/sessions/:sessionId/status', (request, response) => {
+  try {
+    response.json(getSessionStatus(request.params.sessionId));
+  } catch (error) {
+    response.status(400).json({ error_code: 'INVALID_SESSION_ID', message: error.message });
+  }
+});
+
+app.post('/sessions/:sessionId/logout', async (request, response) => {
+  try {
+    response.json(await logoutSession(request.params.sessionId));
+  } catch {
+    response.status(500).json({ error_code: 'SESSION_LOGOUT_ERR', message: 'Unable to log out session' });
+  }
+});
+
+app.post('/messages/send', async (request, response) => {
+  const { session_id: sessionId, phone_number: phoneNumber, text } = request.body || {};
+  try {
+    const result = await sendMessage(sessionId, phoneNumber, text);
+    response.json({ status: 'sent', message_id: result?.key?.id || null });
+  } catch (error) {
+    const invalidInput = /must /.test(error.message);
+    const notConnected = error.message === 'WhatsApp session is not connected';
+    response.status(invalidInput ? 400 : notConnected ? 409 : 500).json({
+      error_code: invalidInput ? 'INVALID_MESSAGE' : notConnected ? 'SESSION_NOT_CONNECTED' : 'MESSAGE_SEND_ERR',
+      message: invalidInput || notConnected ? error.message : 'Unable to send message'
+    });
+  }
+});
+
+app.use((error, _request, response, _next) => {
+  logger.error('Request could not be processed');
+  response.status(400).json({ error_code: 'INVALID_REQUEST', message: 'Request body must be valid JSON' });
+});
+
+app.listen(config.port, () => {
+  logger.info({ port: config.port }, 'WhatsApp Web bridge listening');
+});

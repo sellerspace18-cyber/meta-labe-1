@@ -879,3 +879,15 @@ except Exception:
 - Result: ESLint and TypeScript checks passed; production build passed and generated `/ai-agent`.
 - Command run: `git diff --check`
 - Result: passed; Git reported LF-to-CRLF working-copy notices for `frontend/next-env.d.ts` during the pre-notes check and `NOTES.md` during the final check. The build-generated type references were restored to their pre-build `.next/dev/types` values.
+
+### Phase 9 - isolated WhatsApp Web bridge
+
+- Added the standalone `whatsapp_web_bridge/` Node service with per-session Baileys authentication, connection state and reconnect handling, inbound webhook forwarding, guarded session/send routes, and bridge-local ignore rules. The root `.gitignore` and existing application layers were not changed.
+- Command run: `Set-Location whatsapp_web_bridge; npm.cmd install`
+- Result: failed with `npm error code EALLOWGIT`; npm reported `Fetching packages of type "git" have been disabled` and refused `libsignal@git+https://github.com/whiskeysockets/libsignal-node.git`.
+- Command run: `Set-Location whatsapp_web_bridge; node --check src/config.js; if (-not $?) { exit 1 }; node --check src/sessionManager.js; if (-not $?) { exit 1 }; node --check src/server.js; if (-not $?) { exit 1 }; Write-Output 'All three node --check commands passed.'`
+- Result: `All three node --check commands passed.`; exit code 0.
+- Command run: `git diff --check; if ($?) { Write-Output 'git diff --check passed.' }`
+- Result: `git diff --check passed.`; exit code 0.
+- Command run: `git check-ignore -v whatsapp_web_bridge\.env whatsapp_web_bridge\node_modules\test.txt whatsapp_web_bridge\sessions\test.txt`
+- Result: all three paths were matched by `whatsapp_web_bridge/.gitignore`.
