@@ -47,6 +47,12 @@ def delete_connection(connection_id: int) -> bool:
     return delete_connection_row(connection_id)
 
 
+def reveal_connection_token(connection_id: int) -> str | None:
+    if get_connection(connection_id) is None:
+        return None
+    return get_access_token(connection_id)
+
+
 def _account_variants(account_id: str) -> tuple[str, ...]:
     cleaned = account_id.strip()
     if cleaned.startswith("act_"):

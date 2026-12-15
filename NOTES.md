@@ -540,3 +540,46 @@ except Exception:
 - Result: passed; Git reported only LF-to-CRLF working-copy warnings.
 - Worktree review: only requested database/backend/provider/configuration/frontend files, the focused tests, and directly related documentation are changed. `frontend/dashbord/` remains untouched.
 - Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
+### Step 25 - create the encrypted configuration vault and history
+
+- Added the `config_vault` and `config_vault_history` tables, plus a transaction helper so previous versions are archived before rotation updates commit.
+- Added encrypted vault persistence, explicit decrypt helpers, masked listings/history, status changes with error history, and environment fallback for internal reads.
+- Added focused tests for encryption/reveal, rotation archive ordering, and plaintext-free listings.
+- Command run: `.\venv\Scripts\python.exe -m compileall database`
+- Result: passed; database modules compiled successfully.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_vault.py`
+- Result: passed; 3 tests passed in 0.12s.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
+### Step 26 - add authenticated vault and explicit reveal APIs
+
+- Added authenticated `/api/vault` list/save/reveal/history/status endpoints and an authenticated Meta connection token reveal endpoint.
+- Added vault-backed AI provider/model/key resolution while retaining the read-only MySQL summary response mode.
+- Added authenticated reveal, unauthenticated 401, Meta reveal, and vault-precedence AI settings tests.
+- Command run: `.\venv\Scripts\python.exe -m compileall database backend`
+- Result: passed; database and backend modules compiled successfully.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_vault.py tests\test_connections.py`
+- Result: passed; 18 tests passed in 0.74s, including explicit reveal and unauthenticated 401 coverage.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
+### Step 27 - add the configuration tabs and reveal controls
+
+- Added the Meta Connections & Events and Config Vault & AI Keys tabs, connection-token reveal/mask, vault save/reveal/copy/history controls, and responsive styling.
+- The vault form confirms saves and clears the value input after a successful save; hidden values remain masked in the listing.
+- Command run: `Set-Location frontend; cmd.exe /c "npm.cmd run lint && npm.cmd run build"`
+- Result: passed; ESLint, TypeScript, and the production build succeeded, including `/ads-configuration`.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`; `frontend/dashbord/` remains untouched.
+
+### Step 28 - verify the complete vault integration
+
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed; all requested Python packages compiled.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: passed; 68 tests passed in 25.70s.
+- Command run: `Set-Location frontend; cmd.exe /c "npm.cmd run lint && npm.cmd run build"`
+- Result: passed; ESLint and TypeScript succeeded and Next.js built all 9 static pages, including `/ads-configuration`.
+- Command run: `git diff --check`
+- Result: passed; only Git's LF-to-CRLF working-copy notices were emitted.
+- Pylance syntax checks: no syntax errors in the 11 changed Python files.
+- `frontend/dashbord/` was not changed. `.env`, `frontend/.env.local`, and `accounts.json` were not opened.

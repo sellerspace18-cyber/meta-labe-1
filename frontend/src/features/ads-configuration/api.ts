@@ -1,5 +1,13 @@
 import { baseRequest } from "@/services/api";
-import type { ConnectionDraft, MetaConnection, MetaEvent, EventSeverity } from "./types";
+import type {
+  ConnectionDraft,
+  EventSeverity,
+  MetaConnection,
+  MetaEvent,
+  VaultDraft,
+  VaultHistoryItem,
+  VaultItem,
+} from "./types";
 
 export const adsConfigurationApi = {
   connections: () =>
@@ -30,5 +38,26 @@ export const adsConfigurationApi = {
       `/api/connections/${id}/verify`,
       { method: "POST" },
       { successMessage: "Meta connection verified." },
+    ),
+  revealToken: (id: number) =>
+    baseRequest<{ connection_id: number; access_token: string }>(
+      `/api/connections/${id}/reveal`,
+      { method: "POST" },
+    ),
+  vaultItems: () =>
+    baseRequest<{ items: VaultItem[] }>("/api/vault"),
+  saveVaultItem: (values: VaultDraft) =>
+    baseRequest<VaultItem>("/api/vault", {
+      method: "POST",
+      body: JSON.stringify(values),
+    }),
+  revealVaultItem: (configKey: string) =>
+    baseRequest<{ config_key: string; value: string }>(
+      `/api/vault/${encodeURIComponent(configKey)}/reveal`,
+      { method: "POST" },
+    ),
+  vaultHistory: (configKey: string) =>
+    baseRequest<{ history: VaultHistoryItem[] }>(
+      `/api/vault/${encodeURIComponent(configKey)}/history`,
     ),
 };

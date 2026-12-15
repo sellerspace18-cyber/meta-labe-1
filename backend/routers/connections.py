@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, HTTPException, Path, Query
 
 from backend.schemas import (
+    MetaConnectionRevealResponse,
     MetaConnectionCreate,
     MetaConnectionListResponse,
     MetaConnectionResponse,
@@ -18,6 +19,7 @@ from backend.services.connections import (
     delete_connection,
     list_connections,
     recent_meta_events,
+    reveal_connection_token,
     update_connection,
     verify_connection,
 )
@@ -54,6 +56,16 @@ def remove_connection(connection_id: int = Path(..., ge=1)) -> dict[str, bool]:
     if not delete_connection(connection_id):
         raise HTTPException(status_code=404, detail="Meta connection was not found.")
     return {"deleted": True}
+
+
+@router.post("/{connection_id}/reveal", response_model=MetaConnectionRevealResponse)
+def reveal_meta_connection_token(
+    connection_id: int = Path(..., ge=1),
+) -> MetaConnectionRevealResponse:
+    token = reveal_connection_token(connection_id)
+    if token is None:
+        raise HTTPException(status_code=404, detail="Meta connection was not found.")
+    return MetaConnectionRevealResponse(connection_id=connection_id, access_token=token)
 
 
 @router.post("/{connection_id}/verify", response_model=MetaConnectionVerifyResponse)

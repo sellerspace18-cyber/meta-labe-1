@@ -606,3 +606,38 @@ td strong { font-size: 9px; font-weight: 650; }
 @media (max-width: 460px) {
   .login-card { padding: 25px 20px; }
 }
+
+.ads-config-tabs { display: flex; gap: 8px; margin: 0 0 16px; border-bottom: 1px solid var(--border-soft); }
+.ads-config-tab { min-height: 38px; padding: 0 13px; border: 1px solid transparent; border-radius: 8px 8px 0 0; background: transparent; color: var(--muted); font-size: 10px; font-weight: 700; cursor: pointer; }
+.ads-config-tab:hover { color: var(--text); }
+.ads-config-tab.active { border-color: var(--border-soft); border-bottom-color: var(--background); background: var(--surface); color: #b4e8db; }
+.ads-config-form { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: end; gap: 12px; }
+.ads-config-form .field { min-width: 0; }
+.ads-config-form .field input, .ads-config-form .field select { min-width: 0; }
+.ads-config-form-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.ads-vault-list { display: grid; gap: 10px; }
+.ads-vault-card { padding: 14px; border: 1px solid var(--border-soft); border-radius: 10px; background: rgba(12, 18, 25, .42); }
+.ads-vault-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.ads-vault-heading h3 { margin: 0; font-size: 11px; font-weight: 680; }
+.ads-vault-heading > div > span { display: block; margin-top: 5px; color: var(--muted); font-size: 9px; }
+.ads-vault-value-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-top: 13px; }
+.ads-vault-value-row code, .ads-vault-history-item code { color: #b6dace; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.ads-vault-note { margin: 8px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; }
+.ads-vault-history { margin-top: 15px; padding-top: 13px; border-top: 1px solid var(--border-soft); }
+.ads-vault-history h4 { margin: 0 0 10px; color: var(--muted-strong); font-size: 10px; }
+.ads-vault-history-list { display: grid; gap: 9px; }
+.ads-vault-history-item { padding: 9px; border-radius: 7px; background: rgba(255,255,255,.025); }
+.ads-vault-history-item > div { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.ads-vault-history-item time { margin-left: auto; color: var(--muted); font-size: 8px; }
+.ads-vault-history-item p { margin: 7px 0 0; color: var(--muted); font-size: 9px; line-height: 1.5; overflow-wrap: anywhere; }
+.ads-vault-history-item .ads-vault-error { color: #e5a8a8; }
+
+@media (max-width: 900px) {
+  .ads-config-form { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 560px) {
+  .ads-config-tabs { overflow-x: auto; }
+  .ads-config-tab { white-space: nowrap; }
+  .ads-config-form { grid-template-columns: 1fr; }
+  .ads-config-form-actions, .ads-config-form-actions .button { width: 100%; }
+}

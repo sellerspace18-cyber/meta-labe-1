@@ -7,6 +7,8 @@ export type ConnectionStatus =
   | "BANNED_RISK"
   | "PAUSED";
 export type EventSeverity = "INFO" | "WARNING" | "CRITICAL";
+export type VaultCategory = "META" | "AI" | "APP";
+export type VaultStatus = "ACTIVE" | "FAILED" | "ROTATED" | "REVOKED";
 
 export interface Permission {
   permission: string;
@@ -53,4 +55,40 @@ export interface ConnectionDraft {
   app_secret: string;
   rate_limit_per_hour: number;
   enabled: boolean;
+}
+
+export interface VaultItem {
+  id: number;
+  config_key: string;
+  category: VaultCategory;
+  value: string;
+  last4: string;
+  is_secret: boolean;
+  status: VaultStatus;
+  note: string | null;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface VaultHistoryItem {
+  id: number;
+  config_key: string;
+  category: VaultCategory;
+  value: string;
+  last4: string;
+  status: VaultStatus;
+  change_reason: string | null;
+  last_error: string | null;
+  changed_by: string | null;
+  created_at: string;
+}
+
+export interface VaultDraft {
+  config_key: string;
+  category: VaultCategory;
+  value: string;
+  is_secret: boolean;
+  note: string;
+  change_reason: string;
 }

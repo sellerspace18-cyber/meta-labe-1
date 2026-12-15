@@ -609,6 +609,56 @@ TABLES: dict[str, dict[str, Any]] = {
         "columns": ("setting_key", "setting_value", "updated_at"),
         "primary_key": ("setting_key",),
     },
+    "config_vault": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS config_vault (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                config_key VARCHAR(128) NOT NULL,
+                category ENUM('META', 'AI', 'APP') NOT NULL,
+                encrypted_value TEXT NOT NULL,
+                last4 CHAR(4) NOT NULL DEFAULT '',
+                is_secret BOOLEAN NOT NULL DEFAULT TRUE,
+                status ENUM('ACTIVE', 'FAILED', 'ROTATED', 'REVOKED')
+                    NOT NULL DEFAULT 'ACTIVE',
+                note TEXT,
+                updated_by VARCHAR(128) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_config_vault_key (config_key),
+                INDEX idx_config_vault_category_status (category, status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "config_key", "category", "encrypted_value", "last4",
+            "is_secret", "status", "note", "updated_by", "created_at",
+            "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "config_vault_history": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS config_vault_history (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                config_key VARCHAR(128) NOT NULL,
+                category ENUM('META', 'AI', 'APP') NOT NULL,
+                encrypted_value TEXT NOT NULL,
+                last4 CHAR(4) NOT NULL DEFAULT '',
+                status ENUM('ACTIVE', 'FAILED', 'ROTATED', 'REVOKED')
+                    NOT NULL DEFAULT 'ACTIVE',
+                change_reason TEXT,
+                last_error TEXT,
+                changed_by VARCHAR(128) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_config_vault_history_key_created (config_key, created_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "config_key", "category", "encrypted_value", "last4",
+            "status", "change_reason", "last_error", "changed_by", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
     "logs": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS logs (

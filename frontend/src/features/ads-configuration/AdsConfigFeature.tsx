@@ -11,6 +11,10 @@ import type {
   EventSeverity,
   MetaConnection,
   MetaEvent,
+  VaultCategory,
+  VaultDraft,
+  VaultHistoryItem,
+  VaultItem,
 } from "./types";
 
 const EMPTY_DRAFT: ConnectionDraft = {
@@ -25,32 +29,58 @@ const EMPTY_DRAFT: ConnectionDraft = {
   enabled: true,
 };
 
+const EMPTY_VAULT_DRAFT: VaultDraft = {
+  config_key: "",
+  category: "AI",
+  value: "",
+  is_secret: true,
+  note: "",
+  change_reason: "",
+};
+
 export function AdsConfigFeature() {
   const [connections, setConnections] = useState<MetaConnection[]>([]);
   const [events, setEvents] = useState<MetaEvent[]>([]);
+  const [vaultItems, setVaultItems] = useState<VaultItem[]>([]);
   const [draft, setDraft] = useState<ConnectionDraft>(EMPTY_DRAFT);
+  const [vaultDraft, setVaultDraft] = useState<VaultDraft>(EMPTY_VAULT_DRAFT);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [filterAccount, setFilterAccount] = useState("");
   const [filterSeverity, setFilterSeverity] = useState<EventSeverity | "">("");
+  const [activeTab, setActiveTab] = useState<"connections" | "vault">("connections");
+  const [revealedTokens, setRevealedTokens] = useState<Record<number, string>>({});
+  const [revealedVaultValues, setRevealedVaultValues] = useState<Record<string, string>>({});
+  const [historyKey, setHistoryKey] = useState<string | null>(null);
+  const [historyItems, setHistoryItems] = useState<VaultHistoryItem[]>([]);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
+  const [vaultLoading, setVaultLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const [busyVaultKey, setBusyVaultKey] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
-    Promise.all([adsConfigurationApi.connections(), adsConfigurationApi.events("", "")])
-      .then(([connectionResult, eventResult]) => {
+    Promise.all([
+      adsConfigurationApi.connections(),
+      adsConfigurationApi.events("", ""),
+      adsConfigurationApi.vaultItems(),
+    ])
+      .then(([connectionResult, eventResult, vaultResult]) => {
         if (!active) return;
         setConnections(connectionResult.connections);
         setEvents(eventResult.events);
+        setVaultItems(vaultResult.items);
       })
       .catch((requestError: unknown) => {
         if (active) setError(messageFor(requestError, "Ads configuration could not be loaded."));
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) {
+          setLoading(false);
+          setVaultLoading(false);
+        }
       });
     return () => {
       active = false;
@@ -59,6 +89,10 @@ export function AdsConfigFeature() {
 
   function setField<Key extends keyof ConnectionDraft>(key: Key, value: ConnectionDraft[Key]) {
     setDraft((current) => ({ ...current, [key]: value }));
+  }
+
+  function setVaultField<Key extends keyof VaultDraft>(key: Key, value: VaultDraft[Key]) {
+    setVaultDraft((current) => ({ ...current, [key]: value }));
   }
 
   function beginEdit(connection: MetaConnection) {
@@ -109,6 +143,38 @@ export function AdsConfigFeature() {
       setNotice(editingId === null ? "Connection created." : "Connection changes saved.");
     } catch (requestError) {
       setError(messageFor(requestError, "The connection could not be saved."));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function saveVaultItem(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const configKey = vaultDraft.config_key.trim();
+    if (!window.confirm(`Save configuration item ${configKey}?`)) return;
+    setSaving(true);
+    setError("");
+    setNotice("");
+    try {
+      const saved = await adsConfigurationApi.saveVaultItem({
+        ...vaultDraft,
+        config_key: configKey,
+        note: vaultDraft.note.trim(),
+        change_reason: vaultDraft.change_reason.trim(),
+      });
+      setVaultItems((current) => [
+        ...current.filter((item) => item.config_key !== saved.config_key),
+        saved,
+      ].sort((left, right) => left.config_key.localeCompare(right.config_key)));
+      setRevealedVaultValues((current) => {
+        const next = { ...current };
+        delete next[saved.config_key];
+        return next;
+      });
+      setVaultDraft(EMPTY_VAULT_DRAFT);
+      setNotice(`${saved.config_key} saved to the configuration vault.`);
+    } catch (requestError) {
+      setError(messageFor(requestError, "The configuration item could not be saved."));
     } finally {
       setSaving(false);
     }
@@ -198,6 +264,81 @@ export function AdsConfigFeature() {
     }
   }
 
+  async function toggleConnectionToken(connection: MetaConnection) {
+    if (revealedTokens[connection.id]) {
+      setRevealedTokens((current) => {
+        const next = { ...current };
+        delete next[connection.id];
+        return next;
+      });
+      return;
+    }
+    setBusyId(connection.id);
+    setError("");
+    try {
+      const result = await adsConfigurationApi.revealToken(connection.id);
+      setRevealedTokens((current) => ({
+        ...current,
+        [connection.id]: result.access_token,
+      }));
+    } catch (requestError) {
+      setError(messageFor(requestError, "The Meta access token could not be revealed."));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function toggleVaultValue(item: VaultItem) {
+    if (revealedVaultValues[item.config_key]) {
+      setRevealedVaultValues((current) => {
+        const next = { ...current };
+        delete next[item.config_key];
+        return next;
+      });
+      return;
+    }
+    setBusyVaultKey(item.config_key);
+    setError("");
+    try {
+      const result = await adsConfigurationApi.revealVaultItem(item.config_key);
+      setRevealedVaultValues((current) => ({
+        ...current,
+        [item.config_key]: result.value,
+      }));
+    } catch (requestError) {
+      setError(messageFor(requestError, "The configuration value could not be revealed."));
+    } finally {
+      setBusyVaultKey(null);
+    }
+  }
+
+  async function copyRevealedValue(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      setNotice("Revealed value copied to the clipboard.");
+    } catch {
+      setError("The value could not be copied to the clipboard.");
+    }
+  }
+
+  async function toggleHistory(configKey: string) {
+    if (historyKey === configKey) {
+      setHistoryKey(null);
+      setHistoryItems([]);
+      return;
+    }
+    setHistoryKey(configKey);
+    setHistoryItems([]);
+    setError("");
+    try {
+      const result = await adsConfigurationApi.vaultHistory(configKey);
+      setHistoryItems(result.history);
+    } catch (requestError) {
+      setHistoryKey(null);
+      setError(messageFor(requestError, "Configuration history could not be loaded."));
+    }
+  }
+
   return (
     <>
       <PageHeading
@@ -208,6 +349,39 @@ export function AdsConfigFeature() {
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
 
+      <div className="ads-config-tabs" role="tablist" aria-label="Ads configuration sections">
+        <button
+          id="connections-tab"
+          className={`ads-config-tab ${activeTab === "connections" ? "active" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "connections"}
+          aria-controls="connections-panel"
+          onClick={() => {
+            setRevealedVaultValues({});
+            setActiveTab("connections");
+          }}
+        >
+          Meta Connections &amp; Events
+        </button>
+        <button
+          id="vault-tab"
+          className={`ads-config-tab ${activeTab === "vault" ? "active" : ""}`}
+          type="button"
+          role="tab"
+          aria-selected={activeTab === "vault"}
+          aria-controls="vault-panel"
+          onClick={() => {
+            setRevealedTokens({});
+            setActiveTab("vault");
+          }}
+        >
+          Config Vault &amp; AI Keys
+        </button>
+      </div>
+
+      {activeTab === "connections" ? (
+      <div id="connections-panel" role="tabpanel" aria-labelledby="connections-tab">
       <Panel title={editingId === null ? "Add Business & Ad Account" : "Edit Business & Ad Account"} action={<span className="panel-kicker">SECRETS ARE WRITE-ONLY</span>}>
         <p className="panel-copy">Credentials are encrypted before storage. Existing token and app-secret values are never shown or prefilled.</p>
         <form className="ads-config-form" onSubmit={(event) => void saveConnection(event)}>
@@ -237,7 +411,9 @@ export function AdsConfigFeature() {
                   <span className={`status-tag ${statusClass(connection.status)}`}>{connection.status.replaceAll("_", " ")}</span>
                 </div>
                 <div className="ads-connection-meta">
-                  <span className="ads-token-mark" aria-label="Masked access token">••••{connection.token_last4}</span>
+                  <span className="ads-token-mark" aria-label={revealedTokens[connection.id] ? "Revealed access token" : "Masked access token"}>
+                    {revealedTokens[connection.id] || `••••${connection.token_last4}`}
+                  </span>
                   <span>{connection.enabled ? "Enabled" : "Disabled"}</span>
                   <span>Last verified: {formatTime(connection.last_verified_at)}</span>
                   <span>Rate: {connection.rate_limit_per_hour}/hour</span>
@@ -249,6 +425,9 @@ export function AdsConfigFeature() {
                 </div>
                 <div className="action-row ads-connection-actions">
                   <button className="button button-primary" type="button" disabled={busyId === connection.id || !connection.enabled} onClick={() => void verifyConnection(connection.id)}>{busyId === connection.id ? "Working…" : "Verify Connection"}</button>
+                  <button className="text-button" type="button" disabled={busyId === connection.id} aria-pressed={Boolean(revealedTokens[connection.id])} onClick={() => void toggleConnectionToken(connection)}>
+                    {busyId === connection.id ? "Loading…" : revealedTokens[connection.id] ? "Mask Token" : "Show Token"}
+                  </button>
                   <button className="text-button" type="button" onClick={() => beginEdit(connection)}>Edit</button>
                   <button className="text-button" type="button" disabled={busyId === connection.id} onClick={() => void toggleConnection(connection)}>{connection.enabled ? "Disable" : "Enable"}</button>
                   <button className="text-button text-danger" type="button" disabled={busyId === connection.id} onClick={() => void deleteConnection(connection)}>Delete</button>
@@ -281,6 +460,131 @@ export function AdsConfigFeature() {
           </div>
         ) : <EmptyState>No Meta events match the current filter.</EmptyState>}
       </Panel>
+      </div>
+      ) : (
+      <div id="vault-panel" role="tabpanel" aria-labelledby="vault-tab">
+        <Panel title="Add or Rotate Configuration" action={<span className="panel-kicker">ENCRYPTED IN MYSQL</span>}>
+          <p className="panel-copy">
+            Manage AI_PROVIDER, AI_MODEL, OPENAI_API_KEY, GEMINI_API_KEY, and app settings.
+            Values are encrypted before storage; the list never returns plaintext.
+          </p>
+          <form className="ads-config-form ads-vault-form" onSubmit={(event) => void saveVaultItem(event)}>
+            <label className="field">
+              <span>Config key</span>
+              <input
+                required
+                maxLength={128}
+                pattern="[A-Z][A-Z0-9_]*"
+                value={vaultDraft.config_key}
+                onChange={(event) => setVaultField("config_key", event.target.value.toUpperCase())}
+                placeholder="OPENAI_API_KEY"
+              />
+            </label>
+            <label className="field">
+              <span>Category</span>
+              <select value={vaultDraft.category} onChange={(event) => setVaultField("category", event.target.value as VaultCategory)}>
+                <option value="AI">AI</option>
+                <option value="META">Meta</option>
+                <option value="APP">App</option>
+              </select>
+            </label>
+            <label className="field">
+              <span>Value</span>
+              <input
+                required
+                type={vaultDraft.is_secret ? "password" : "text"}
+                autoComplete="new-password"
+                maxLength={8192}
+                value={vaultDraft.value}
+                onChange={(event) => setVaultField("value", event.target.value)}
+              />
+            </label>
+            <label className="toggle-control ads-config-enabled">
+              <span>Secret value</span>
+              <input type="checkbox" checked={vaultDraft.is_secret} onChange={(event) => setVaultField("is_secret", event.target.checked)} />
+            </label>
+            <label className="field">
+              <span>Note</span>
+              <input maxLength={4000} value={vaultDraft.note} onChange={(event) => setVaultField("note", event.target.value)} />
+            </label>
+            <label className="field">
+              <span>Change reason</span>
+              <input maxLength={4000} value={vaultDraft.change_reason} onChange={(event) => setVaultField("change_reason", event.target.value)} />
+            </label>
+            <div className="ads-config-form-actions">
+              <button className="button button-primary" type="submit" disabled={saving}>
+                {saving ? "Saving…" : "Confirm & Save"}
+              </button>
+            </div>
+          </form>
+        </Panel>
+
+        <Panel title="Config Vault & AI Keys" action={<span className="count-tag">{vaultItems.length} configured</span>}>
+          {vaultLoading ? <EmptyState>Loading configuration vault…</EmptyState> : vaultItems.length ? (
+            <div className="ads-vault-list">
+              {vaultItems.map((item) => {
+                const revealedValue = revealedVaultValues[item.config_key];
+                return (
+                  <article className="ads-vault-card" key={item.config_key}>
+                    <div className="ads-vault-heading">
+                      <div>
+                        <h3>{item.config_key}</h3>
+                        <span>{item.category} · Updated {formatTime(item.updated_at)}</span>
+                      </div>
+                      <span className={`status-tag ${vaultStatusClass(item.status)}`}>{item.status}</span>
+                    </div>
+                    <div className="ads-vault-value-row">
+                      <code className="ads-token-mark">{revealedValue || item.value}</code>
+                      <span className="muted">{item.is_secret ? "Secret" : "Non-secret"}</span>
+                    </div>
+                    {item.note && <p className="ads-vault-note">{item.note}</p>}
+                    <div className="action-row ads-connection-actions">
+                      <button
+                        className="text-button"
+                        type="button"
+                        disabled={busyVaultKey === item.config_key}
+                        aria-pressed={Boolean(revealedValue)}
+                        onClick={() => void toggleVaultValue(item)}
+                      >
+                        {busyVaultKey === item.config_key ? "Loading…" : revealedValue ? "Mask" : "Show"}
+                      </button>
+                      {revealedValue && (
+                        <button className="text-button" type="button" onClick={() => void copyRevealedValue(revealedValue)}>
+                          Copy
+                        </button>
+                      )}
+                      <button className="text-button" type="button" onClick={() => void toggleHistory(item.config_key)}>
+                        {historyKey === item.config_key ? "Hide History" : "History"}
+                      </button>
+                    </div>
+                    {historyKey === item.config_key && (
+                      <div className="ads-vault-history">
+                        <h4>Version history and error log</h4>
+                        {historyItems.length ? (
+                          <div className="ads-vault-history-list">
+                            {historyItems.map((history) => (
+                              <div className="ads-vault-history-item" key={history.id}>
+                                <div>
+                                  <code>{history.value}</code>
+                                  <span className={`status-tag ${vaultStatusClass(history.status)}`}>{history.status}</span>
+                                  <time>{formatTime(history.created_at)}</time>
+                                </div>
+                                {history.change_reason && <p>{history.change_reason}</p>}
+                                {history.last_error && <p className="ads-vault-error">{history.last_error}</p>}
+                              </div>
+                            ))}
+                          </div>
+                        ) : <p className="muted">No previous versions or errors are recorded.</p>}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          ) : <EmptyState>No configuration items are saved in the vault yet.</EmptyState>}
+        </Panel>
+      </div>
+      )}
     </>
   );
 }
@@ -294,6 +598,12 @@ function statusClass(status: ConnectionStatus) {
 
 function severityClass(severity: EventSeverity) {
   return severity === "CRITICAL" ? "status-critical" : severity === "WARNING" ? "status-warning" : "status-live";
+}
+
+function vaultStatusClass(status: VaultItem["status"]) {
+  if (status === "ACTIVE") return "status-live";
+  if (status === "FAILED" || status === "REVOKED") return "status-critical";
+  return "status-paused";
 }
 
 function formatTime(value: string | null) {

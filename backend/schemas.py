@@ -218,6 +218,9 @@ MetaConnectionStatus = Literal[
     "PAUSED",
 ]
 MetaEventSeverity = Literal["INFO", "WARNING", "CRITICAL"]
+VaultCategory = Literal["META", "AI", "APP"]
+VaultStatus = Literal["ACTIVE", "FAILED", "ROTATED", "REVOKED"]
+VaultStatusUpdate = Literal["ACTIVE", "FAILED", "REVOKED"]
 
 
 class MetaConnectionCreate(BaseModel):
@@ -290,6 +293,69 @@ class MetaEventResponse(BaseModel):
 
 class MetaEventListResponse(BaseModel):
     events: list[MetaEventResponse]
+
+
+class VaultSaveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    config_key: str = Field(min_length=1, max_length=128, pattern=r"^[A-Z][A-Z0-9_]*$")
+    category: VaultCategory
+    value: str = Field(min_length=1, max_length=8192)
+    is_secret: bool = True
+    note: str | None = Field(default=None, max_length=4000)
+    change_reason: str | None = Field(default=None, max_length=4000)
+
+
+class VaultStatusUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    status: VaultStatusUpdate
+    last_error: str | None = Field(default=None, max_length=4000)
+
+
+class VaultItemResponse(BaseModel):
+    id: int
+    config_key: str
+    category: VaultCategory
+    value: str
+    last4: str
+    is_secret: bool
+    status: VaultStatus
+    note: str | None
+    updated_by: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class VaultItemListResponse(BaseModel):
+    items: list[VaultItemResponse]
+
+
+class VaultHistoryResponse(BaseModel):
+    id: int
+    config_key: str
+    category: VaultCategory
+    value: str
+    last4: str
+    status: VaultStatus
+    change_reason: str | None
+    last_error: str | None
+    changed_by: str | None
+    created_at: datetime
+
+
+class VaultHistoryListResponse(BaseModel):
+    history: list[VaultHistoryResponse]
+
+
+class VaultRevealResponse(BaseModel):
+    config_key: str
+    value: str
+
+
+class MetaConnectionRevealResponse(BaseModel):
+    connection_id: int
+    access_token: str
 
 
 class ErrorResponse(BaseModel):

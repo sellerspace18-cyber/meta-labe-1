@@ -4,7 +4,7 @@ import json
 import re
 from datetime import datetime, timezone
 from threading import Lock
-from typing import Any, NoReturn
+from typing import Any, Callable, NoReturn, TypeVar
 
 import mysql.connector
 from mysql.connector import Error as MySQLError
@@ -17,6 +17,7 @@ from logger import ErrorCode, log_error
 
 _DB_INITIALIZED = False
 _DB_INITIALIZATION_LOCK = Lock()
+T = TypeVar("T")
 
 
 def _connect(*, use_database: bool = True):
@@ -338,6 +339,32 @@ def upsert_rows(table: str, rows: list[dict[str, Any]]) -> int:
         finally:
             _close_cursor(cursor)
     finally:
+        _close_connection(connection)
+
+
+def run_transaction(operation: Callable[[Any], T]) -> T:
+    """Run a repository operation with a single MySQL cursor and transaction."""
+    init_db()
+    connection = _connect()
+    cursor = None
+    try:
+        cursor = _cursor(connection, dictionary=True)
+        result = operation(cursor)
+        connection.commit()
+        return result
+    except MySQLError:
+        _rollback(connection)
+        _raise_database_error(
+            ErrorCode.DB_QUERY_ERR,
+            "database",
+            "MySQL transaction failed.",
+        )
+    except Exception:
+        _rollback(connection)
+        raise
+    finally:
+        if cursor is not None:
+            _close_cursor(cursor)
         _close_connection(connection)
 
 
