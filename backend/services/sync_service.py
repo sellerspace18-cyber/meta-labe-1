@@ -33,7 +33,11 @@ def _ensure_sync_allowed() -> None:
         raise EmergencyStopError()
 
 
-def sync_enabled_accounts(date_preset: str, *, source: str = "manual") -> dict[str, Any]:
+def sync_enabled_accounts(
+    date_preset: str = "last_30d",
+    *,
+    source: str = "manual",
+) -> dict[str, Any]:
     _ensure_sync_allowed()
     accounts = enabled_accounts()
     if not accounts:
@@ -92,6 +96,8 @@ def sync_enabled_accounts(date_preset: str, *, source: str = "manual") -> dict[s
             snapshot_items,
             source=source,
             total_campaigns=len(snapshot_items),
+            date_preset=date_preset,
+            classified_data=payload.get("classified", {}),
         )
         add_log(
             "INFO",

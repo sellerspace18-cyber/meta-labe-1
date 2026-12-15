@@ -270,6 +270,7 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         "daily_insights": [],
         "platform_insights": [],
         "audience_insights": [],
+        "classified": {},
         "account_name": "Test",
     })
     monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", provider)
@@ -310,6 +311,8 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         }],
         source="manual",
         total_campaigns=1,
+        date_preset="yesterday",
+        classified_data={},
     )
 
 

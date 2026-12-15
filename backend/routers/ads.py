@@ -84,5 +84,5 @@ def insights(
 
 
 @router.post("/ads/sync", response_model=SyncResponse)
-def sync(date_preset: DatePreset = "last_7d") -> SyncResponse:
+def sync(date_preset: DatePreset = "last_30d") -> SyncResponse:
     return SyncResponse(**sync_enabled_accounts(date_preset))

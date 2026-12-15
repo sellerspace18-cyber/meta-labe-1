@@ -35,6 +35,7 @@ TABLES: dict[str, dict[str, Any]] = {
                 account_id VARCHAR(64) NOT NULL,
                 synced_at VARCHAR(64) NOT NULL,
                 source VARCHAR(64) NOT NULL DEFAULT 'manual',
+                date_preset VARCHAR(32) NOT NULL DEFAULT 'last_30d',
                 total_campaigns INT UNSIGNED NOT NULL DEFAULT 0,
                 total_spend DECIMAL(16, 2) NOT NULL DEFAULT 0.00,
                 notes TEXT,
@@ -42,8 +43,183 @@ TABLES: dict[str, dict[str, Any]] = {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "id", "account_id", "synced_at", "source", "total_campaigns",
-            "total_spend", "notes",
+            "id", "account_id", "synced_at", "source", "date_preset",
+            "total_campaigns", "total_spend", "notes",
+        ),
+        "primary_key": ("id",),
+        "add_columns": {
+            "date_preset": (
+                "ALTER TABLE sync_snapshots ADD COLUMN "
+                "date_preset VARCHAR(32) NOT NULL DEFAULT 'last_30d'"
+            ),
+        },
+    },
+    "snapshot_campaigns": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS snapshot_campaigns (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                snapshot_id BIGINT UNSIGNED NOT NULL,
+                account_id VARCHAR(64) NOT NULL,
+                campaign_id VARCHAR(64) NOT NULL,
+                name VARCHAR(255) NOT NULL DEFAULT '',
+                status VARCHAR(64) NOT NULL DEFAULT '',
+                objective VARCHAR(128) NOT NULL DEFAULT '',
+                daily_budget DECIMAL(16, 2) DEFAULT 0.00,
+                lifetime_budget DECIMAL(16, 2) DEFAULT 0.00,
+                spend DECIMAL(16, 2) DEFAULT 0.00,
+                impressions BIGINT UNSIGNED DEFAULT 0,
+                clicks BIGINT UNSIGNED DEFAULT 0,
+                reach BIGINT UNSIGNED DEFAULT 0,
+                frequency DECIMAL(14, 4) DEFAULT 0.0000,
+                cpc DECIMAL(14, 4) DEFAULT 0.0000,
+                cpm DECIMAL(14, 4) DEFAULT 0.0000,
+                ctr DECIMAL(14, 4) DEFAULT 0.0000,
+                conversions DECIMAL(16, 4) DEFAULT 0.0000,
+                roas DECIMAL(14, 4) DEFAULT 0.0000,
+                user_note TEXT,
+                UNIQUE KEY uq_snapshot_campaign (snapshot_id, campaign_id),
+                INDEX idx_snapshot_campaigns_account (account_id),
+                CONSTRAINT fk_snapshot_campaign_snapshot
+                    FOREIGN KEY (snapshot_id) REFERENCES sync_snapshots (id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "snapshot_id", "account_id", "campaign_id", "name", "status",
+            "objective", "daily_budget", "lifetime_budget", "spend", "impressions",
+            "clicks", "reach", "frequency", "cpc", "cpm", "ctr", "conversions",
+            "roas", "user_note",
+        ),
+        "primary_key": ("id",),
+    },
+    "snapshot_adsets": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS snapshot_adsets (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                snapshot_id BIGINT UNSIGNED NOT NULL,
+                account_id VARCHAR(64) NOT NULL,
+                adset_id VARCHAR(64) NOT NULL,
+                campaign_id VARCHAR(64) NOT NULL DEFAULT '',
+                name VARCHAR(255) NOT NULL DEFAULT '',
+                status VARCHAR(64) NOT NULL DEFAULT '',
+                optimization_goal VARCHAR(128) NOT NULL DEFAULT '',
+                daily_budget DECIMAL(16, 2) DEFAULT 0.00,
+                age_min INT UNSIGNED DEFAULT NULL,
+                age_max INT UNSIGNED DEFAULT NULL,
+                genders JSON,
+                countries JSON,
+                platforms JSON,
+                targeting_summary TEXT,
+                spend DECIMAL(16, 2) DEFAULT 0.00,
+                impressions BIGINT UNSIGNED DEFAULT 0,
+                clicks BIGINT UNSIGNED DEFAULT 0,
+                reach BIGINT UNSIGNED DEFAULT 0,
+                frequency DECIMAL(14, 4) DEFAULT 0.0000,
+                cpc DECIMAL(14, 4) DEFAULT 0.0000,
+                cpm DECIMAL(14, 4) DEFAULT 0.0000,
+                ctr DECIMAL(14, 4) DEFAULT 0.0000,
+                conversions DECIMAL(16, 4) DEFAULT 0.0000,
+                roas DECIMAL(14, 4) DEFAULT 0.0000,
+                UNIQUE KEY uq_snapshot_adset (snapshot_id, adset_id),
+                INDEX idx_snapshot_adsets_account (account_id),
+                INDEX idx_snapshot_adsets_campaign (snapshot_id, campaign_id),
+                CONSTRAINT fk_snapshot_adset_snapshot
+                    FOREIGN KEY (snapshot_id) REFERENCES sync_snapshots (id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "snapshot_id", "account_id", "adset_id", "campaign_id", "name",
+            "status", "optimization_goal", "daily_budget", "age_min", "age_max",
+            "genders", "countries", "platforms", "targeting_summary", "spend",
+            "impressions", "clicks", "reach", "frequency", "cpc", "cpm", "ctr",
+            "conversions", "roas",
+        ),
+        "primary_key": ("id",),
+    },
+    "snapshot_ads": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS snapshot_ads (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                snapshot_id BIGINT UNSIGNED NOT NULL,
+                account_id VARCHAR(64) NOT NULL,
+                ad_id VARCHAR(64) NOT NULL,
+                adset_id VARCHAR(64) NOT NULL DEFAULT '',
+                campaign_id VARCHAR(64) NOT NULL DEFAULT '',
+                name VARCHAR(255) NOT NULL DEFAULT '',
+                status VARCHAR(64) NOT NULL DEFAULT '',
+                creative_id VARCHAR(64) NOT NULL DEFAULT '',
+                creative_type ENUM('IMAGE', 'VIDEO', 'CAROUSEL', 'LINK', 'OTHER')
+                    NOT NULL DEFAULT 'OTHER',
+                creative_title TEXT,
+                creative_body TEXT,
+                call_to_action VARCHAR(128) NOT NULL DEFAULT '',
+                image_url TEXT,
+                thumbnail_url TEXT,
+                video_id VARCHAR(128) NOT NULL DEFAULT '',
+                spend DECIMAL(16, 2) DEFAULT 0.00,
+                impressions BIGINT UNSIGNED DEFAULT 0,
+                clicks BIGINT UNSIGNED DEFAULT 0,
+                reach BIGINT UNSIGNED DEFAULT 0,
+                frequency DECIMAL(14, 4) DEFAULT 0.0000,
+                cpc DECIMAL(14, 4) DEFAULT 0.0000,
+                cpm DECIMAL(14, 4) DEFAULT 0.0000,
+                ctr DECIMAL(14, 4) DEFAULT 0.0000,
+                conversions DECIMAL(16, 4) DEFAULT 0.0000,
+                roas DECIMAL(14, 4) DEFAULT 0.0000,
+                video_p25 BIGINT UNSIGNED DEFAULT 0,
+                video_p50 BIGINT UNSIGNED DEFAULT 0,
+                video_p75 BIGINT UNSIGNED DEFAULT 0,
+                user_note TEXT,
+                UNIQUE KEY uq_snapshot_ad (snapshot_id, ad_id),
+                INDEX idx_snapshot_ads_account (account_id),
+                INDEX idx_snapshot_ads_campaign (snapshot_id, campaign_id),
+                CONSTRAINT fk_snapshot_ad_snapshot
+                    FOREIGN KEY (snapshot_id) REFERENCES sync_snapshots (id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "snapshot_id", "account_id", "ad_id", "adset_id", "campaign_id",
+            "name", "status", "creative_id", "creative_type", "creative_title",
+            "creative_body", "call_to_action", "image_url", "thumbnail_url",
+            "video_id", "spend", "impressions", "clicks", "reach", "frequency",
+            "cpc", "cpm", "ctr", "conversions", "roas", "video_p25", "video_p50",
+            "video_p75", "user_note",
+        ),
+        "primary_key": ("id",),
+    },
+    "snapshot_breakdowns": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS snapshot_breakdowns (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                snapshot_id BIGINT UNSIGNED NOT NULL,
+                account_id VARCHAR(64) NOT NULL,
+                campaign_id VARCHAR(64) NOT NULL DEFAULT '',
+                breakdown_type ENUM('age_gender', 'platform_device') NOT NULL,
+                dimension_1 VARCHAR(128) NOT NULL DEFAULT '',
+                dimension_2 VARCHAR(128) NOT NULL DEFAULT '',
+                spend DECIMAL(16, 2) DEFAULT 0.00,
+                impressions BIGINT UNSIGNED DEFAULT 0,
+                clicks BIGINT UNSIGNED DEFAULT 0,
+                reach BIGINT UNSIGNED DEFAULT 0,
+                cpc DECIMAL(14, 4) DEFAULT 0.0000,
+                cpm DECIMAL(14, 4) DEFAULT 0.0000,
+                ctr DECIMAL(14, 4) DEFAULT 0.0000,
+                conversions DECIMAL(16, 4) DEFAULT 0.0000,
+                roas DECIMAL(14, 4) DEFAULT 0.0000,
+                INDEX idx_snapshot_breakdowns_snapshot (snapshot_id, breakdown_type),
+                INDEX idx_snapshot_breakdowns_account (account_id),
+                INDEX idx_snapshot_breakdowns_campaign (snapshot_id, campaign_id),
+                CONSTRAINT fk_snapshot_breakdown_snapshot
+                    FOREIGN KEY (snapshot_id) REFERENCES sync_snapshots (id)
+                    ON DELETE CASCADE
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "snapshot_id", "account_id", "campaign_id", "breakdown_type",
+            "dimension_1", "dimension_2", "spend", "impressions", "clicks", "reach",
+            "cpc", "cpm", "ctr", "conversions", "roas",
         ),
         "primary_key": ("id",),
     },

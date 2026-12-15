@@ -91,6 +91,38 @@ class SnapshotItemUpdate(BaseModel):
     user_note: str | None = Field(default=None, max_length=10000)
 
 
+class ClassifiedCampaignUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, max_length=64)
+    objective: str | None = Field(default=None, max_length=128)
+    daily_budget: float | None = Field(default=None, ge=0)
+    lifetime_budget: float | None = Field(default=None, ge=0)
+    spend: float | None = Field(default=None, ge=0)
+    impressions: int | None = Field(default=None, ge=0)
+    clicks: int | None = Field(default=None, ge=0)
+    reach: int | None = Field(default=None, ge=0)
+    frequency: float | None = Field(default=None, ge=0)
+    cpc: float | None = Field(default=None, ge=0)
+    cpm: float | None = Field(default=None, ge=0)
+    ctr: float | None = Field(default=None, ge=0)
+    conversions: float | None = Field(default=None, ge=0)
+    roas: float | None = Field(default=None, ge=0)
+    user_note: str | None = Field(default=None, max_length=10000)
+
+
+class ClassifiedAdUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, max_length=255)
+    status: str | None = Field(default=None, max_length=64)
+    creative_title: str | None = Field(default=None, max_length=10000)
+    creative_body: str | None = Field(default=None, max_length=10000)
+    call_to_action: str | None = Field(default=None, max_length=128)
+    user_note: str | None = Field(default=None, max_length=10000)
+
+
 class SandboxStatusResponse(BaseModel):
     token_configured: bool
     sandbox_ads_enabled: bool

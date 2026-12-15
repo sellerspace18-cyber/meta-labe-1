@@ -3,10 +3,18 @@
 from typing import Any
 
 from database.snapshots_repo import (
+    delete_classified_ad,
+    delete_classified_campaign,
     delete_snapshot_item,
+    get_classified_rows,
+    get_creative_summary,
+    get_latest_snapshot,
+    get_snapshot,
     get_snapshot_item,
     get_snapshot_items,
     list_snapshots,
+    update_classified_ad,
+    update_classified_campaign,
     update_snapshot_item,
 )
 
@@ -17,7 +25,10 @@ _METRIC_FIELDS = (
 
 
 def saved_snapshots(account_id: str | None = None) -> list[dict[str, Any]]:
-    fields = ("id", "account_id", "synced_at", "source", "total_campaigns", "total_spend")
+    fields = (
+        "id", "account_id", "synced_at", "source", "date_preset",
+        "total_campaigns", "total_spend",
+    )
     return [
         {field: snapshot[field] for field in fields}
         for snapshot in list_snapshots(account_id)
@@ -123,3 +134,75 @@ def edit_snapshot_item(item_id: int, updates: dict[str, Any]) -> dict[str, Any] 
 
 def remove_snapshot_item(item_id: int) -> bool:
     return delete_snapshot_item(item_id)
+
+
+def classified_snapshot(
+    snapshot_id: int | None = None,
+    compare_snapshot_id: int | None = None,
+    campaign_id: str | None = None,
+    date_preset: str | None = None,
+) -> dict[str, Any] | None:
+    snapshot = (
+        get_snapshot(snapshot_id)
+        if snapshot_id is not None
+        else get_latest_snapshot(date_preset)
+    )
+    if snapshot is None or (
+        date_preset is not None and snapshot.get("date_preset") != date_preset
+    ):
+        return None
+
+    compare_snapshot = (
+        get_snapshot(compare_snapshot_id)
+        if compare_snapshot_id is not None
+        else None
+    )
+    if compare_snapshot_id is not None and compare_snapshot is None:
+        return {
+            "snapshot": None,
+            "compare_snapshot": None,
+            "creative_summary": [],
+            "campaigns": [],
+            "adsets": [],
+            "ads": [],
+            "breakdowns": [],
+        }
+
+    selected_id = int(snapshot["id"])
+    return {
+        "snapshot": snapshot,
+        "compare_snapshot": compare_snapshot,
+        "creative_summary": get_creative_summary(selected_id, campaign_id),
+        "campaigns": get_classified_rows("campaigns", selected_id, campaign_id),
+        "adsets": get_classified_rows("adsets", selected_id, campaign_id),
+        "ads": get_classified_rows("ads", selected_id, campaign_id),
+        "breakdowns": get_classified_rows("breakdowns", selected_id, campaign_id),
+    }
+
+
+def edit_classified_campaign(
+    snapshot_id: int,
+    campaign_id: str,
+    updates: dict[str, Any],
+) -> dict[str, Any] | None:
+    if not updates:
+        raise ValueError("At least one classified campaign field must be provided.")
+    return update_classified_campaign(snapshot_id, campaign_id, updates)
+
+
+def remove_classified_campaign(snapshot_id: int, campaign_id: str) -> bool:
+    return delete_classified_campaign(snapshot_id, campaign_id)
+
+
+def edit_classified_ad(
+    snapshot_id: int,
+    ad_id: str,
+    updates: dict[str, Any],
+) -> dict[str, Any] | None:
+    if not updates:
+        raise ValueError("At least one classified ad field must be provided.")
+    return update_classified_ad(snapshot_id, ad_id, updates)
+
+
+def remove_classified_ad(snapshot_id: int, ad_id: str) -> bool:
+    return delete_classified_ad(snapshot_id, ad_id)
