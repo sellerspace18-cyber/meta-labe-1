@@ -292,6 +292,18 @@ td strong { font-size: 9px; font-weight: 650; }
 .chat-reply p { margin: 0 0 5px; }
 .metrics-details { color: var(--muted); font-size: 9px; }
 .metrics-details pre { max-height: 320px; overflow: auto; padding: 12px; border-radius: 8px; background: #101821; color: #b9c9d2; }
+.ai-agent-config-banner a { color: #a5dece; text-decoration: underline; text-underline-offset: 2px; }
+.ai-message-list { display: grid; gap: 10px; }
+.ai-message { min-width: 0; padding: 13px; border: 1px solid var(--border-soft); border-radius: 9px; background: rgba(16, 24, 33, .72); }
+.ai-message-header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.ai-message-header .chat-meta { gap: 8px; }
+.ai-message-content { margin-top: 12px; color: #d3dce2; font-size: 11px; line-height: 1.7; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-message-actions { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+.ai-message-actions .button { min-height: 32px; padding: 0 10px; }
+.ai-edited-badge { padding: 4px 7px; border: 1px solid rgba(226, 187, 119, .2); border-radius: 999px; background: rgba(226, 187, 119, .08); color: #ddc18f; font-size: 8px; font-weight: 750; }
+.ai-message-editor { display: grid; gap: 9px; margin-top: 12px; }
+.ai-message-editor textarea { min-height: 88px; }
+.ai-delete-confirmation { margin-top: 12px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: #e5aaaa; font-size: 10px; }
 
 .notification-bell:focus-visible, .button:focus-visible, .stop-button:focus-visible, .toggle-control input:focus-visible, .text-button:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .drawer-backdrop { position: fixed; inset: 0; z-index: 40; border: 0; background: rgba(3,7,10,.62); }
@@ -369,6 +381,7 @@ td strong { font-size: 9px; font-weight: 650; }
   .filter-row { align-items: stretch; }
   .filter-row .field, .filter-row .field input, .filter-row .field select { width: 100%; }
   .chat-form { grid-template-columns: 1fr; }
+  .ai-message-header, .ai-delete-confirmation { align-items: flex-start; flex-direction: column; }
   .result-card dl { grid-template-columns: 1fr; }
 }
 @media (max-width: 460px) {

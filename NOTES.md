@@ -869,3 +869,13 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed.
 - The production build rewrote `frontend/next-env.d.ts` to reference generated `.next/types` files; restored its pre-build `.next/dev/types` references so no generated unrelated change remains.
+
+### Phase 8 - persistent DeepSeek AI chat
+
+- Added authenticated frontend clients for loading, sending, editing, and deleting AI chat messages. The shared API helper sends requests with `credentials: "include"`.
+- Added MySQL-backed conversation history with model, timestamps, and an `Edited` badge derived from the backend's `status: "EDITED"` field; added inline edit/save/cancel and explicit delete confirmation.
+- Kept chat sending explicit. DeepSeek configuration failures and MySQL-summary fallback responses link to `/ads-configuration`.
+- Command run: `& $env:ComSpec /c 'cd /d frontend && npm.cmd run lint && npm.cmd run build'`
+- Result: ESLint and TypeScript checks passed; production build passed and generated `/ai-agent`.
+- Command run: `git diff --check`
+- Result: passed; Git reported LF-to-CRLF working-copy notices for `frontend/next-env.d.ts` during the pre-notes check and `NOTES.md` during the final check. The build-generated type references were restored to their pre-build `.next/dev/types` values.
