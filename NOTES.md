@@ -2,7 +2,7 @@
 
 ## Current project status
 
-- The active stack is `logger/ -> database/ -> providers/ -> backend/ -> frontend/`, with parked features in `archive/` and active API tests in `tests/`. See `PROJECT_MAP.md` for layer boundaries and the 11 supported API endpoints.
+- The active stack is `logger/ -> database/ -> providers/ -> backend/ -> frontend/`, with parked features in `archive/` and active API tests in `tests/`. See `PROJECT_MAP.md` for layer boundaries and the 12 supported API endpoints.
 - The application supports health/safety status, emergency stop, MySQL-backed account listing/toggling, ads and insights read from MySQL, manual Meta sync, and settings.
 - `SAFETY_MODE=READ_ONLY` is the default. The emergency-stop flag is persisted in MySQL and blocks Meta calls and syncs while active.
 - MySQL is the source of truth for accounts. `accounts.json` is only a one-time import source.
@@ -339,14 +339,30 @@ except Exception:
 
 ### What works and was verified
 
-- The active layered architecture and all 11 supported API endpoints are documented in `PROJECT_MAP.md`.
+- The active layered architecture and all 12 supported API endpoints are documented in `PROJECT_MAP.md`.
 - The root environment example contains only safe local settings and obvious replacement placeholders. The frontend example points to `NEXT_PUBLIC_API_BASE_URL`, matching the API client, and is explicitly allowed by `.gitignore`.
-- The active Python packages compile successfully. The active pytest suite passes all 18 tests, including API behavior with external DB/provider boundaries mocked.
+- The active Python packages compile successfully. The active pytest suite passes all 21 tests, including API behavior with external DB/provider boundaries mocked.
 - Required final checks:
   - Command: `.\venv\Scripts\python.exe -m compileall database logger providers backend` — **PASS**.
-  - Command: `.\venv\Scripts\pytest.exe` — **PASS**, 18 passed in 5.16s.
+  - Command: `.\venv\Scripts\pytest.exe` — **PASS**, 21 passed in 5.94s.
   - Command: `git diff --check` — **PASS**, no whitespace errors.
+- The requested AI chat route is not included; `/api/info` reports AI configuration and availability without exposing key material.
 - A safe-template consistency assertion passed. PowerShell script activation was blocked by the machine execution policy, so the existing virtual-environment executables were used directly; no execution policy was changed.
+
+### Step 17 — modular backend updates
+
+- Baseline command: `.\venv\Scripts\python.exe -m pytest tests/test_api.py -q`.
+- Baseline result: **PASS**, 18 passed in 1.72s.
+- Initial worktree inspection: `git status --short` reported one pre-existing change, `frontend/next-env.d.ts`; it is unrelated and will be preserved.
+- An initial endpoint-inventory assertion failed because this FastAPI version lazily registers included routers. `.\venv\Scripts\python.exe -c "from backend.main import app; print(sorted((path, sorted(method.upper() for method in methods)) for path, methods in app.openapi()['paths'].items()))"` confirmed the complete route list; `/api/info` now reads the registered paths from the generated OpenAPI schema.
+- Focused API test command: `.\venv\Scripts\pytest.exe tests/test_api.py -q`.
+- Focused API test result after the inventory fix: **PASS**, 20 passed in 2.52s.
+- Implemented the idempotent account import, structured error trace fields, and safe `/api/info` diagnostics; updated `PROJECT_MAP.md` for the additional endpoint and response contract.
+- Final verification commands and results:
+  - `.\venv\Scripts\python.exe -m compileall database logger providers backend` — **PASS**.
+  - `.\venv\Scripts\pytest.exe` — **PASS**, 21 passed in 5.94s.
+  - `git diff --check` — **PASS**. An earlier check found one blank line at the end of `backend/schemas.py`; it was removed and the final check passed.
+- Secret handling: `.env`, `frontend/.env.local`, and `accounts.json` were not opened.
 
 ### Blocked or requiring manual verification
 

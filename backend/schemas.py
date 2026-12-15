@@ -1,5 +1,6 @@
 """Request and response models for the supported API."""
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -60,3 +61,35 @@ class SettingsUpdate(BaseModel):
     alert_min_spend: float | None = Field(default=None, ge=0)
     alert_max_frequency: float | None = Field(default=None, ge=0)
     low_data_clicks: int | None = Field(default=None, ge=0)
+
+
+class ErrorResponse(BaseModel):
+    error_code: str
+    message: str
+    layer: str
+    endpoint: str
+    timestamp: datetime
+
+
+class APIEndpoint(BaseModel):
+    path: str
+    methods: list[str]
+
+
+class MySQLDiagnostics(BaseModel):
+    connected: bool
+    table_counts: dict[str, int | None]
+
+
+class AIAgentAvailability(BaseModel):
+    available: bool
+    external_llm: Literal["configured", "unconfigured"]
+
+
+class AppInfoResponse(BaseModel):
+    safety_mode: SafetyMode
+    emergency_stop: bool
+    mysql: MySQLDiagnostics
+    active_providers: list[str]
+    ai_agent: AIAgentAvailability
+    endpoints: list[APIEndpoint]

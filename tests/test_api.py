@@ -1,12 +1,16 @@
 """API contract and error-mapping tests without MySQL or live Meta calls."""
 
+import json
+from datetime import datetime
 from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
+from mysql.connector import Error as MySQLError
 
 from backend.main import app
 from database import DatabaseError
+from database.database import _import_accounts_json_once
 from logger import ErrorCode
 from providers.meta.client import MetaAPIError, MetaAuthError, meta_get
 
@@ -20,6 +24,58 @@ def test_health(client: TestClient) -> None:
     response = client.get("/api/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok", "service": "meta-lab-api"}
+
+
+def test_accounts_json_import_ignores_existing_rows_and_marks_imported(
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import_file = tmp_path / "import-fixture.json"
+    import_file.write_text(
+        json.dumps({"ad_accounts": [{"id": "act_existing", "name": "Existing"}]}),
+        encoding="utf-8",
+    )
+    statements: list[tuple[str, tuple[object, ...] | None]] = []
+    import_state = {"value": "skipped_non_empty"}
+    insert_attempts = []
+
+    class ExistingAccountCursor:
+        def execute(self, query: str, params: tuple[object, ...] | None = None) -> None:
+            statements.append((query, params))
+            if query and "UPDATE system_state" in query:
+                import_state["value"] = str(params[0])
+
+        def executemany(self, query: str, rows: list[tuple[object, ...]]) -> None:
+            statements.append((query, tuple(rows[0])))
+            insert_attempts.append(query)
+            if "INSERT IGNORE INTO accounts" not in query:
+                raise MySQLError("Duplicate account ID")
+
+        def fetchone(self) -> dict[str, str]:
+            return {"value": import_state["value"]}
+
+    cursor = ExistingAccountCursor()
+    connection = Mock()
+    monkeypatch.setattr("database.database.config.ACCOUNTS_FILE", import_file)
+    monkeypatch.setattr("database.database._connect", lambda: connection)
+    monkeypatch.setattr("database.database._cursor", lambda *_args, **_kwargs: cursor)
+    monkeypatch.setattr("database.database._close_cursor", lambda _: None)
+    monkeypatch.setattr("database.database._close_connection", lambda _: None)
+
+    _import_accounts_json_once()
+    _import_accounts_json_once()
+
+    import_query = next(query for query, _ in statements if "INSERT IGNORE INTO accounts" in query)
+    state_update = next(
+        (query, params)
+        for query, params in statements
+        if query and "UPDATE system_state" in query
+    )
+    assert "INSERT IGNORE INTO accounts" in import_query
+    assert state_update[1][0] == "imported"
+    assert import_state["value"] == "imported"
+    assert len(insert_attempts) == 1
+    assert connection.commit.call_count == 2
 
 
 def test_status(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -77,7 +133,9 @@ def test_toggle_missing_account_is_structured(client: TestClient, monkeypatch: p
         json={"enabled": False},
     )
     assert response.status_code == 404
-    assert set(response.json()) == {"error_code", "message"}
+    assert set(response.json()) == {
+        "error_code", "message", "layer", "endpoint", "timestamp",
+    }
 
 
 def test_campaigns_filters(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -176,11 +234,66 @@ def test_sync_refuses_when_emergency_stop_is_persisted(
     monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", fetch)
     response = client.post("/api/ads/sync")
     assert response.status_code == 423
-    assert response.json() == {
-        "error_code": "CONFIG_ERR",
-        "message": "Meta sync is blocked while emergency stop is active.",
-    }
+    assert response.json()["error_code"] == "CONFIG_ERR"
+    assert response.json()["message"] == "Meta sync is blocked while emergency stop is active."
+    assert response.json()["layer"] == "backend.sync"
+    assert response.json()["endpoint"] == "/api/ads/sync"
     fetch.assert_not_called()
+
+
+def test_app_info(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("backend.services.info.config.reload_config", lambda: None)
+    monkeypatch.setattr("backend.services.info.config.is_emergency_stopped", lambda: False)
+    monkeypatch.setattr("backend.services.info.config.get_ai_key", lambda: "")
+    monkeypatch.setattr("backend.services.info.config.META_ADS_TOKEN", "")
+    monkeypatch.setattr("backend.services.info.config.SAFETY_MODE", "READ_ONLY")
+    monkeypatch.setattr("backend.services.info.get_system_state", lambda *_: "false")
+    monkeypatch.setattr(
+        "backend.services.info.get_info_table_counts",
+        lambda: {"accounts": 2, "ads": 3, "insights": 4, "system_state": 1},
+    )
+
+    response = client.get("/api/info")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mysql"] == {
+        "connected": True,
+        "table_counts": {"accounts": 2, "ads": 3, "insights": 4, "system_state": 1},
+    }
+    assert payload["active_providers"] == []
+    assert payload["ai_agent"] == {"available": False, "external_llm": "unconfigured"}
+    assert {route["path"] for route in payload["endpoints"]} >= {
+        "/api/info",
+    }
+
+
+def test_app_info_reports_mysql_unavailable(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("backend.services.info.config.reload_config", lambda: None)
+    monkeypatch.setattr("backend.services.info.config.is_emergency_stopped", lambda: False)
+    monkeypatch.setattr("backend.services.info.config.get_ai_key", lambda: "")
+    monkeypatch.setattr("backend.services.info.config.META_ADS_TOKEN", "")
+    monkeypatch.setattr("backend.services.info.config.SAFETY_MODE", "READ_ONLY")
+    monkeypatch.setattr(
+        "backend.services.info.get_system_state",
+        Mock(side_effect=DatabaseError(ErrorCode.DB_CONN_ERR, "database unavailable")),
+    )
+
+    response = client.get("/api/info")
+
+    assert response.status_code == 200
+    assert response.json()["mysql"] == {
+        "connected": False,
+        "table_counts": {
+            "accounts": None,
+            "ads": None,
+            "insights": None,
+            "system_state": None,
+        },
+    }
 
 
 def test_settings_get_and_put(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -240,11 +353,29 @@ def test_meta_error_200_is_typed_and_redacted(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize(
-    ("error", "status_code", "error_code"),
+    ("error", "status_code", "error_code", "expected_layer", "expected_endpoint"),
     [
-        (MetaAuthError("authorization rejected", code=200), 403, "META_AUTH_200"),
-        (MetaAPIError("provider unavailable"), 502, "META_API_ERR"),
-        (DatabaseError(ErrorCode.DB_QUERY_ERR, "database query failed"), 500, "DB_QUERY_ERR"),
+        (
+            MetaAuthError("authorization rejected", code=200),
+            403,
+            "META_AUTH_200",
+            "providers.meta",
+            "/api/ads/sync",
+        ),
+        (
+            MetaAPIError("provider unavailable"),
+            502,
+            "META_API_ERR",
+            "providers.meta",
+            "/api/ads/sync",
+        ),
+        (
+            DatabaseError(ErrorCode.DB_QUERY_ERR, "database query failed"),
+            500,
+            "DB_QUERY_ERR",
+            "database",
+            "/api/accounts",
+        ),
     ],
 )
 def test_errors_are_structured(
@@ -253,6 +384,8 @@ def test_errors_are_structured(
     error: Exception,
     status_code: int,
     error_code: str,
+    expected_layer: str,
+    expected_endpoint: str,
 ) -> None:
     if isinstance(error, DatabaseError):
         monkeypatch.setattr("backend.routers.ads.list_accounts", Mock(side_effect=error))
@@ -261,5 +394,11 @@ def test_errors_are_structured(
         monkeypatch.setattr("backend.routers.ads.sync_enabled_accounts", Mock(side_effect=error))
         response = client.post("/api/ads/sync")
     assert response.status_code == status_code
-    assert response.json()["error_code"] == error_code
-    assert set(response.json()) == {"error_code", "message"}
+    payload = response.json()
+    assert payload["error_code"] == error_code
+    assert payload["layer"] == expected_layer
+    assert payload["endpoint"] == expected_endpoint
+    assert datetime.fromisoformat(payload["timestamp"]).tzinfo is not None
+    assert set(payload) == {
+        "error_code", "message", "layer", "endpoint", "timestamp",
+    }

@@ -21,7 +21,7 @@ The allowed active dependencies are: database code may use the logger; providers
 
 ## Supported API
 
-These are the only 11 active API endpoints:
+These are the 12 active API endpoints:
 
 | Method | Path | Purpose |
 | --- | --- | --- |
@@ -36,5 +36,6 @@ These are the only 11 active API endpoints:
 | `POST` | `/api/ads/sync` | Manually sync enabled accounts from Meta |
 | `GET` | `/api/settings` | Read dashboard settings and safe status values |
 | `PUT` | `/api/settings` | Update supported dashboard settings |
+| `GET` | `/api/info` | Safe configuration, MySQL table counts, provider status, and endpoint inventory |
 
-MySQL is the source of truth for accounts; `accounts.json` is only a one-time import source. Emergency stop is persisted in MySQL and blocks Meta calls and syncs while active. Errors use `{ "error_code": "...", "message": "..." }`; Meta error `#200` maps to HTTP 403, other Meta errors to 502, database errors to 500, and emergency-stop refusal to 423.
+MySQL is the source of truth for accounts; `accounts.json` is only a one-time import source. Emergency stop is persisted in MySQL and blocks Meta calls and syncs while active. Structured errors include `{ "error_code": "...", "message": "...", "layer": "...", "endpoint": "...", "timestamp": "..." }`; Meta error `#200` maps to HTTP 403, other Meta errors to 502, database errors to 500, and emergency-stop refusal to 423.

@@ -168,3 +168,18 @@ def get_database_overview() -> dict[str, Any]:
         """
     )
     return rows[0]
+
+
+def get_info_table_counts() -> dict[str, int]:
+    rows = run_query(
+        """
+        SELECT (SELECT COUNT(*) FROM accounts) AS accounts,
+               (SELECT COUNT(*) FROM ads_creatives) AS ads,
+               (SELECT COUNT(*) FROM daily_ad_insights) AS insights,
+               (SELECT COUNT(*) FROM system_state) AS system_state
+        """
+    )
+    return {
+        name: int(rows[0][name])
+        for name in ("accounts", "ads", "insights", "system_state")
+    }

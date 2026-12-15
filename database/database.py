@@ -137,19 +137,7 @@ def _import_accounts_json_once() -> None:
                 ("accounts_json_imported",),
             )
             state = cursor.fetchone()
-            if not state or state["value"] != "pending":
-                connection.commit()
-                return
-
-            cursor.execute("SELECT account_id FROM accounts LIMIT 1 FOR UPDATE")
-            if cursor.fetchone():
-                cursor.execute(
-                    """
-                    UPDATE system_state SET `value` = %s, updated_at = %s
-                    WHERE `key` = %s
-                    """,
-                    ("skipped_non_empty", now, "accounts_json_imported"),
-                )
+            if state and state["value"] == "imported":
                 connection.commit()
                 return
 
@@ -183,7 +171,7 @@ def _import_accounts_json_once() -> None:
             if accounts:
                 cursor.executemany(
                     """
-                    INSERT INTO accounts
+                    INSERT IGNORE INTO accounts
                         (account_id, name, enabled, rate_limit_per_hour, updated_at)
                     VALUES (%s, %s, %s, %s, %s)
                     """,
