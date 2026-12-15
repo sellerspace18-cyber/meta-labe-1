@@ -39,6 +39,35 @@ class PageNotFoundError(RuntimeError):
     pass
 
 
+def _variables_map(registry: dict[str, Any]) -> dict[str, Any]:
+    raw = registry.get("variables", {})
+    if isinstance(raw, dict):
+        items = {
+            str(var_key): {"value": value}
+            for var_key, value in raw.items()
+        }
+    elif isinstance(raw, list):
+        items = {
+            str(item["var_key"]): item
+            for item in raw
+            if isinstance(item, dict) and item.get("var_key")
+        }
+    else:
+        items = {}
+
+    variable_keys = set(items)
+    variable_keys.update(
+        key for key in registry if isinstance(key, str) and key.startswith("META_")
+    )
+    variables: dict[str, Any] = {}
+    for var_key in variable_keys:
+        value = registry.get(var_key)
+        if value is None:
+            value = items.get(var_key, {}).get("value")
+        variables[var_key] = value
+    return variables
+
+
 def _ensure_pages_allowed(*, write: bool = False) -> None:
     config.reload_config()
     if (
@@ -55,17 +84,7 @@ def _resolve_pages_credentials() -> dict[str, Any]:
         registry = get_provider_runtime_config(provider_key)
         if not registry:
             continue
-        raw_variables = registry.get("variables", {})
-        if isinstance(raw_variables, list):
-            variables = {
-                str(item.get("var_key")): item.get("value")
-                for item in raw_variables
-                if isinstance(item, dict) and item.get("var_key")
-            }
-        elif isinstance(raw_variables, dict):
-            variables = raw_variables
-        else:
-            variables = {}
+        variables = _variables_map(registry)
         token = next(
             (
                 str(variables[key]).strip()

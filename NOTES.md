@@ -660,6 +660,7 @@ except Exception:
 - Result: 94 tests passed in 7.10s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
+
 - Command run: `.\venv\Scripts\pytest.exe`
 - Result: 81 tests passed in 12.40s.
 - Command run: `git diff --check`
@@ -764,5 +765,18 @@ except Exception:
 - Result: passed.
 - Command run: `.\venv\Scripts\pytest.exe`
 - Result: 106 tests passed in 9.91s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
+
+### Phase 5 - masked Meta provider variables
+
+- Updated the Pages and messaging credential resolvers to prefer decrypted top-level Meta variable values, fall back only to a variable item's `value`, and include top-level Meta keys not listed in `variables`.
+- Added regression tests using masked `variables` entries and top-level decrypted keys, plus fallback and masked-value exclusion coverage.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_messaging.py tests\test_pages.py -q`
+- Result: 15 tests passed in 1.29s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 109 tests passed in 7.01s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.

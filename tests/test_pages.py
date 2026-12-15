@@ -219,19 +219,39 @@ def test_pages_credentials_accept_real_list_variable_shape(monkeypatch) -> None:
         lambda provider_key: {
             "provider": {"id": 42},
             "variables": [
-                {"var_key": "META_PAGE_TOKEN", "value": "synthetic-list-token"},
-                {"var_key": "META_API_VERSION", "value": "v22.0"},
-                {"var_key": "META_APP_ID", "value": "synthetic-app-id"},
+                {"var_key": "META_PAGE_TOKEN", "masked_value": "****token"},
+                {"var_key": "META_API_VERSION", "masked_value": "****version"},
+                {"var_key": "META_APP_ID", "masked_value": "****app"},
             ],
+            "META_PAGE_TOKEN": "synthetic-page-token",
+            "META_API_VERSION": "v22.0",
+            "META_APP_ID": "synthetic-app-id",
         } if provider_key == "meta-pages" else None,
     )
 
     credentials = pages_service._resolve_pages_credentials()
 
     assert credentials["provider_id"] == 42
-    assert credentials["access_token"] == "synthetic-list-token"
+    assert credentials["access_token"] == "synthetic-page-token"
     assert credentials["api_version"] == "v22.0"
     assert credentials["app_id"] == "synthetic-app-id"
+
+
+def test_pages_variables_map_uses_value_fallback_and_top_level_keys() -> None:
+    variables = pages_service._variables_map({
+        "variables": [
+            {"var_key": "META_APP_ID", "value": "synthetic-item-app-id"},
+            {"var_key": "META_API_VERSION", "masked_value": "****version"},
+        ],
+        "META_API_VERSION": "v22.0",
+        "META_ACCESS_TOKEN": "synthetic-top-level-token",
+    })
+
+    assert variables == {
+        "META_APP_ID": "synthetic-item-app-id",
+        "META_API_VERSION": "v22.0",
+        "META_ACCESS_TOKEN": "synthetic-top-level-token",
+    }
 
 
 def test_emergency_stop_and_read_only_mode_block_page_writes(monkeypatch) -> None:

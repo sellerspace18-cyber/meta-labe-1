@@ -5,6 +5,66 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.services import messaging as messaging_service
 from backend.services.sync_service import EmergencyStopError
+from providers.meta import messaging as meta_messaging
+
+
+def test_messaging_credentials_use_top_level_decrypted_provider_variables(
+    monkeypatch,
+) -> None:
+    registry = {
+        "provider": {"id": 42},
+        "variables": [
+            {"var_key": "META_WHATSAPP_TOKEN", "masked_value": "****token"},
+            {"var_key": "META_API_VERSION", "masked_value": "****version"},
+            {"var_key": "META_APP_ID", "masked_value": "****app"},
+            {
+                "var_key": "META_WHATSAPP_PHONE_ID_1",
+                "masked_value": "****phone",
+            },
+            {
+                "var_key": "META_WHATSAPP_VERIFY_TOKEN",
+                "masked_value": "****verify",
+            },
+        ],
+        "META_WHATSAPP_TOKEN": "synthetic-whatsapp-token",
+        "META_API_VERSION": "v22.0",
+        "META_APP_ID": "synthetic-app-id",
+        "META_WHATSAPP_PHONE_ID_1": "synthetic-phone-id",
+        "META_WHATSAPP_VERIFY_TOKEN": "synthetic-verify-token",
+    }
+    monkeypatch.setattr(
+        meta_messaging,
+        "get_provider_runtime_config",
+        lambda provider_key: registry if provider_key == "meta-whatsapp" else None,
+    )
+
+    credentials = meta_messaging.resolve_messaging_credentials("WHATSAPP")
+
+    assert credentials == {
+        "provider_id": 42,
+        "access_token": "synthetic-whatsapp-token",
+        "api_version": "v22.0",
+        "app_id": "synthetic-app-id",
+        "phone_number_ids": ["synthetic-phone-id"],
+        "verify_token": "synthetic-verify-token",
+    }
+
+
+def test_messaging_variables_map_uses_value_fallback_and_top_level_keys() -> None:
+    variables = meta_messaging._variables_map({
+        "variables": [
+            {"var_key": "META_APP_ID", "value": "synthetic-item-app-id"},
+            {"var_key": "META_API_VERSION", "masked_value": "****version"},
+        ],
+        "META_API_VERSION": "v22.0",
+        "META_ACCESS_TOKEN": "synthetic-top-level-token",
+    })
+
+    assert variables == {
+        "META_APP_ID": "synthetic-item-app-id",
+        "META_API_VERSION": "v22.0",
+        "META_ACCESS_TOKEN": "synthetic-top-level-token",
+    }
 
 
 def test_webhook_challenge_verification(monkeypatch) -> None:

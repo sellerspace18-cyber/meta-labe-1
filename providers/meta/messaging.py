@@ -9,14 +9,30 @@ from providers.meta.client import MetaAPIError, meta_get, meta_post
 def _variables_map(registry: dict[str, Any]) -> dict[str, Any]:
     raw = registry.get("variables", {})
     if isinstance(raw, dict):
-        return raw
-    if isinstance(raw, list):
-        return {
-            str(item["var_key"]): item.get("value")
+        items = {
+            str(var_key): {"value": value}
+            for var_key, value in raw.items()
+        }
+    elif isinstance(raw, list):
+        items = {
+            str(item["var_key"]): item
             for item in raw
             if isinstance(item, dict) and item.get("var_key")
         }
-    return {}
+    else:
+        items = {}
+
+    variable_keys = set(items)
+    variable_keys.update(
+        key for key in registry if isinstance(key, str) and key.startswith("META_")
+    )
+    variables: dict[str, Any] = {}
+    for var_key in variable_keys:
+        value = registry.get(var_key)
+        if value is None:
+            value = items.get(var_key, {}).get("value")
+        variables[var_key] = value
+    return variables
 
 
 def resolve_messaging_credentials(platform: str) -> dict[str, Any]:
