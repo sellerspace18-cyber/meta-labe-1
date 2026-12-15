@@ -471,3 +471,14 @@ except Exception:
 - Result: passed; 43 tests passed in 26.34s.
 - Command: `git diff --check`
 - Result: passed (exit code 0); Git emitted only an LF-to-CRLF working-copy warning for the pre-existing `frontend/next-env.d.ts` change.
+
+### Step 21 — rebuild the Ads analytics drill-down UI
+
+- Rebuilt only `frontend/src/features/ads/` and appended scoped analytics styling to `frontend/src/app/globals.css`.
+- Added confirmed date/account/snapshot/baseline filtering, manual date-preset sync refresh, executive KPIs, creative-format performance, four local-only tabs, campaign drill-down, classified campaign/ad edit/delete actions, and demographics/placement breakdown panels.
+- Did not modify `frontend/dashbord/` or any other feature folders.
+- Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run lint`
+- Result: first run found a React set-state-in-effect error and completed with exit code 1; removed the effect-driven defaulting and reran successfully. Final lint passed with exit code 0 and no warnings.
+- Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run build`
+- Result: passed with exit code 0. Next.js compiled successfully, TypeScript finished successfully, all 7 static pages were generated, and `/ads` was prerendered.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
