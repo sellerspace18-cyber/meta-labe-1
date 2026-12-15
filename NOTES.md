@@ -390,3 +390,14 @@ except Exception:
 - Result: passed, `npm notice run eslint src`, no errors or warnings.
 - Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run build`
 - Result: passed. Next.js compiled successfully, TypeScript completed, all 7 static pages/prerequisite routes were collected, and `/`, `/ads`, `/ai-agent`, `/info`, and `/settings` were generated.
+
+### Step 1 - database snapshots
+
+- Ran `.\venv\Scripts\pytest.exe tests\test_snapshots_db.py tests\test_api.py -q`
+- Result: passed, 30 tests in 9.15s.
+- Ran `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed (exit code 0); all requested packages compiled.
+- Ran `.\venv\Scripts\pytest.exe`
+- Result: passed, 30 tests in 2.84s.
+- Ran `git diff --check`
+- Result: passed (exit code 0); Git reported LF-to-CRLF working-copy warnings only.

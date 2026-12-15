@@ -28,6 +28,63 @@ TABLES: dict[str, dict[str, Any]] = {
         "columns": ("key", "value", "updated_at"),
         "primary_key": ("key",),
     },
+    "sync_snapshots": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS sync_snapshots (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                account_id VARCHAR(64) NOT NULL,
+                synced_at VARCHAR(64) NOT NULL,
+                source VARCHAR(64) NOT NULL DEFAULT 'manual',
+                total_campaigns INT UNSIGNED NOT NULL DEFAULT 0,
+                total_spend DECIMAL(16, 2) NOT NULL DEFAULT 0.00,
+                notes TEXT,
+                INDEX idx_sync_snapshots_account_synced (account_id, synced_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "account_id", "synced_at", "source", "total_campaigns",
+            "total_spend", "notes",
+        ),
+        "primary_key": ("id",),
+    },
+    "ads_snapshot_items": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS ads_snapshot_items (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                snapshot_id BIGINT UNSIGNED NOT NULL,
+                account_id VARCHAR(64) NOT NULL,
+                campaign_id VARCHAR(64) NOT NULL DEFAULT '',
+                campaign_name VARCHAR(255) NOT NULL DEFAULT '',
+                adset_id VARCHAR(64) NOT NULL DEFAULT '',
+                ad_id VARCHAR(64) NOT NULL DEFAULT '',
+                ad_name VARCHAR(255) NOT NULL DEFAULT '',
+                status VARCHAR(64) NOT NULL DEFAULT '',
+                objective VARCHAR(128) NOT NULL DEFAULT '',
+                daily_budget DECIMAL(16, 2) DEFAULT 0.00,
+                spend DECIMAL(16, 2) DEFAULT 0.00,
+                impressions BIGINT UNSIGNED DEFAULT 0,
+                clicks BIGINT UNSIGNED DEFAULT 0,
+                reach BIGINT UNSIGNED DEFAULT 0,
+                frequency DECIMAL(14, 4) DEFAULT 0.0000,
+                cpc DECIMAL(14, 4) DEFAULT 0.0000,
+                cpm DECIMAL(14, 4) DEFAULT 0.0000,
+                ctr DECIMAL(14, 4) DEFAULT 0.0000,
+                conversions DECIMAL(16, 4) DEFAULT 0.0000,
+                roas DECIMAL(14, 4) DEFAULT 0.0000,
+                user_note TEXT,
+                updated_at VARCHAR(64) NOT NULL,
+                INDEX idx_ads_snapshot_items_snapshot (snapshot_id, id),
+                INDEX idx_ads_snapshot_items_account (account_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "snapshot_id", "account_id", "campaign_id", "campaign_name",
+            "adset_id", "ad_id", "ad_name", "status", "objective", "daily_budget",
+            "spend", "impressions", "clicks", "reach", "frequency", "cpc", "cpm",
+            "ctr", "conversions", "roas", "user_note", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
     "ad_accounts_info": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS ad_accounts_info (

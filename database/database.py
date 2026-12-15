@@ -3,6 +3,7 @@
 import json
 import re
 from datetime import datetime, timezone
+from threading import Lock
 from typing import Any, NoReturn
 
 import mysql.connector
@@ -12,6 +13,10 @@ import config
 from database import DatabaseError
 from database.schema import TABLES
 from logger import ErrorCode, log_error
+
+
+_DB_INITIALIZED = False
+_DB_INITIALIZATION_LOCK = Lock()
 
 
 def _connect(*, use_database: bool = True):
@@ -44,6 +49,17 @@ def _connect(*, use_database: bool = True):
 
 def init_db() -> None:
     """Create the configured database and registered tables when requested."""
+    global _DB_INITIALIZED
+    if _DB_INITIALIZED:
+        return
+    with _DB_INITIALIZATION_LOCK:
+        if _DB_INITIALIZED:
+            return
+        _initialize_database()
+        _DB_INITIALIZED = True
+
+
+def _initialize_database() -> None:
     try:
         config.reload_config()
     except Exception:
@@ -127,8 +143,9 @@ def _import_accounts_json_once() -> None:
             now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
             cursor.execute(
                 """
-                INSERT IGNORE INTO system_state (`key`, `value`, updated_at)
+                INSERT INTO system_state (`key`, `value`, updated_at)
                 VALUES (%s, %s, %s)
+                ON DUPLICATE KEY UPDATE updated_at = VALUES(updated_at)
                 """,
                 ("accounts_json_imported", "pending", now),
             )
@@ -179,10 +196,12 @@ def _import_accounts_json_once() -> None:
                 )
             cursor.execute(
                 """
-                UPDATE system_state SET `value` = %s, updated_at = %s
-                WHERE `key` = %s
+                INSERT INTO system_state (`key`, `value`, updated_at)
+                VALUES (%s, %s, %s)
+                ON DUPLICATE KEY UPDATE
+                    `value` = VALUES(`value`), updated_at = VALUES(updated_at)
                 """,
-                ("imported", now, "accounts_json_imported"),
+                ("accounts_json_imported", "imported", now),
             )
             connection.commit()
         except MySQLError:

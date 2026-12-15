@@ -103,8 +103,9 @@ def test_accounts_json_import_ignores_existing_rows_and_marks_imported(
     class ExistingAccountCursor:
         def execute(self, query: str, params: tuple[object, ...] | None = None) -> None:
             statements.append((query, params))
-            if query and "UPDATE system_state" in query:
-                import_state["value"] = str(params[0])
+            if query and "ON DUPLICATE KEY UPDATE" in query and params:
+                if "`value` = VALUES(`value`)" in query:
+                    import_state["value"] = str(params[1])
 
         def executemany(self, query: str, rows: list[tuple[object, ...]]) -> None:
             statements.append((query, tuple(rows[0])))
@@ -130,10 +131,11 @@ def test_accounts_json_import_ignores_existing_rows_and_marks_imported(
     state_update = next(
         (query, params)
         for query, params in statements
-        if query and "UPDATE system_state" in query
+        if query and "`value` = VALUES(`value`)" in query
     )
     assert "INSERT IGNORE INTO accounts" in import_query
-    assert state_update[1][0] == "imported"
+    assert "ON DUPLICATE KEY UPDATE" in state_update[0]
+    assert state_update[1][1] == "imported"
     assert import_state["value"] == "imported"
     assert len(insert_attempts) == 1
     assert connection.commit.call_count == 2
