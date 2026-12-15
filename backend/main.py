@@ -20,6 +20,7 @@ from backend.routers import (
     connections,
     health,
     info,
+    messaging,
     pages,
     providers_registry,
     sandbox,
@@ -76,6 +77,7 @@ app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(pages.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(messaging.router, prefix="/api")
 app.include_router(settings.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(snapshots.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_auth)])
@@ -112,6 +114,8 @@ def _request_layer(request: Request) -> str:
         return "backend.sync"
     if request.url.path.startswith("/api/pages"):
         return "backend.pages"
+    if request.url.path.startswith("/api/messaging"):
+        return "backend.messaging"
     if request.url.path.startswith("/api/sandbox/"):
         return "backend.sandbox"
     if request.url.path.startswith("/api/connections"):

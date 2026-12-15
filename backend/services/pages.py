@@ -55,7 +55,17 @@ def _resolve_pages_credentials() -> dict[str, Any]:
         registry = get_provider_runtime_config(provider_key)
         if not registry:
             continue
-        variables = registry.get("variables", {})
+        raw_variables = registry.get("variables", {})
+        if isinstance(raw_variables, list):
+            variables = {
+                str(item.get("var_key")): item.get("value")
+                for item in raw_variables
+                if isinstance(item, dict) and item.get("var_key")
+            }
+        elif isinstance(raw_variables, dict):
+            variables = raw_variables
+        else:
+            variables = {}
         token = next(
             (
                 str(variables[key]).strip()

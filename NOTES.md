@@ -750,3 +750,19 @@ except Exception:
 - Result: 100 tests passed in 6.69s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.
+
+### Phase 5 - Messaging and Webhooks Foundation
+
+- Fixed `backend/services/pages.py` credential handling for both map and list-shaped provider variables, and added a list-shape regression test.
+- Added MySQL `messaging_channels` and `messaging_messages` schemas/repositories, official Meta WhatsApp/Page/Instagram messaging adapters, public webhook challenge and inbound parsing routes, and authenticated channel, message, and send routes.
+- Public webhook routes do not require the signed-in auth dependency; authenticated messaging routes use `require_auth` and send/verify operations check the persisted emergency-stop state.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe -q tests/test_pages.py tests/test_messaging.py`
+- Result: 12 tests passed in 0.92s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 106 tests passed in 9.91s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.

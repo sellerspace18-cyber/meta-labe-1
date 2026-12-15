@@ -137,6 +137,28 @@ class PageReplyResponse(BaseModel):
     replied: bool
 
 
+class MessagingChannelVerifyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    platform: Literal["WHATSAPP", "FACEBOOK", "INSTAGRAM"] = "WHATSAPP"
+    external_account_id: str | None = Field(default=None, max_length=128)
+    phone_number_id: str | None = Field(default=None, max_length=128)
+    display_name: str | None = Field(default=None, max_length=255)
+
+
+class MessagingSendRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    platform: Literal["WHATSAPP", "FACEBOOK", "INSTAGRAM"]
+    recipient_id: str | None = Field(default=None, max_length=128)
+    to_number: str | None = Field(default=None, max_length=128)
+    text: str | None = Field(default=None, max_length=2000)
+    message: str | None = Field(default=None, max_length=2000)
+    template_name: str | None = Field(default=None, max_length=128)
+    language_code: str | None = Field(default=None, max_length=32)
+    channel_id: int | None = Field(default=None, ge=1)
+
+
 class SyncProgressResponse(BaseModel):
     in_progress: bool
     step: int = Field(ge=0, le=5)

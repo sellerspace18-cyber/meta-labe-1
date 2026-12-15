@@ -350,6 +350,60 @@ TABLES: dict[str, dict[str, Any]] = {
         ),
         "primary_key": ("page_id",),
     },
+    "messaging_channels": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS messaging_channels (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_id BIGINT UNSIGNED NULL,
+                platform ENUM('WHATSAPP', 'FACEBOOK', 'INSTAGRAM') NOT NULL,
+                external_account_id VARCHAR(128) NULL,
+                phone_number_id VARCHAR(128) NULL,
+                display_name VARCHAR(255) NULL,
+                status ENUM('ACTIVE', 'UNTESTED', 'FAILED') NOT NULL DEFAULT 'UNTESTED',
+                raw_json JSON NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_messaging_channels_account
+                    (platform, external_account_id),
+                INDEX idx_messaging_channels_provider (provider_id),
+                INDEX idx_messaging_channels_status (status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_id", "platform", "external_account_id",
+            "phone_number_id", "display_name", "status", "raw_json",
+            "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "messaging_messages": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS messaging_messages (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                channel_id BIGINT UNSIGNED NULL,
+                platform ENUM('WHATSAPP', 'FACEBOOK', 'INSTAGRAM') NOT NULL,
+                direction ENUM('INBOUND', 'OUTBOUND') NOT NULL,
+                external_message_id VARCHAR(128) NULL,
+                sender_id VARCHAR(128) NULL,
+                recipient_id VARCHAR(128) NULL,
+                message_type VARCHAR(64) NULL,
+                body TEXT NULL,
+                status ENUM('RECEIVED', 'SENT', 'FAILED') NOT NULL,
+                raw_json JSON NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_messaging_messages_external (external_message_id),
+                INDEX idx_messaging_messages_channel_created (channel_id, created_at),
+                INDEX idx_messaging_messages_platform_created (platform, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "channel_id", "platform", "direction", "external_message_id",
+            "sender_id", "recipient_id", "message_type", "body", "status",
+            "raw_json", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
     "meta_page_posts": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS meta_page_posts (

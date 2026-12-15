@@ -212,6 +212,28 @@ def test_pages_credentials_never_fall_back_to_environment(monkeypatch) -> None:
         raise AssertionError("Missing MySQL credentials should fail.")
 
 
+def test_pages_credentials_accept_real_list_variable_shape(monkeypatch) -> None:
+    monkeypatch.setattr(
+        pages_service,
+        "get_provider_runtime_config",
+        lambda provider_key: {
+            "provider": {"id": 42},
+            "variables": [
+                {"var_key": "META_PAGE_TOKEN", "value": "synthetic-list-token"},
+                {"var_key": "META_API_VERSION", "value": "v22.0"},
+                {"var_key": "META_APP_ID", "value": "synthetic-app-id"},
+            ],
+        } if provider_key == "meta-pages" else None,
+    )
+
+    credentials = pages_service._resolve_pages_credentials()
+
+    assert credentials["provider_id"] == 42
+    assert credentials["access_token"] == "synthetic-list-token"
+    assert credentials["api_version"] == "v22.0"
+    assert credentials["app_id"] == "synthetic-app-id"
+
+
 def test_emergency_stop_and_read_only_mode_block_page_writes(monkeypatch) -> None:
     monkeypatch.setattr(pages_service.config, "reload_config", lambda: None)
     monkeypatch.setattr(pages_service.config, "EMERGENCY_STOP", False)
