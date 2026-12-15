@@ -733,3 +733,20 @@ except Exception:
 - Result: 90 tests passed in 5.17s.
 - Command run: `git diff --check`
 - Result: passed; Git reported LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.
+
+### Phase 4 - Multi-Page Meta fetch, storage, and guarded actions
+
+- Added nullable Meta profile/post/comment/insight fields in MySQL tables, encrypted per-page tokens in the Pages repository, and ensured public page results omit encrypted credentials.
+- Added the official Graph API adapter for Page discovery, Page/Instagram profile details, posts, comments, insights, post publishing, and comment replies. Credentials resolve only from enabled MySQL provider records.
+- Added authenticated `/api/pages` routes, database synchronization, emergency-stop checks, and LIVE-only guards for publishing and replies.
+- Added focused tests for multi-page NULL preservation, token encryption/masking, posts/comments/insights storage, provider-only credentials, safety guards, adapter discovery, and publish/reply endpoints.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_pages.py -q`
+- Result: 6 tests passed in 0.46s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 100 tests passed in 6.69s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.

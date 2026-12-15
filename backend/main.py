@@ -20,6 +20,7 @@ from backend.routers import (
     connections,
     health,
     info,
+    pages,
     providers_registry,
     sandbox,
     settings,
@@ -30,6 +31,7 @@ from backend.schemas import ErrorResponse
 from backend.services.auth import require_auth
 from backend.services.scheduler import auto_sync_loop
 from backend.services.sandbox import SandboxAdsDisabledError
+from backend.services.pages import PageWriteDisabledError
 from backend.services.sync_service import EmergencyStopError
 from database import DatabaseError
 from database.users_repo import ensure_admin_from_env
@@ -73,6 +75,7 @@ app.add_middleware(
 app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(pages.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(settings.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(snapshots.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_auth)])
@@ -107,6 +110,8 @@ def _error_response(
 def _request_layer(request: Request) -> str:
     if request.url.path == "/api/ads/sync":
         return "backend.sync"
+    if request.url.path.startswith("/api/pages"):
+        return "backend.pages"
     if request.url.path.startswith("/api/sandbox/"):
         return "backend.sandbox"
     if request.url.path.startswith("/api/connections"):
@@ -179,6 +184,23 @@ async def sandbox_disabled_error_handler(
             ErrorCode.CONFIG_ERR,
             str(error),
             "backend.sandbox",
+        ),
+    )
+
+
+@app.exception_handler(PageWriteDisabledError)
+async def page_write_disabled_error_handler(
+    request: Request,
+    error: PageWriteDisabledError,
+) -> JSONResponse:
+    log_error(ErrorCode.CONFIG_ERR, "backend.pages", error)
+    return JSONResponse(
+        status_code=403,
+        content=_error_response(
+            request,
+            ErrorCode.CONFIG_ERR,
+            str(error),
+            "backend.pages",
         ),
     )
 

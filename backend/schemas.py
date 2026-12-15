@@ -104,6 +104,39 @@ class SyncResponse(BaseModel):
     message: str
 
 
+class PageSyncResponse(BaseModel):
+    pages_synced: int
+    posts_synced: int
+    comments_synced: int
+    insights_synced: int
+    message: str
+
+
+class PageMessageRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("message")
+    @classmethod
+    def message_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message must not be empty.")
+        return cleaned
+
+
+class PagePostPublishResponse(BaseModel):
+    page_id: str
+    post_id: str
+    platform: Literal["FACEBOOK"]
+
+
+class PageReplyResponse(BaseModel):
+    comment_id: str
+    replied: bool
+
+
 class SyncProgressResponse(BaseModel):
     in_progress: bool
     step: int = Field(ge=0, le=5)

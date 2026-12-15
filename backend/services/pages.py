@@ -1,0 +1,166 @@
+"""Backend orchestration for Meta Pages, posts, comments, and insights."""
+
+from typing import Any
+
+import config
+from backend.services.sync_service import EmergencyStopError
+from database.pages_repo import (
+    get_comment as get_comment_row,
+    get_page as get_page_row,
+    get_page_token,
+    list_comments as list_comment_rows,
+    list_insights as list_insight_rows,
+    list_pages as list_page_rows,
+    list_posts as list_post_rows,
+    mark_comment_replied,
+    upsert_comments,
+    upsert_insights,
+    upsert_pages,
+    upsert_posts,
+)
+from database.providers_repo import get_provider_runtime_config
+from database.repo import get_system_state
+from providers.meta.client import MetaAPIError
+from providers.meta.pages import (
+    fetch_pages,
+    publish_page_post as publish_meta_page_post,
+    reply_to_comment as reply_meta_to_comment,
+)
+
+
+class PageWriteDisabledError(RuntimeError):
+    error_code = "CONFIG_ERR"
+
+    def __init__(self) -> None:
+        super().__init__("Page publishing and replies require LIVE safety mode.")
+
+
+class PageNotFoundError(RuntimeError):
+    pass
+
+
+def _ensure_pages_allowed(*, write: bool = False) -> None:
+    config.reload_config()
+    if (
+        config.is_emergency_stopped()
+        or get_system_state("emergency_stop", "false") == "true"
+    ):
+        raise EmergencyStopError("Meta Pages requests are blocked while emergency stop is active.")
+    if write and config.SAFETY_MODE != "LIVE":
+        raise PageWriteDisabledError()
+
+
+def _resolve_pages_credentials() -> dict[str, Any]:
+    for provider_key in ("meta-pages", "META"):
+        registry = get_provider_runtime_config(provider_key)
+        if not registry:
+            continue
+        variables = registry.get("variables", {})
+        token = next(
+            (
+                str(variables[key]).strip()
+                for key in ("META_PAGE_TOKEN", "META_ACCESS_TOKEN", "META_ADS_TOKEN")
+                if variables.get(key)
+            ),
+            "",
+        )
+        provider = registry.get("provider", registry)
+        if token and provider.get("id") is not None:
+            return {
+                "provider_id": int(provider["id"]),
+                "access_token": token,
+                "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
+                "app_id": str(variables.get("META_APP_ID") or ""),
+            }
+    raise MetaAPIError(
+        "An enabled Meta provider in MySQL must contain an active Pages access token."
+    )
+
+
+def sync_pages() -> dict[str, Any]:
+    _ensure_pages_allowed()
+    credentials = _resolve_pages_credentials()
+    fetched = fetch_pages(
+        credentials["access_token"],
+        api_version=credentials["api_version"],
+        app_id=credentials["app_id"],
+        before_request=_ensure_pages_allowed,
+    )
+    pages_saved = upsert_pages(
+        credentials["provider_id"],
+        fetched["pages"],
+    )
+    posts_saved = upsert_posts(fetched["posts"])
+    comments_saved = upsert_comments(fetched["comments"])
+    insights_saved = upsert_insights(fetched["insights"])
+    return {
+        "pages_synced": pages_saved,
+        "posts_synced": posts_saved,
+        "comments_synced": comments_saved,
+        "insights_synced": insights_saved,
+        "message": "Meta Pages, posts, comments, and insights synchronized.",
+    }
+
+
+def list_pages() -> list[dict[str, Any]]:
+    return list_page_rows()
+
+
+def list_posts(page_id: str) -> list[dict[str, Any]]:
+    return list_post_rows(page_id)
+
+
+def list_comments(page_id: str) -> list[dict[str, Any]]:
+    return list_comment_rows(page_id)
+
+
+def list_insights(page_id: str) -> list[dict[str, Any]]:
+    return list_insight_rows(page_id)
+
+
+def publish_page_post(page_id: str, message: str) -> dict[str, str]:
+    _ensure_pages_allowed(write=True)
+    if get_page_row(page_id) is None:
+        raise PageNotFoundError("The requested Meta Page was not found.")
+    page_token = get_page_token(page_id)
+    if not page_token:
+        raise MetaAPIError("The Meta Page has no stored access token.")
+    credentials = _resolve_pages_credentials()
+    result = publish_meta_page_post(
+        page_id,
+        message,
+        page_token,
+        api_version=credentials["api_version"],
+        app_id=credentials["app_id"],
+        before_request=lambda: _ensure_pages_allowed(write=True),
+    )
+    post_id = result.get("id")
+    if not post_id:
+        raise MetaAPIError("Meta did not return the published post ID.")
+    return {
+        "page_id": page_id,
+        "post_id": str(post_id),
+        "platform": "FACEBOOK",
+    }
+
+
+def reply_to_page_comment(comment_id: str, message: str) -> dict[str, Any]:
+    _ensure_pages_allowed(write=True)
+    comment = get_comment_row(comment_id)
+    if comment is None:
+        raise PageNotFoundError("The requested Meta comment was not found.")
+    page_token = get_page_token(str(comment["page_id"]))
+    if not page_token:
+        raise MetaAPIError("The Meta Page has no stored access token.")
+    credentials = _resolve_pages_credentials()
+    reply_meta_to_comment(
+        comment_id,
+        message,
+        str(comment["platform"]),
+        page_token,
+        api_version=credentials["api_version"],
+        app_id=credentials["app_id"],
+        before_request=lambda: _ensure_pages_allowed(write=True),
+    )
+    mark_comment_replied(comment_id)
+    return {"comment_id": comment_id, "replied": True}

@@ -111,6 +111,57 @@ def meta_get(
         raise MetaAPIError(message, code=code)
 
     return data
+
+
+def meta_post(
+    endpoint: str,
+    token: str,
+    payload: dict[str, Any],
+    before_request: Callable[[], None] | None = None,
+    *,
+    api_version: str | None = None,
+    app_id: str | None = None,
+) -> dict[str, Any]:
+    """Make an explicitly requested write to the official Graph API."""
+    config.reload_config()
+    version = _effective_api_version(api_version)
+    url = f"{_base_url(version)}/{endpoint.lstrip('/')}"
+    if before_request:
+        before_request()
+    try:
+        response = requests.post(
+            url,
+            headers={
+                **_get_headers(token, app_id),
+                "Content-Type": "application/x-www-form-urlencoded",
+            },
+            data=payload,
+            timeout=REQUEST_TIMEOUT_SEC,
+        )
+    except requests.RequestException:
+        raise MetaAPIError("Meta request failed.") from None
+
+    try:
+        data = response.json()
+    except ValueError:
+        raise MetaAPIError(
+            f"Meta returned an invalid response (HTTP {response.status_code})."
+        ) from None
+    if not isinstance(data, dict):
+        raise MetaAPIError("Meta returned an invalid response.")
+    if not response.ok or "error" in data:
+        err = data.get("error", {})
+        message = _safe_message(
+            str(err.get("message", f"HTTP {response.status_code}")),
+            token,
+        )
+        code = err.get("code", "unknown")
+        if str(code) == "200":
+            raise MetaAuthError(f"Meta API error: {message}", code=code)
+        raise MetaAPIError(f"Meta API error: {message}", code=code)
+    return data
+
+
 def meta_get_all(
     endpoint: str,
     token: str,
