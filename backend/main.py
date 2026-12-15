@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import ads, health, info, settings
+from backend.routers import ads, ai_agent, health, info, settings
 from backend.schemas import ErrorResponse
 from backend.services.sync_service import EmergencyStopError
 from database import DatabaseError
@@ -37,6 +37,7 @@ app.include_router(health.router, prefix="/api")
 app.include_router(ads.router, prefix="/api")
 app.include_router(settings.router, prefix="/api")
 app.include_router(info.router, prefix="/api")
+app.include_router(ai_agent.router, prefix="/api")
 
 
 def _error_response(

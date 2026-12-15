@@ -26,6 +26,67 @@ def test_health(client: TestClient) -> None:
     assert response.json() == {"status": "ok", "service": "meta-lab-api"}
 
 
+def test_ai_agent_chat_valid_message(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "backend.routers.ai_agent.chat",
+        lambda message, account_id: {
+            "reply": "MySQL summary: spend $125.50.",
+            "mode": "mysql_summary",
+            "account_id": account_id,
+            "metrics_used": {"campaign_totals": {"spend": 125.5}},
+            "timestamp": datetime.now().astimezone().isoformat(),
+        },
+    )
+    response = client.post(
+        "/api/ai-agent/chat",
+        json={"message": "What is my total spend?"},
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["reply"] == "MySQL summary: spend $125.50."
+    assert payload["mode"] == "mysql_summary"
+    assert payload["account_id"] is None
+    assert datetime.fromisoformat(payload["timestamp"]).tzinfo is not None
+
+
+def test_ai_agent_chat_account_filter(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    chat = Mock(
+        return_value={
+            "reply": "MySQL summary for act_test.",
+            "mode": "mysql_summary",
+            "account_id": "act_test",
+            "metrics_used": {"accounts": [{"account_id": "act_test", "enabled": True}]},
+            "timestamp": datetime.now().astimezone().isoformat(),
+        },
+    )
+    monkeypatch.setattr("backend.routers.ai_agent.chat", chat)
+    response = client.post(
+        "/api/ai-agent/chat",
+        json={"message": "Show account status", "account_id": "act_test"},
+    )
+    assert response.status_code == 200
+    assert response.json()["account_id"] == "act_test"
+    chat.assert_called_once_with("Show account status", "act_test")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"message": ""},
+        {"message": "   "},
+        {"message": "valid", "account_id": ""},
+        {"account_id": "act_test"},
+    ],
+)
+def test_ai_agent_chat_rejects_invalid_message(
+    client: TestClient,
+    payload: dict[str, str],
+) -> None:
+    response = client.post("/api/ai-agent/chat", json=payload)
+    assert response.status_code == 422
+    assert response.json()["error_code"] == "CONFIG_ERR"
+
+
 def test_accounts_json_import_ignores_existing_rows_and_marks_imported(
     tmp_path,
     monkeypatch: pytest.MonkeyPatch,

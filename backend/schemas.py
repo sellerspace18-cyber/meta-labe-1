@@ -3,7 +3,7 @@
 from datetime import datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 DatePreset = Literal["today", "yesterday", "last_7d", "last_30d"]
 SafetyMode = Literal["READ_ONLY", "DRY_RUN", "LIVE"]
@@ -93,3 +93,36 @@ class AppInfoResponse(BaseModel):
     active_providers: list[str]
     ai_agent: AIAgentAvailability
     endpoints: list[APIEndpoint]
+
+
+class AIAgentChatRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    message: str = Field(min_length=1, max_length=2000)
+    account_id: str | None = Field(default=None, min_length=1, max_length=64)
+
+    @field_validator("message")
+    @classmethod
+    def message_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message must not be empty.")
+        return cleaned
+
+    @field_validator("account_id")
+    @classmethod
+    def account_id_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Account ID must not be empty.")
+        return cleaned
+
+
+class AIAgentChatResponse(BaseModel):
+    reply: str
+    mode: Literal["mysql_summary", "external_llm"]
+    account_id: str | None
+    metrics_used: dict[str, Any]
+    timestamp: datetime
