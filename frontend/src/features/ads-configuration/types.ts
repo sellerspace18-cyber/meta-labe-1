@@ -3,6 +3,8 @@ export type ProviderAuthMethod = "BEARER_HEADER" | "QUERY_PARAM" | "CUSTOM_HEADE
 export type ProviderStatus = "ACTIVE" | "UNTESTED" | "FAILED" | "RATE_LIMITED" | "DISABLED";
 export type ProviderVariableType = "TOKEN" | "API_KEY" | "PASSWORD" | "ID" | "CONFIG";
 export type ProviderVariableStatus = "ACTIVE" | "FAILED" | "ROTATED";
+export type RotationStatus = "ROTATED" | "FAILED";
+export type NoyauSeverity = "CRITICAL" | "WARNING" | "INFO";
 
 export interface ProviderVariable {
   id: number;
@@ -66,10 +68,41 @@ export interface ProviderHistoryEntry {
   id: number;
   provider_id: number;
   var_key: string | null;
-  action: "CREATED" | "UPDATED" | "DELETED" | "TEST_PASS" | "TEST_FAIL" | "ENV_IMPORT";
+  action: "CREATED" | "UPDATED" | "DELETED" | "TEST_PASS" | "TEST_FAIL" | "ENV_IMPORT" | "ROTATED";
   status: string | null;
   summary: string | null;
   error_detail: string | null;
+  previous_status: string | null;
   changed_by: string | null;
   created_at: string;
+}
+
+export interface NoyauEvent {
+  id: number;
+  provider_id: number | null;
+  provider_slug: string;
+  var_key: string | null;
+  source_layer: string;
+  event_type: "ERROR" | "RATE_LIMIT" | "BAN_RISK" | "ROTATED" | "TEST_PASS" | "TEST_FAIL" | "INFO";
+  severity: NoyauSeverity;
+  error_code: string | null;
+  message: string;
+  created_at: string;
+}
+
+export interface NoyauSummary {
+  total_providers: number;
+  active_providers: number;
+  failed_providers: number;
+  rate_limited_providers: number;
+  disabled_providers: number;
+  critical_events: number;
+  warning_events: number;
+}
+
+export interface RotateVariableDraft {
+  new_value: string;
+  reason: string;
+  mark_old_status: RotationStatus;
+  error_detail?: string;
 }

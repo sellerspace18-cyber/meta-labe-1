@@ -15,7 +15,7 @@ interface SafetyStatus {
 
 const navigation = [
   { href: "/ads", label: "Ads & Compare" },
-  { href: "/ads-configuration", label: "Ads Configuration" },
+  { href: "/ads-configuration", label: "Noyau / Connections" },
   { href: "/sandbox", label: "Sandbox Ads" },
   { href: "/ai-agent", label: "AI Agent" },
   { href: "/settings", label: "Settings" },

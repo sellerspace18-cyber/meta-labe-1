@@ -661,6 +661,15 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
 
+### Phase 6 - Noyau Control Center
+
+- Command run: `Set-Location frontend; npm.cmd run lint`
+- Result: passed (exit code 0).
+- Command run: `Set-Location frontend; npm.cmd run build`
+- Result: passed; production build and TypeScript check completed, including `/ads-configuration`.
+- Command run: `git diff --check`
+- Result: passed (exit code 0).
+
 ### Noyau Unified Error/Risk Log and Credential Rotation
 
 - Added the `noyau_events` schema and repository APIs for event recording/listing, provider-history listing, health/risk counts, and transactional encrypted credential rotation. Rotation archives prior encrypted state and metadata in `provider_history` without returning its encrypted value.

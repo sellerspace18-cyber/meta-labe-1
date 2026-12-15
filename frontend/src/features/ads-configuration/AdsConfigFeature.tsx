@@ -1,10 +1,13 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
 import { providersApi } from "./api";
 import type {
+  NoyauEvent,
+  NoyauSeverity,
+  NoyauSummary,
   Provider,
   ProviderAuthMethod,
   ProviderCategory,
@@ -15,7 +18,10 @@ import type {
   ProviderVariableDraft,
   ProviderVariableStatus,
   ProviderVariableType,
+  RotationStatus,
 } from "./types";
+
+type Tab = "providers" | "events" | "history";
 
 const EMPTY_PROVIDER_DRAFT: ProviderDraft = {
   name: "",
@@ -38,8 +44,14 @@ const EMPTY_VARIABLE_DRAFT: ProviderVariableDraft = {
   description: "",
 };
 
+const EMPTY_ROTATION_DRAFT = {
+  new_value: "",
+  reason: "",
+  mark_old_status: "ROTATED" as RotationStatus,
+  error_detail: "",
+};
+
 const CATEGORIES: ProviderCategory[] = ["META", "AI", "MESSAGING", "ANALYTICS", "CUSTOM"];
-const STATUSES: ProviderStatus[] = ["ACTIVE", "UNTESTED", "FAILED", "RATE_LIMITED", "DISABLED"];
 const AUTH_METHODS: ProviderAuthMethod[] = [
   "BEARER_HEADER",
   "QUERY_PARAM",
@@ -48,12 +60,15 @@ const AUTH_METHODS: ProviderAuthMethod[] = [
 ];
 const VARIABLE_TYPES: ProviderVariableType[] = ["TOKEN", "API_KEY", "PASSWORD", "ID", "CONFIG"];
 const VARIABLE_STATUSES: ProviderVariableStatus[] = ["ACTIVE", "FAILED", "ROTATED"];
+const SEVERITIES: Array<NoyauSeverity | "ALL"> = ["ALL", "CRITICAL", "WARNING", "INFO"];
 
 export function AdsConfigFeature() {
   const [providers, setProviders] = useState<Provider[]>([]);
+  const [summary, setSummary] = useState<NoyauSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [activeTab, setActiveTab] = useState<Tab>("providers");
   const [busyProviderId, setBusyProviderId] = useState<number | null>(null);
   const [busyVariableId, setBusyVariableId] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
@@ -61,20 +76,25 @@ export function AdsConfigFeature() {
   const [providerDraft, setProviderDraft] = useState<ProviderDraft>(EMPTY_PROVIDER_DRAFT);
   const [editingProviderId, setEditingProviderId] = useState<number | null>(null);
   const [savingProvider, setSavingProvider] = useState(false);
-  const [selectedProviderId, setSelectedProviderId] = useState<number | null>(null);
+  const [expandedProviderId, setExpandedProviderId] = useState<number | null>(null);
   const [variablesLoading, setVariablesLoading] = useState(false);
   const [variableModalOpen, setVariableModalOpen] = useState(false);
   const [variableDraft, setVariableDraft] = useState<ProviderVariableDraft>(EMPTY_VARIABLE_DRAFT);
   const [editingVariableId, setEditingVariableId] = useState<number | null>(null);
   const [savingVariable, setSavingVariable] = useState(false);
+  const [rotationTarget, setRotationTarget] = useState<ProviderVariable | null>(null);
+  const [rotationDraft, setRotationDraft] = useState(EMPTY_ROTATION_DRAFT);
+  const [savingRotation, setSavingRotation] = useState(false);
   const [revealedVariables, setRevealedVariables] = useState<Record<number, string>>({});
-  const [historyTarget, setHistoryTarget] = useState<{ id: number; name: string } | null>(null);
+  const [events, setEvents] = useState<NoyauEvent[]>([]);
+  const [eventsLoaded, setEventsLoaded] = useState(false);
+  const [eventsLoading, setEventsLoading] = useState(false);
+  const [eventProviderFilter, setEventProviderFilter] = useState("");
+  const [eventSeverityFilter, setEventSeverityFilter] = useState<NoyauSeverity | "ALL">("ALL");
   const [history, setHistory] = useState<ProviderHistoryEntry[]>([]);
+  const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
-  const [categoryFilter, setCategoryFilter] = useState<ProviderCategory | "">("");
-  const [statusFilter, setStatusFilter] = useState<ProviderStatus | "">("");
-  const [appliedCategory, setAppliedCategory] = useState<ProviderCategory | "">("");
-  const [appliedStatus, setAppliedStatus] = useState<ProviderStatus | "">("");
+  const [historyProviderFilter, setHistoryProviderFilter] = useState("");
 
   useEffect(() => {
     let active = true;
@@ -88,6 +108,13 @@ export function AdsConfigFeature() {
       .finally(() => {
         if (active) setLoading(false);
       });
+    providersApi.summary()
+      .then((result) => {
+        if (active) setSummary(result);
+      })
+      .catch((requestError: unknown) => {
+        if (active) setError(messageFor(requestError, "Noyau health summary could not be loaded."));
+      });
     return () => {
       active = false;
     };
@@ -99,15 +126,19 @@ export function AdsConfigFeature() {
     return () => window.clearTimeout(timeout);
   }, [revealedVariables]);
 
-  const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) ?? null;
-  const visibleProviders = providers.filter((provider) => (
-    (!appliedCategory || provider.category === appliedCategory)
-    && (!appliedStatus || effectiveStatus(provider) === appliedStatus)
-  ));
+  const expandedProvider = providers.find((provider) => provider.id === expandedProviderId) ?? null;
 
   async function refreshProviders() {
     const result = await providersApi.list();
     setProviders(result.providers);
+  }
+
+  async function refreshSummary() {
+    setSummary(await providersApi.summary());
+  }
+
+  async function refreshControlData() {
+    await Promise.all([refreshProviders(), refreshSummary()]);
   }
 
   async function refreshVariables(providerId: number) {
@@ -115,6 +146,69 @@ export function AdsConfigFeature() {
     setProviders((current) => current.map((provider) => (
       provider.id === providerId ? { ...provider, variables: result.variables } : provider
     )));
+  }
+
+  function openTab(tab: Tab) {
+    setActiveTab(tab);
+    setError("");
+    if (tab === "events" && !eventsLoaded) void loadEvents();
+    if (tab === "history" && !historyLoaded) void loadHistory();
+  }
+
+  async function loadEvents(providerId?: number, severity?: NoyauSeverity) {
+    setEventsLoading(true);
+    setError("");
+    try {
+      const result = await providersApi.events({ providerId, severity, limit: 500 });
+      setEvents(result.events);
+      setEventsLoaded(true);
+    } catch (requestError) {
+      setError(messageFor(requestError, "Noyau events could not be loaded."));
+    } finally {
+      setEventsLoading(false);
+    }
+  }
+
+  async function loadHistory(providerId?: number) {
+    setHistoryLoading(true);
+    setError("");
+    try {
+      const result = await providersApi.globalHistory({ providerId, limit: 500 });
+      setHistory(result.history);
+      setHistoryLoaded(true);
+    } catch (requestError) {
+      setError(messageFor(requestError, "Global Noyau history could not be loaded."));
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
+  function openHistoryFor(provider: Provider) {
+    setHistoryProviderFilter(String(provider.id));
+    openTab("history");
+  }
+
+  function confirmEventFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const providerId = eventProviderFilter ? Number(eventProviderFilter) : undefined;
+    const severity = eventSeverityFilter === "ALL" ? undefined : eventSeverityFilter;
+    void loadEvents(providerId, severity);
+  }
+
+  function confirmHistoryFilter(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    void loadHistory(historyProviderFilter ? Number(historyProviderFilter) : undefined);
+  }
+
+  async function refreshHealth() {
+    setError("");
+    setNotice("");
+    try {
+      await refreshSummary();
+      setNotice("Noyau health summary refreshed.");
+    } catch (requestError) {
+      setError(messageFor(requestError, "Noyau health summary could not be refreshed."));
+    }
   }
 
   function openCreateProvider() {
@@ -176,7 +270,7 @@ export function AdsConfigFeature() {
         await providersApi.update(editingProviderId, values);
         setNotice("Provider updated.");
       }
-      await refreshProviders();
+      await refreshControlData();
       closeProviderModal();
     } catch (requestError) {
       setError(messageFor(requestError, "The provider could not be saved."));
@@ -192,6 +286,7 @@ export function AdsConfigFeature() {
     try {
       const result = await providersApi.importEnv();
       setProviders(result.providers);
+      await refreshSummary();
       setNotice("Provider configuration imported from the server environment.");
     } catch (requestError) {
       setError(messageFor(requestError, "Providers could not be imported."));
@@ -209,12 +304,13 @@ export function AdsConfigFeature() {
       setProviders((current) => current.map((item) => (
         item.id === result.id ? { ...result, variables: item.variables } : item
       )));
+      await refreshSummary();
       setNotice(`Connection test completed for ${provider.name}.`);
     } catch (requestError) {
       const requestMessage = messageFor(requestError, "The provider connection test failed.");
       setError(requestMessage);
       try {
-        await refreshProviders();
+        await refreshControlData();
       } catch (refreshError) {
         setError(`${requestMessage} Status refresh failed: ${messageFor(refreshError, "the latest status could not be loaded.")}`);
       }
@@ -231,7 +327,8 @@ export function AdsConfigFeature() {
     try {
       await providersApi.remove(provider.id);
       setProviders((current) => current.filter((item) => item.id !== provider.id));
-      if (selectedProviderId === provider.id) setSelectedProviderId(null);
+      if (expandedProviderId === provider.id) setExpandedProviderId(null);
+      await refreshSummary();
       setNotice("Provider deleted.");
     } catch (requestError) {
       setError(messageFor(requestError, "The provider could not be deleted."));
@@ -240,15 +337,33 @@ export function AdsConfigFeature() {
     }
   }
 
+  async function toggleProvider(provider: Provider) {
+    const action = provider.enabled ? "disable" : "enable";
+    if (!window.confirm(`${action[0].toUpperCase()}${action.slice(1)} "${provider.name}"?`)) return;
+    setBusyProviderId(provider.id);
+    setError("");
+    setNotice("");
+    try {
+      await providersApi.update(provider.id, { enabled: !provider.enabled });
+      await refreshControlData();
+      setNotice(`Provider ${provider.enabled ? "disabled" : "enabled"}.`);
+    } catch (requestError) {
+      setError(messageFor(requestError, `The provider could not be ${action}d.`));
+    } finally {
+      setBusyProviderId(null);
+    }
+  }
+
   async function toggleVariables(provider: Provider) {
-    if (selectedProviderId === provider.id) {
-      setSelectedProviderId(null);
+    if (expandedProviderId === provider.id) {
+      setExpandedProviderId(null);
       setRevealedVariables({});
       return;
     }
-    setSelectedProviderId(provider.id);
+    setExpandedProviderId(provider.id);
     setVariablesLoading(true);
     setError("");
+    setRevealedVariables({});
     try {
       await refreshVariables(provider.id);
     } catch (requestError) {
@@ -287,7 +402,7 @@ export function AdsConfigFeature() {
 
   async function saveVariable(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedProvider) return;
+    if (!expandedProvider) return;
     setSavingVariable(true);
     setError("");
     setNotice("");
@@ -295,17 +410,18 @@ export function AdsConfigFeature() {
     const values = { ...details, description: details.description.trim() };
     try {
       if (editingVariableId === null) {
-        await providersApi.createVariable(selectedProvider.id, { ...values, value });
+        await providersApi.createVariable(expandedProvider.id, { ...values, value });
         setNotice("Variable saved.");
       } else {
         await providersApi.updateVariable(
-          selectedProvider.id,
+          expandedProvider.id,
           editingVariableId,
           { ...values, ...(value ? { value } : {}), ...(status ? { status } : {}) },
         );
         setNotice("Variable updated.");
       }
-      await refreshVariables(selectedProvider.id);
+      await refreshVariables(expandedProvider.id);
+      await refreshSummary();
       setRevealedVariables({});
       closeVariableModal();
     } catch (requestError) {
@@ -316,7 +432,7 @@ export function AdsConfigFeature() {
   }
 
   async function toggleVariableReveal(variable: ProviderVariable) {
-    if (!selectedProvider) return;
+    if (!expandedProvider) return;
     if (revealedVariables[variable.id] !== undefined) {
       setRevealedVariables((current) => {
         const next = { ...current };
@@ -328,7 +444,7 @@ export function AdsConfigFeature() {
     setBusyVariableId(variable.id);
     setError("");
     try {
-      const result = await providersApi.revealVariable(selectedProvider.id, variable.id);
+      const result = await providersApi.revealVariable(expandedProvider.id, variable.id);
       setRevealedVariables((current) => ({ ...current, [variable.id]: result.value }));
     } catch (requestError) {
       setError(messageFor(requestError, "The provider variable could not be revealed."));
@@ -338,13 +454,14 @@ export function AdsConfigFeature() {
   }
 
   async function deleteVariable(variable: ProviderVariable) {
-    if (!selectedProvider || !window.confirm(`Delete variable "${variable.var_key}"?`)) return;
+    if (!expandedProvider || !window.confirm(`Delete variable "${variable.var_key}"?`)) return;
     setBusyVariableId(variable.id);
     setError("");
     setNotice("");
     try {
-      await providersApi.removeVariable(selectedProvider.id, variable.id);
-      await refreshVariables(selectedProvider.id);
+      await providersApi.removeVariable(expandedProvider.id, variable.id);
+      await refreshVariables(expandedProvider.id);
+      await refreshSummary();
       setRevealedVariables((current) => {
         const next = { ...current };
         delete next[variable.id];
@@ -358,171 +475,234 @@ export function AdsConfigFeature() {
     }
   }
 
-  async function copyRevealedValue(value: string) {
+  function openRotateVariable(variable: ProviderVariable) {
+    setRotationTarget(variable);
+    setRotationDraft(EMPTY_ROTATION_DRAFT);
+    setError("");
+  }
+
+  function closeRotateModal() {
+    setRotationTarget(null);
+    setRotationDraft(EMPTY_ROTATION_DRAFT);
+  }
+
+  async function rotateVariable(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!expandedProvider || !rotationTarget) return;
+    setSavingRotation(true);
+    setError("");
+    setNotice("");
     try {
-      await navigator.clipboard.writeText(value);
-      setNotice("Revealed value copied.");
-    } catch {
-      setError("The value could not be copied to the clipboard.");
+      await providersApi.rotateVariable(expandedProvider.id, rotationTarget.id, {
+        new_value: rotationDraft.new_value,
+        reason: rotationDraft.reason.trim(),
+        mark_old_status: rotationDraft.mark_old_status,
+        ...(rotationDraft.error_detail.trim() ? { error_detail: rotationDraft.error_detail.trim() } : {}),
+      });
+      await refreshVariables(expandedProvider.id);
+      await refreshSummary();
+      setRevealedVariables({});
+      setNotice(`Variable "${rotationTarget.var_key}" rotated.`);
+      closeRotateModal();
+    } catch (requestError) {
+      setError(messageFor(requestError, "The provider variable could not be rotated."));
+    } finally {
+      setSavingRotation(false);
     }
   }
 
-  async function openHistory(provider: Provider) {
-    setHistoryTarget({ id: provider.id, name: provider.name });
-    setHistory([]);
-    setHistoryLoading(true);
+  async function copyVariableValue(variable: ProviderVariable) {
+    if (!expandedProvider) return;
+    setBusyVariableId(variable.id);
     setError("");
     try {
-      const result = await providersApi.history(provider.id);
-      setHistory(result.history);
+      const value = revealedVariables[variable.id]
+        ?? (await providersApi.revealVariable(expandedProvider.id, variable.id)).value;
+      await navigator.clipboard.writeText(value);
+      setNotice("Variable value copied.");
     } catch (requestError) {
-      setHistoryTarget(null);
-      setError(messageFor(requestError, "Provider history could not be loaded."));
+      setError(messageFor(requestError, "The value could not be copied to the clipboard."));
     } finally {
-      setHistoryLoading(false);
+      setBusyVariableId(null);
     }
   }
 
-  function applyFilters(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    setAppliedCategory(categoryFilter);
-    setAppliedStatus(statusFilter);
-  }
+  const providerName = (providerId: number | null, fallback: string) => (
+    providers.find((provider) => provider.id === providerId)?.name ?? fallback
+  );
 
   return (
     <>
       <PageHeading
-        eyebrow="EXTERNAL PROVIDERS"
-        title="Providers Control Center"
-        description="Manage external integrations, credentials, connection status, and provider change history."
+        eyebrow="NOYAU CONTROL CENTER"
+        title="Noyau / Connections"
+        description="Monitor provider health, manage credentials, and review the Noyau risk and change trail."
       />
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
 
       <Panel
-        title="External Providers"
-        action={(
-          <div className="provider-top-actions">
-            <button className="button button-secondary" type="button" disabled={importing} onClick={() => void importFromEnv()}>
-              {importing ? "Importing…" : "Import from .env"}
-            </button>
-            <button className="button button-primary" type="button" onClick={openCreateProvider}>+ Add Provider</button>
-          </div>
-        )}
+        title="Noyau Health & Risk"
+        action={<button className="button button-secondary" type="button" onClick={() => void refreshHealth()}>Refresh</button>}
       >
-        <form className="provider-filter-form" onSubmit={applyFilters}>
-          <label className="field">
-            <span>Category</span>
-            <select value={categoryFilter} onChange={(event) => setCategoryFilter(event.target.value as ProviderCategory | "")}>
-              <option value="">All categories</option>
-              {CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}
-            </select>
-          </label>
-          <label className="field">
-            <span>Status</span>
-            <select value={statusFilter} onChange={(event) => setStatusFilter(event.target.value as ProviderStatus | "")}>
-              <option value="">All statuses</option>
-              {STATUSES.map((status) => <option key={status} value={status}>{status.replaceAll("_", " ")}</option>)}
-            </select>
-          </label>
-          <button className="button button-secondary" type="submit">Confirm filters</button>
-        </form>
-
-        {loading ? <EmptyState>Loading providers…</EmptyState> : visibleProviders.length ? (
-          <div className="table-wrap provider-table-wrap">
-            <table className="provider-table">
-              <thead>
-                <tr>
-                  <th>Provider</th>
-                  <th>Description &amp; Job</th>
-                  <th>Base URL / Test Endpoint</th>
-                  <th>Status</th>
-                  <th>Variables</th>
-                  <th>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {visibleProviders.map((provider) => (
-                  <tr key={provider.id}>
-                    <td>
-                      <strong>{provider.name}</strong>
-                      <span className="provider-category-badge">{provider.category}</span>
-                    </td>
-                    <td>
-                      <span>{provider.description || "—"}</span>
-                      <small>{provider.job || "No job specified"}</small>
-                    </td>
-                    <td>
-                      <span className="provider-url">{provider.base_url || "—"}</span>
-                      <small>{provider.test_endpoint || "No test endpoint"}</small>
-                    </td>
-                    <td>
-                      <span className={`status-tag ${providerStatusClass(effectiveStatus(provider))}`}>
-                        {effectiveStatus(provider).replaceAll("_", " ")}
-                      </span>
-                      <small>Tested: {formatTime(provider.last_tested_at)}</small>
-                      {provider.last_error && <small className="provider-error-note">Last error: {safeLastError(provider.last_error)}</small>}
-                    </td>
-                    <td>{provider.variables?.length ?? 0}</td>
-                    <td>
-                      <div className="provider-row-actions">
-                        <button className="text-button" type="button" disabled={busyProviderId === provider.id || !provider.enabled} onClick={() => void testProvider(provider)}>
-                          {busyProviderId === provider.id ? "Testing…" : "Test Connection"}
-                        </button>
-                        <button className="text-button" type="button" aria-expanded={selectedProviderId === provider.id} onClick={() => void toggleVariables(provider)}>
-                          Variables
-                        </button>
-                        <button className="text-button" type="button" onClick={() => void openHistory(provider)}>History</button>
-                        <button className="text-button" type="button" onClick={() => openEditProvider(provider)}>Edit</button>
-                        <button className="text-button text-danger" type="button" disabled={busyProviderId === provider.id} onClick={() => void deleteProvider(provider)}>Delete</button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : <EmptyState>{providers.length ? "No providers match the confirmed filters." : "No external providers are configured. Add one or import from the server environment."}</EmptyState>}
+        <div className="noyau-kpi-grid">
+          <Kpi label="Total Providers" value={summary?.total_providers} risk="neutral" />
+          <Kpi label="Active" value={summary?.active_providers} risk="good" />
+          <Kpi label="Failed" value={summary?.failed_providers} risk="critical" />
+          <Kpi label="Rate-Limited" value={summary?.rate_limited_providers} risk="warning" />
+          <Kpi label="Disabled" value={summary?.disabled_providers} risk="muted" />
+          <Kpi label="Critical Events" value={summary?.critical_events} risk="critical" />
+          <Kpi label="Warning Events" value={summary?.warning_events} risk="warning" />
+        </div>
       </Panel>
 
-      {selectedProvider && (
+      <div className="noyau-tabs" role="tablist" aria-label="Noyau control center sections">
+        <button className={`noyau-tab ${activeTab === "providers" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "providers"} onClick={() => openTab("providers")}>Providers &amp; Credentials</button>
+        <button className={`noyau-tab ${activeTab === "events" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "events"} onClick={() => openTab("events")}>Error &amp; Risk Logs</button>
+        <button className={`noyau-tab ${activeTab === "history" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "history"} onClick={() => openTab("history")}>Global History</button>
+      </div>
+
+      {activeTab === "providers" && (
         <Panel
-          title={`${selectedProvider.name} · Variables`}
-          action={<button className="button button-secondary" type="button" onClick={openCreateVariable}>+ Add Variable</button>}
+          title="Providers & Credentials"
+          action={(
+            <div className="provider-top-actions">
+              <button className="button button-secondary" type="button" disabled={importing} onClick={() => void importFromEnv()}>
+                {importing ? "Importing…" : "Import from .env"}
+              </button>
+              <button className="button button-primary" type="button" onClick={openCreateProvider}>+ Add Provider</button>
+            </div>
+          )}
         >
-          {variablesLoading ? <EmptyState>Loading provider variables…</EmptyState> : selectedProvider.variables.length ? (
+          {loading ? <EmptyState>Loading providers…</EmptyState> : providers.length ? (
             <div className="table-wrap provider-table-wrap">
-              <table className="provider-table provider-variable-table">
+              <table className="provider-table noyau-provider-table">
                 <thead>
-                  <tr><th>Variable</th><th>Type</th><th>Description</th><th>Value</th><th>Status</th><th>Actions</th></tr>
+                  <tr>
+                    <th>Name</th><th>Category</th><th>Description</th><th>Job</th><th>Endpoint</th><th>Status</th>
+                    <th>Variables</th><th>Test Connection</th><th>History</th><th>Edit</th><th>Delete</th><th>Enable / Disable</th>
+                  </tr>
                 </thead>
                 <tbody>
-                  {selectedProvider.variables.map((variable) => {
-                    const revealed = revealedVariables[variable.id];
+                  {providers.map((provider) => {
+                    const status = effectiveStatus(provider);
                     return (
-                      <tr key={variable.id}>
-                        <td><strong>{variable.var_key}</strong></td>
-                        <td>{variable.var_type}</td>
-                        <td>{variable.description || "—"}</td>
-                        <td><code className="provider-masked-value">{revealed ?? variable.masked_value}</code></td>
-                        <td><span className={`status-tag ${variableStatusClass(variable.status)}`}>{variable.status}</span></td>
-                        <td>
-                          <div className="provider-row-actions">
-                            <button className="text-button" type="button" disabled={busyVariableId === variable.id} aria-pressed={revealed !== undefined} onClick={() => void toggleVariableReveal(variable)}>
-                              {busyVariableId === variable.id ? "Loading…" : revealed !== undefined ? "Mask" : "Show"}
-                            </button>
-                            {revealed !== undefined && <button className="text-button" type="button" onClick={() => void copyRevealedValue(revealed)}>Copy</button>}
-                            <button className="text-button" type="button" onClick={() => openEditVariable(variable)}>Edit</button>
-                            <button className="text-button text-danger" type="button" disabled={busyVariableId === variable.id} onClick={() => void deleteVariable(variable)}>Delete</button>
-                          </div>
-                        </td>
-                      </tr>
+                      <ProviderRows
+                        key={provider.id}
+                        provider={provider}
+                        expanded={expandedProviderId === provider.id}
+                        status={status}
+                        busyProvider={busyProviderId === provider.id}
+                        onToggleVariables={() => void toggleVariables(provider)}
+                        onTest={() => void testProvider(provider)}
+                        onHistory={() => openHistoryFor(provider)}
+                        onEdit={() => openEditProvider(provider)}
+                        onDelete={() => void deleteProvider(provider)}
+                        onToggle={() => void toggleProvider(provider)}
+                      >
+                        {expandedProviderId === provider.id && (
+                          <VariableDetails
+                            provider={provider}
+                            loading={variablesLoading}
+                            revealedVariables={revealedVariables}
+                            busyVariableId={busyVariableId}
+                            onAdd={openCreateVariable}
+                            onReveal={(variable) => void toggleVariableReveal(variable)}
+                            onCopy={(variable) => void copyVariableValue(variable)}
+                            onEdit={openEditVariable}
+                            onDelete={(variable) => void deleteVariable(variable)}
+                            onRotate={openRotateVariable}
+                          />
+                        )}
+                      </ProviderRows>
                     );
                   })}
                 </tbody>
               </table>
             </div>
-          ) : <EmptyState>No variables are configured for this provider.</EmptyState>}
+          ) : <EmptyState>No providers are configured. Add a provider or import from the server environment.</EmptyState>}
+        </Panel>
+      )}
+
+      {activeTab === "events" && (
+        <Panel title="Error & Risk Logs">
+          <form className="noyau-filter-form" onSubmit={confirmEventFilters}>
+            <label className="field">
+              <span>Provider</span>
+              <select value={eventProviderFilter} onChange={(event) => setEventProviderFilter(event.target.value)}>
+                <option value="">All providers</option>
+                {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+              </select>
+            </label>
+            <label className="field">
+              <span>Severity</span>
+              <select value={eventSeverityFilter} onChange={(event) => setEventSeverityFilter(event.target.value as NoyauSeverity | "ALL")}>
+                {SEVERITIES.map((severity) => <option key={severity} value={severity}>{severity}</option>)}
+              </select>
+            </label>
+            <button className="button button-primary" type="submit" disabled={eventsLoading}>Confirm</button>
+          </form>
+          {eventsLoading ? <EmptyState>Loading Noyau events…</EmptyState> : events.length ? (
+            <div className="table-wrap">
+              <table className="noyau-data-table">
+                <thead><tr><th>Severity</th><th>Event Type</th><th>Provider</th><th>Variable</th><th>Source Layer</th><th>Error Code</th><th>Message</th><th>Timestamp</th></tr></thead>
+                <tbody>
+                  {events.map((item) => (
+                    <tr key={item.id}>
+                      <td><span className={`status-tag ${severityClass(item.severity)}`}>{item.severity}</span></td>
+                      <td>{item.event_type}</td>
+                      <td>{providerName(item.provider_id, item.provider_slug)}</td>
+                      <td>{item.var_key || "—"}</td>
+                      <td>{item.source_layer}</td>
+                      <td>{item.error_code || "—"}</td>
+                      <td className="noyau-message-cell">{item.message}</td>
+                      <td>{formatTime(item.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <EmptyState>{eventsLoaded ? "No events match the confirmed filters." : "No Noyau events are recorded."}</EmptyState>}
+        </Panel>
+      )}
+
+      {activeTab === "history" && (
+        <Panel title="Global History">
+          <form className="noyau-filter-form" onSubmit={confirmHistoryFilter}>
+            <label className="field">
+              <span>Provider</span>
+              <select value={historyProviderFilter} onChange={(event) => setHistoryProviderFilter(event.target.value)}>
+                <option value="">All providers</option>
+                {providers.map((provider) => <option key={provider.id} value={provider.id}>{provider.name}</option>)}
+              </select>
+            </label>
+            <button className="button button-primary" type="submit" disabled={historyLoading}>Confirm</button>
+          </form>
+          {historyLoading ? <EmptyState>Loading global history…</EmptyState> : history.length ? (
+            <div className="table-wrap">
+              <table className="noyau-data-table">
+                <thead><tr><th>Action</th><th>Provider</th><th>Variable</th><th>Details</th><th>Status</th><th>Changed By</th><th>Timestamp</th></tr></thead>
+                <tbody>
+                  {history.map((entry) => (
+                    <tr key={entry.id}>
+                      <td><strong>{historyAction(entry)}</strong></td>
+                      <td>{providerName(entry.provider_id, `Provider #${entry.provider_id}`)}</td>
+                      <td>{entry.var_key || "—"}</td>
+                      <td className="noyau-message-cell">{entry.summary || "—"}</td>
+                      <td>
+                        {entry.action === "ROTATED" && entry.previous_status && (
+                          <span className="noyau-history-old-status">Old: {entry.previous_status}</span>
+                        )}
+                        {entry.status && <span className={`status-tag ${historyStatusClass(entry)}`}>{entry.status}</span>}
+                      </td>
+                      <td>{entry.changed_by || "—"}</td>
+                      <td>{formatTime(entry.created_at)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : <EmptyState>{historyLoaded ? "No history entries match the confirmed filter." : "No provider history is recorded."}</EmptyState>}
         </Panel>
       )}
 
@@ -556,13 +736,13 @@ export function AdsConfigFeature() {
         </div>
       )}
 
-      {variableModalOpen && selectedProvider && (
+      {variableModalOpen && expandedProvider && (
         <div className="provider-modal-backdrop" onMouseDown={(event) => {
           if (event.target === event.currentTarget) closeVariableModal();
         }}>
           <section className="provider-modal provider-variable-modal" role="dialog" aria-modal="true" aria-labelledby="variable-form-title">
             <div className="provider-modal-heading">
-              <div><p className="panel-kicker">{selectedProvider.name}</p><h2 id="variable-form-title">{editingVariableId === null ? "Add Variable" : "Edit Variable"}</h2></div>
+              <div><p className="panel-kicker">{expandedProvider.name}</p><h2 id="variable-form-title">{editingVariableId === null ? "Add Variable" : "Edit Variable"}</h2></div>
               <button className="button button-secondary" type="button" onClick={closeVariableModal}>Close</button>
             </div>
             {error && <ErrorMessage>{error}</ErrorMessage>}
@@ -584,36 +764,148 @@ export function AdsConfigFeature() {
         </div>
       )}
 
-      {historyTarget && (
+      {rotationTarget && expandedProvider && (
         <div className="provider-modal-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) setHistoryTarget(null);
+          if (event.target === event.currentTarget) closeRotateModal();
         }}>
-          <section className="provider-modal provider-history-modal" role="dialog" aria-modal="true" aria-labelledby="provider-history-title">
+          <section className="provider-modal provider-variable-modal" role="dialog" aria-modal="true" aria-labelledby="rotate-form-title">
             <div className="provider-modal-heading">
-              <div><p className="panel-kicker">CHANGE &amp; TEST HISTORY</p><h2 id="provider-history-title">{historyTarget.name}</h2></div>
-              <button className="button button-secondary" type="button" onClick={() => setHistoryTarget(null)}>Close</button>
+              <div><p className="panel-kicker">{expandedProvider.name} · {rotationTarget.var_key}</p><h2 id="rotate-form-title">Rotate Credential</h2></div>
+              <button className="button button-secondary" type="button" onClick={closeRotateModal}>Close</button>
             </div>
-            {historyLoading ? <EmptyState>Loading provider history…</EmptyState> : history.length ? (
-              <div className="provider-history-list">
-                {history.map((entry) => (
-                  <article className="provider-history-item" key={entry.id}>
-                    <div className="provider-history-item-heading">
-                      <strong>{historyAction(entry.action)}</strong>
-                      {entry.status && <span className={`status-tag ${historyStatusClass(entry)}`}>{entry.status.replaceAll("_", " ")}</span>}
-                      <time>{formatTime(entry.created_at)}</time>
-                    </div>
-                    {entry.var_key && <p>Variable: <code>{entry.var_key}</code></p>}
-                    {entry.summary && <p>{entry.summary}</p>}
-                    {entry.action === "TEST_FAIL" && entry.error_detail && <p className="provider-error-note">Test failed. Error details are retained in the registry.</p>}
-                    {entry.changed_by && <p>Changed by: {entry.changed_by}</p>}
-                  </article>
-                ))}
+            {error && <ErrorMessage>{error}</ErrorMessage>}
+            <form className="provider-form" onSubmit={(event) => void rotateVariable(event)}>
+              <label className="field"><span>New value</span><input required type="password" autoComplete="new-password" maxLength={8192} value={rotationDraft.new_value} onChange={(event) => setRotationDraft((current) => ({ ...current, new_value: event.target.value }))} /></label>
+              <label className="field"><span>Reason</span><textarea required maxLength={4000} value={rotationDraft.reason} onChange={(event) => setRotationDraft((current) => ({ ...current, reason: event.target.value }))} /></label>
+              <label className="field"><span>Mark old status</span><select value={rotationDraft.mark_old_status} onChange={(event) => setRotationDraft((current) => ({ ...current, mark_old_status: event.target.value as RotationStatus }))}><option value="ROTATED">ROTATED</option><option value="FAILED">FAILED</option></select></label>
+              <label className="field"><span>Error detail (optional)</span><textarea maxLength={4000} value={rotationDraft.error_detail} onChange={(event) => setRotationDraft((current) => ({ ...current, error_detail: event.target.value }))} /></label>
+              <div className="provider-form-actions">
+                <button className="button button-secondary" type="button" onClick={closeRotateModal}>Cancel</button>
+                <button className="button button-primary" type="submit" disabled={savingRotation}>{savingRotation ? "Rotating…" : "Confirm Rotation"}</button>
               </div>
-            ) : <EmptyState>No provider or variable changes are recorded.</EmptyState>}
+            </form>
           </section>
         </div>
       )}
     </>
+  );
+}
+
+function Kpi({ label, value, risk }: { label: string; value: number | undefined; risk: "neutral" | "good" | "critical" | "warning" | "muted" }) {
+  return (
+    <article className={`noyau-kpi noyau-risk-${risk}`}>
+      <span>{label}</span>
+      <strong>{value ?? "—"}</strong>
+    </article>
+  );
+}
+
+function ProviderRows({
+  provider,
+  expanded,
+  status,
+  busyProvider,
+  onToggleVariables,
+  onTest,
+  onHistory,
+  onEdit,
+  onDelete,
+  onToggle,
+  children,
+}: {
+  provider: Provider;
+  expanded: boolean;
+  status: ProviderStatus;
+  busyProvider: boolean;
+  onToggleVariables: () => void;
+  onTest: () => void;
+  onHistory: () => void;
+  onEdit: () => void;
+  onDelete: () => void;
+  onToggle: () => void;
+  children: ReactNode;
+}) {
+  return (
+    <>
+      <tr>
+        <td><strong>{provider.name}</strong><small>{provider.slug}</small></td>
+        <td>{provider.category}</td>
+        <td className="noyau-message-cell">{provider.description || "—"}</td>
+        <td>{provider.job || "—"}</td>
+        <td className="noyau-endpoint-cell"><span>{provider.base_url || "—"}</span><small>{provider.test_endpoint || "No test endpoint"}</small></td>
+        <td><span className={`status-tag ${providerStatusClass(status)}`}>{status.replaceAll("_", " ")}</span></td>
+        <td><button className="text-button" type="button" aria-expanded={expanded} onClick={onToggleVariables}>{expanded ? "Hide" : "Show"} ({provider.variables?.length ?? 0})</button></td>
+        <td><button className="text-button" type="button" disabled={busyProvider || !provider.enabled} onClick={onTest}>{busyProvider ? "Testing…" : "Test Connection"}</button></td>
+        <td><button className="text-button" type="button" onClick={onHistory}>History</button></td>
+        <td><button className="text-button" type="button" onClick={onEdit}>Edit</button></td>
+        <td><button className="text-button text-danger" type="button" disabled={busyProvider} onClick={onDelete}>Delete</button></td>
+        <td><button className="text-button" type="button" disabled={busyProvider} aria-pressed={provider.enabled} onClick={onToggle}>{provider.enabled ? "Disable" : "Enable"}</button></td>
+      </tr>
+      {expanded && <tr className="noyau-variable-row"><td colSpan={12}>{children}</td></tr>}
+    </>
+  );
+}
+
+function VariableDetails({
+  provider,
+  loading,
+  revealedVariables,
+  busyVariableId,
+  onAdd,
+  onReveal,
+  onCopy,
+  onEdit,
+  onDelete,
+  onRotate,
+}: {
+  provider: Provider;
+  loading: boolean;
+  revealedVariables: Record<number, string>;
+  busyVariableId: number | null;
+  onAdd: () => void;
+  onReveal: (variable: ProviderVariable) => void;
+  onCopy: (variable: ProviderVariable) => void;
+  onEdit: (variable: ProviderVariable) => void;
+  onDelete: (variable: ProviderVariable) => void;
+  onRotate: (variable: ProviderVariable) => void;
+}) {
+  return (
+    <section className="noyau-variable-panel" aria-label={`${provider.name} variables`}>
+      <div className="noyau-variable-heading">
+        <strong>Registered Variables</strong>
+        <button className="button button-secondary" type="button" onClick={onAdd}>+ Add Variable</button>
+      </div>
+      {loading ? <EmptyState>Loading provider variables…</EmptyState> : provider.variables.length ? (
+        <div className="table-wrap">
+          <table className="provider-table provider-variable-table">
+            <thead><tr><th>Variable</th><th>Type</th><th>Description</th><th>Value</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody>
+              {provider.variables.map((variable) => {
+                const revealed = revealedVariables[variable.id];
+                return (
+                  <tr key={variable.id}>
+                    <td><strong>{variable.var_key}</strong></td>
+                    <td>{variable.var_type}</td>
+                    <td>{variable.description || "—"}</td>
+                    <td><code className="provider-masked-value">{revealed ?? variable.masked_value}</code></td>
+                    <td><span className={`status-tag ${variableStatusClass(variable.status)}`}>{variable.status}</span></td>
+                    <td>
+                      <div className="provider-row-actions">
+                        <button className="text-button" type="button" disabled={busyVariableId === variable.id} aria-pressed={revealed !== undefined} onClick={() => onReveal(variable)}>{busyVariableId === variable.id ? "Loading…" : revealed !== undefined ? "Mask" : "Show"}</button>
+                        <button className="text-button" type="button" disabled={busyVariableId === variable.id} onClick={() => onCopy(variable)}>Copy</button>
+                        <button className="text-button" type="button" onClick={() => onRotate(variable)}>Rotate</button>
+                        <button className="text-button" type="button" onClick={() => onEdit(variable)}>Edit</button>
+                        <button className="text-button text-danger" type="button" disabled={busyVariableId === variable.id} onClick={() => onDelete(variable)}>Delete</button>
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      ) : <EmptyState>No variables are configured for this provider.</EmptyState>}
+    </section>
   );
 }
 
@@ -625,7 +917,8 @@ function providerStatusClass(status: ProviderStatus) {
   if (status === "ACTIVE") return "status-live";
   if (status === "FAILED") return "status-critical";
   if (status === "DISABLED") return "status-paused";
-  return "status-warning";
+  if (status === "RATE_LIMITED") return "status-warning";
+  return "status-paused";
 }
 
 function variableStatusClass(status: ProviderVariableStatus) {
@@ -634,17 +927,24 @@ function variableStatusClass(status: ProviderVariableStatus) {
   return "status-paused";
 }
 
-function historyStatusClass(entry: ProviderHistoryEntry) {
-  if (entry.action === "TEST_PASS") return "status-live";
-  if (entry.action === "TEST_FAIL") return "status-critical";
-  return entry.status === "FAILED" ? "status-critical" : "status-paused";
+function severityClass(severity: NoyauSeverity) {
+  if (severity === "CRITICAL") return "status-critical";
+  if (severity === "WARNING") return "status-warning";
+  return "status-paused";
 }
 
-function historyAction(action: ProviderHistoryEntry["action"]) {
-  if (action === "TEST_PASS") return "Connection test passed";
-  if (action === "TEST_FAIL") return "Connection test failed";
-  if (action === "ENV_IMPORT") return "Environment import";
-  return `Provider or variable ${action.toLowerCase()}`;
+function historyStatusClass(entry: ProviderHistoryEntry) {
+  if (entry.action === "TEST_PASS") return "status-live";
+  if (entry.action === "TEST_FAIL" || entry.status === "FAILED") return "status-critical";
+  if (entry.status === "ROTATED") return "status-warning";
+  return "status-paused";
+}
+
+function historyAction(entry: ProviderHistoryEntry) {
+  if (entry.action === "TEST_PASS") return "Connection test passed";
+  if (entry.action === "TEST_FAIL") return "Connection test failed";
+  if (entry.action === "ENV_IMPORT") return "Environment import";
+  return `${entry.var_key ? "Credential" : "Provider"} ${entry.action.toLowerCase()}`;
 }
 
 function slugFrom(value: string) {
@@ -655,13 +955,6 @@ function formatTime(value: string | null) {
   if (!value) return "Never";
   const date = new Date(value);
   return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
-}
-
-function safeLastError(value: string) {
-  if (/^HTTP \d{3}$/.test(value)) return value;
-  if (value === "Provider is disabled." || value === "Provider base URL is not configured.") return value;
-  if (/^Auth variable [A-Za-z0-9_]+ is not configured\.$/.test(value)) return value;
-  return "Connection request failed.";
 }
 
 function messageFor(error: unknown, fallback: string) {

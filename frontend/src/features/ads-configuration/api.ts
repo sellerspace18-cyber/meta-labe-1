@@ -2,13 +2,44 @@ import { baseRequest } from "@/services/api";
 import type {
   Provider,
   ProviderDraft,
+  NoyauEvent,
+  NoyauSeverity,
+  NoyauSummary,
   ProviderHistoryEntry,
   ProviderVariable,
   ProviderVariableDraft,
+  RotateVariableDraft,
 } from "./types";
+
+interface ProviderListFilters {
+  providerId?: number;
+  severity?: NoyauSeverity;
+  limit?: number;
+}
+
+function queryString(filters: Record<string, string | number | undefined>) {
+  const query = new URLSearchParams();
+  Object.entries(filters).forEach(([key, value]) => {
+    if (value !== undefined) query.set(key, String(value));
+  });
+  const value = query.toString();
+  return value ? `?${value}` : "";
+}
 
 export const providersApi = {
   list: () => baseRequest<{ providers: Provider[] }>("/api/providers"),
+  summary: () => baseRequest<NoyauSummary>("/api/providers/summary"),
+  events: ({ providerId, severity, limit = 100 }: ProviderListFilters = {}) =>
+    baseRequest<{ events: NoyauEvent[] }>(`/api/providers/events${queryString({
+      provider_id: providerId,
+      severity,
+      limit,
+    })}`),
+  globalHistory: ({ providerId, limit = 100 }: ProviderListFilters = {}) =>
+    baseRequest<{ history: ProviderHistoryEntry[] }>(`/api/providers/history${queryString({
+      provider_id: providerId,
+      limit,
+    })}`),
   importEnv: () =>
     baseRequest<{ providers: Provider[] }>("/api/providers/import-env", { method: "POST" }),
   create: (values: ProviderDraft & { slug: string }) =>
@@ -37,6 +68,11 @@ export const providersApi = {
       method: "PATCH",
       body: JSON.stringify(values),
     }),
+  rotateVariable: (providerId: number, variableId: number, values: RotateVariableDraft) =>
+    baseRequest<ProviderVariable>(`/api/providers/${providerId}/variables/${variableId}/rotate`, {
+      method: "POST",
+      body: JSON.stringify(values),
+    }),
   removeVariable: (providerId: number, variableId: number) =>
     baseRequest<{ deleted: boolean }>(`/api/providers/${providerId}/variables/${variableId}`, {
       method: "DELETE",
@@ -46,6 +82,4 @@ export const providersApi = {
       `/api/providers/${providerId}/variables/${variableId}/reveal`,
       { method: "POST" },
     ),
-  history: (providerId: number) =>
-    baseRequest<{ history: ProviderHistoryEntry[] }>(`/api/providers/${providerId}/history`),
 };
