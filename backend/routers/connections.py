@@ -2,12 +2,13 @@
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from backend.schemas import (
     MetaConnectionRevealResponse,
     MetaConnectionCreate,
     MetaConnectionListResponse,
+    MetaConnectionHistoryListResponse,
     MetaConnectionResponse,
     MetaConnectionUpdate,
     MetaConnectionVerifyResponse,
@@ -15,15 +16,18 @@ from backend.schemas import (
     MetaEventSeverity,
 )
 from backend.services.connections import (
+    connection_history,
     create_connection,
     delete_connection,
+    import_env_meta_connections,
     list_connections,
     recent_meta_events,
-    reveal_connection_token,
+    reveal_connection_secrets,
     update_connection,
     verify_connection,
 )
 from backend.services.sync_service import _ensure_sync_allowed
+from backend.services.auth import require_auth
 
 
 router = APIRouter(prefix="/connections", tags=["Meta connections"])
@@ -35,20 +39,46 @@ def get_connections() -> MetaConnectionListResponse:
 
 
 @router.post("", response_model=MetaConnectionResponse, status_code=201)
-def post_connection(request: MetaConnectionCreate) -> MetaConnectionResponse:
+def post_connection(
+    request: MetaConnectionCreate,
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> MetaConnectionResponse:
     return MetaConnectionResponse(**create_connection(request.model_dump(exclude_none=True)))
 
 
 @router.patch("/{connection_id}", response_model=MetaConnectionResponse)
 def patch_connection(
     request: MetaConnectionUpdate,
+    current_user: dict[str, Any] = Depends(require_auth),
     connection_id: int = Path(..., ge=1),
 ) -> MetaConnectionResponse:
     values = request.model_dump(exclude_unset=True, exclude_none=True)
+    values["changed_by"] = str(current_user["username"])
     connection = update_connection(connection_id, values)
     if connection is None:
         raise HTTPException(status_code=404, detail="Meta connection was not found.")
     return MetaConnectionResponse(**connection)
+
+
+@router.post("/import-env", response_model=MetaConnectionListResponse)
+def post_import_env(
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> MetaConnectionListResponse:
+    return MetaConnectionListResponse(
+        connections=import_env_meta_connections(
+            changed_by=str(current_user["username"]),
+        )
+    )
+
+
+@router.get("/{connection_id}/history", response_model=MetaConnectionHistoryListResponse)
+def get_connection_history(
+    connection_id: int = Path(..., ge=1),
+) -> MetaConnectionHistoryListResponse:
+    history = connection_history(connection_id)
+    if history is None:
+        raise HTTPException(status_code=404, detail="Meta connection was not found.")
+    return MetaConnectionHistoryListResponse(history=history)
 
 
 @router.delete("/{connection_id}")
@@ -62,10 +92,10 @@ def remove_connection(connection_id: int = Path(..., ge=1)) -> dict[str, bool]:
 def reveal_meta_connection_token(
     connection_id: int = Path(..., ge=1),
 ) -> MetaConnectionRevealResponse:
-    token = reveal_connection_token(connection_id)
-    if token is None:
+    credentials = reveal_connection_secrets(connection_id)
+    if credentials is None:
         raise HTTPException(status_code=404, detail="Meta connection was not found.")
-    return MetaConnectionRevealResponse(connection_id=connection_id, access_token=token)
+    return MetaConnectionRevealResponse(connection_id=connection_id, **credentials)
 
 
 @router.post("/{connection_id}/verify", response_model=MetaConnectionVerifyResponse)

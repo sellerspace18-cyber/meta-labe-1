@@ -17,10 +17,12 @@ from providers.meta.client import MetaAPIError
 def _connection_row(**overrides: object) -> dict[str, object]:
     return {
         "id": 7,
+        "token_name": "Production Token",
         "business_name": "Example Business",
         "account_id": "act_123",
         "account_type": "PRODUCTION",
         "app_id": "app-1",
+        "api_version": "v21.0",
         "page_id": "page-1",
         "access_token_encrypted": "encrypted-token",
         "app_secret_encrypted": "encrypted-secret",
@@ -104,12 +106,17 @@ def test_connection_update_rotates_token_without_returning_it(monkeypatch) -> No
         ),
     )
 
-    def update_row(_sql, params, *, fetch):
-        assert fetch is False
-        columns = re.findall(r"`([^`]+)` = %s", _sql.split("WHERE", maxsplit=1)[0])
-        row.update(dict(zip(columns, params)))
+    class Cursor:
+        def execute(self, sql, params=()):
+            if sql.startswith("UPDATE meta_connections SET"):
+                columns = re.findall(r"`([^`]+)` = %s", sql.split("WHERE", maxsplit=1)[0])
+                row.update(dict(zip(columns, params)))
 
-    monkeypatch.setattr(connections_repo, "run_query", update_row)
+        def fetchone(self):
+            return dict(row)
+
+    cursor = Cursor()
+    monkeypatch.setattr(connections_repo, "run_transaction", lambda operation: operation(cursor))
     result = connections_repo.update_connection(7, {"access_token": "rotated-token-4321"})
 
     assert result is not None
@@ -119,6 +126,98 @@ def test_connection_update_rotates_token_without_returning_it(monkeypatch) -> No
     assert result["status"] == "PAUSED"
     assert "access_token_encrypted" not in result
     assert "rotated-token-4321" not in repr(result)
+
+
+def test_meta_update_archives_previous_encrypted_state(monkeypatch) -> None:
+    row = _connection_row()
+    statements = []
+
+    class Cursor:
+        def execute(self, sql, params=()):
+            statements.append((" ".join(sql.split()), params))
+
+        def fetchone(self):
+            return dict(row)
+
+    cursor = Cursor()
+    monkeypatch.setattr(connections_repo, "run_transaction", lambda operation: operation(cursor))
+
+    connections_repo.update_connection(
+        7,
+        {"token_name": "Rotated Token"},
+        change_reason="Scheduled rotation",
+        changed_by="test-user",
+    )
+
+    archive_sql, archive_params = statements[1]
+    assert "INSERT INTO meta_connection_history" in archive_sql
+    assert archive_params[0] == 7
+    assert archive_params[7] == "encrypted-token"
+    assert archive_params[11:14] == ("Scheduled rotation", None, "test-user")
+
+
+def test_meta_env_import_creates_named_connections_idempotently(monkeypatch) -> None:
+    monkeypatch.setattr(connections_repo.config, "reload_config", lambda: None)
+    monkeypatch.setenv("META_ACCESS_TOKEN", "synthetic-prod-token")
+    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-sandbox-token")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_APP_ID", "app-123")
+    monkeypatch.setenv("META_APP_SECRET", "synthetic-app-secret")
+    monkeypatch.setenv("META_API_VERSION", "v22.0")
+    monkeypatch.setenv("META_PAGE_ID", "page-123")
+    monkeypatch.delenv("META_SANDBOX_AD_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("META_SANDBOX_PAGE_ID", raising=False)
+    created = []
+    monkeypatch.setattr(
+        connections_repo,
+        "fetch_all",
+        lambda *_args, **_kwargs: [],
+    )
+    monkeypatch.setattr(
+        connections_repo,
+        "create_connection",
+        lambda values: created.append(dict(values)) or {"token_name": values["token_name"]},
+    )
+
+    imported = connections_repo.import_env_meta_connections()
+
+    assert [row["token_name"] for row in imported] == [
+        "Primary Production Token",
+        "Sandbox Ads Token",
+    ]
+    assert [row["account_type"] for row in created] == ["PRODUCTION", "SANDBOX"]
+    assert all(row["api_version"] == "v22.0" for row in created)
+    assert created[1]["page_id"] == "page-123"
+
+
+def test_meta_env_import_preserves_manual_connection_controls(monkeypatch) -> None:
+    monkeypatch.setattr(connections_repo.config, "reload_config", lambda: None)
+    monkeypatch.setenv("META_ACCESS_TOKEN", "synthetic-prod-token")
+    monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_APP_ID", "app-123")
+    monkeypatch.setenv("META_APP_SECRET", "synthetic-app-secret")
+    monkeypatch.setenv("META_API_VERSION", "v22.0")
+    monkeypatch.setenv("META_PAGE_ID", "page-123")
+    monkeypatch.delenv("META_SANDBOX_ADS_TOKEN", raising=False)
+    row = _connection_row(
+        token_name="Primary Production Token",
+        business_name="Primary Production Token",
+        app_id="app-123",
+        api_version="v22.0",
+        page_id="page-123",
+        enabled=False,
+    )
+    updated = Mock()
+    monkeypatch.setattr(connections_repo, "fetch_all", lambda *_args, **_kwargs: [row])
+    monkeypatch.setattr(connections_repo, "get_access_token", lambda _id: "synthetic-prod-token")
+    monkeypatch.setattr(connections_repo, "decrypt_secret", lambda _value: "synthetic-app-secret")
+    monkeypatch.setattr(connections_repo, "update_connection", updated)
+
+    imported = connections_repo.import_env_meta_connections()
+
+    assert len(imported) == 1
+    assert imported[0]["enabled"] is False
+    updated.assert_not_called()
 
 
 def test_connection_crud_routes_return_masked_metadata(monkeypatch) -> None:
@@ -170,8 +269,8 @@ def test_verify_route_calls_meta_only_on_explicit_request(monkeypatch) -> None:
     connection.update({"has_token": True, "has_app_secret": True})
     calls = []
 
-    def fake_meta_get(endpoint, token, params=None):
-        calls.append((endpoint, token, params))
+    def fake_meta_get(endpoint, token, params=None, **_kwargs):
+        calls.append((endpoint, token, params, _kwargs))
         if endpoint == "me":
             return {"id": "profile-1", "name": "Example Business"}
         return {"data": [{"permission": "ads_read", "status": "granted"}]}
@@ -198,6 +297,7 @@ def test_verify_route_calls_meta_only_on_explicit_request(monkeypatch) -> None:
     assert response.json()["profile"]["id"] == "profile-1"
     assert [call[0] for call in calls] == ["me", "me/permissions"]
     assert all(call[1] == "synthetic-verify-token" for call in calls)
+    assert all(call[3] == {"api_version": "v21.0", "app_id": "app-1"} for call in calls)
     assert "synthetic-verify-token" not in response.text
     logged.assert_called_once()
 
@@ -234,9 +334,58 @@ def test_meta_error_updates_status_and_event(
         MetaAPIError("Meta request failed.", code=code),
     )
 
-    status_update.assert_called_once_with("123", status)
+    status_update.assert_called_once_with(
+        "123",
+        status,
+        account_type="PRODUCTION",
+        last_error=connections_service._ERROR_STATUS[str(code)][2],
+        change_reason="Archived after Meta API error.",
+    )
     assert event_log.call_args.args[0:4] == ("act_123", status, severity, str(code))
     assert event_log.call_args.args[4]
+
+
+def test_meta_import_and_history_routes(monkeypatch) -> None:
+    connection = {
+        key: value
+        for key, value in _connection_row().items()
+        if key not in {"access_token_encrypted", "app_secret_encrypted"}
+    }
+    connection.update({"has_token": True, "has_app_secret": True})
+    history = {
+        "id": 19,
+        "connection_id": 7,
+        "token_name": "Production Token",
+        "business_name": "Example Business",
+        "account_id": "act_123",
+        "account_type": "PRODUCTION",
+        "app_id": "app-1",
+        "api_version": "v21.0",
+        "token_last4": "cret",
+        "status": "PAUSED",
+        "change_reason": "Credential rotation",
+        "last_error": None,
+        "changed_by": "test-user",
+        "has_app_secret": True,
+        "created_at": datetime.now(timezone.utc).replace(tzinfo=None),
+    }
+    monkeypatch.setattr(
+        connections_router,
+        "import_env_meta_connections",
+        lambda **_kwargs: [dict(connection)],
+    )
+    monkeypatch.setattr(connections_router, "connection_history", lambda _id: [history])
+
+    client = TestClient(app)
+    imported = client.post("/api/connections/import-env")
+    assert imported.status_code == 200
+    assert imported.json()["connections"][0]["token_name"] == "Production Token"
+    assert imported.json()["connections"][0]["api_version"] == "v21.0"
+
+    response = client.get("/api/connections/7/history")
+    assert response.status_code == 200
+    assert response.json()["history"][0]["change_reason"] == "Credential rotation"
+    assert "access_token" not in response.text
 
 
 def test_event_logging_and_filters(monkeypatch) -> None:

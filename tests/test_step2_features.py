@@ -216,7 +216,11 @@ def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
     monkeypatch.setattr("providers.meta.sandbox.requests.post", post)
     before_request = Mock()
 
-    result = sandbox.create_test_ad(before_request=before_request)
+    result = sandbox.create_test_ad(
+        before_request=before_request,
+        api_version="v20.0",
+        app_id="synthetic-meta-app-id",
+    )
 
     assert result == {
         "campaign_id": "campaign_1",
@@ -231,6 +235,11 @@ def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
         for _, kwargs in requests
     )
     assert all("/act_123/" in url for url, _ in requests)
+    assert all("/v20.0/" in url for url, _ in requests)
+    assert all(
+        kwargs["headers"]["User-Agent"] == "MetaLab/synthetic-meta-app-id"
+        for _, kwargs in requests
+    )
     assert requests[0][1]["data"]["status"] == "PAUSED"
     assert requests[1][1]["data"]["status"] == "PAUSED"
     assert requests[3][1]["data"]["status"] == "PAUSED"

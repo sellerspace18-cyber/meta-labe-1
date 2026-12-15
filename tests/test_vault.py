@@ -138,8 +138,11 @@ def test_vault_reveal_requires_authentication() -> None:
 def test_authenticated_meta_token_reveal_route(monkeypatch) -> None:
     monkeypatch.setattr(
         connections_router,
-        "reveal_connection_token",
-        lambda connection_id: "synthetic-meta-reveal-token",
+        "reveal_connection_secrets",
+        lambda connection_id: {
+            "access_token": "synthetic-meta-reveal-token",
+            "app_secret": "synthetic-meta-reveal-secret",
+        },
     )
 
     response = TestClient(app).post("/api/connections/7/reveal")
@@ -148,6 +151,7 @@ def test_authenticated_meta_token_reveal_route(monkeypatch) -> None:
     assert response.json() == {
         "connection_id": 7,
         "access_token": "synthetic-meta-reveal-token",
+        "app_secret": "synthetic-meta-reveal-secret",
     }
 
 

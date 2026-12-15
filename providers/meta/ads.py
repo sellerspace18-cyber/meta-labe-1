@@ -3,6 +3,7 @@ Read-only Meta Marketing API synchronization through meta/client.py.
 """
 
 import json
+from functools import partial
 from datetime import datetime, timezone
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
@@ -253,6 +254,8 @@ def fetch_ad_account(
     date_preset: str = "last_30d",
     *,
     access_token: str | None = None,
+    api_version: str | None = None,
+    app_id: str | None = None,
     before_request: Callable[[], None] | None = None,
     on_breakdowns_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -278,8 +281,11 @@ def fetch_ad_account(
             before_request()
         check_and_record(account_id, limit)
 
+    get_meta = partial(meta_get, api_version=api_version, app_id=app_id)
+    get_meta_all = partial(meta_get_all, api_version=api_version, app_id=app_id)
+
     record_request()
-    account_data = meta_get(
+    account_data = get_meta(
         account_id,
         token,
         params={"fields": ACCOUNT_FIELDS},
@@ -297,13 +303,13 @@ def fetch_ad_account(
         "timezone_name": account_data.get("timezone_name", ""),
         "business_name": _safe_content(account_data.get("business_name", "")),
     }
-    campaigns = meta_get_all(
+    campaigns = get_meta_all(
         f"{account_id}/campaigns",
         token,
         params={"fields": CAMPAIGN_FIELDS, "limit": 100},
         before_request=record_request,
     )
-    campaign_insights = meta_get_all(
+    campaign_insights = get_meta_all(
         f"{account_id}/insights",
         token,
         params={
@@ -379,13 +385,13 @@ def fetch_ad_account(
             )
         })
 
-    ad_sets = meta_get_all(
+    ad_sets = get_meta_all(
         f"{account_id}/adsets",
         token,
         params={"fields": AD_SET_FIELDS, "limit": 100},
         before_request=record_request,
     )
-    ad_set_insights = meta_get_all(
+    ad_set_insights = get_meta_all(
         f"{account_id}/insights",
         token,
         params={
@@ -470,13 +476,13 @@ def fetch_ad_account(
             "roas": adset_row["roas"],
         })
 
-    ads = meta_get_all(
+    ads = get_meta_all(
         f"{account_id}/ads",
         token,
         params={"fields": AD_FIELDS, "limit": 100},
         before_request=record_request,
     )
-    ad_insights = meta_get_all(
+    ad_insights = get_meta_all(
         f"{account_id}/insights",
         token,
         params={
@@ -577,7 +583,7 @@ def fetch_ad_account(
             "video_p50": _action_total(insight.get("video_p50_watched_actions")),
             "video_p75": _action_total(insight.get("video_p75_watched_actions")),
         })
-    daily_insights = meta_get_all(
+    daily_insights = get_meta_all(
         f"{account_id}/insights",
         token,
         params={
@@ -627,7 +633,7 @@ def fetch_ad_account(
 
     if on_breakdowns_started is not None:
         on_breakdowns_started()
-    platform_data = meta_get_all(
+    platform_data = get_meta_all(
         f"{account_id}/insights",
         token,
         params={
@@ -686,7 +692,7 @@ def fetch_ad_account(
             "roas": round(roas, 4),
         })
 
-    audience_data = meta_get_all(
+    audience_data = get_meta_all(
         f"{account_id}/insights",
         token,
         params={

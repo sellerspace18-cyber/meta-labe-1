@@ -104,7 +104,8 @@ def _initialize_database() -> None:
                 cursor.execute(specification["create_sql"])
                 added_columns = specification.get("add_columns", {})
                 modified_columns = specification.get("modify_columns", {})
-                if not added_columns and not modified_columns:
+                index_migrations = specification.get("index_migrations", {})
+                if not added_columns and not modified_columns and not index_migrations:
                     continue
 
                 cursor.execute(f"SHOW COLUMNS FROM `{table}`")
@@ -118,6 +119,18 @@ def _initialize_database() -> None:
                 for column, (expected_type, statement) in modified_columns.items():
                     if existing_columns.get(column) != expected_type:
                         cursor.execute(statement)
+                if index_migrations:
+                    cursor.execute(f"SHOW INDEX FROM `{table}`")
+                    existing_indexes = {str(row[2]) for row in cursor.fetchall()}
+                    for old_name, (new_name, statement) in index_migrations.items():
+                        if old_name in existing_indexes:
+                            cursor.execute(
+                                f"ALTER TABLE `{table}` DROP INDEX `{old_name}`"
+                            )
+                            existing_indexes.remove(old_name)
+                        if new_name not in existing_indexes:
+                            cursor.execute(statement)
+                            existing_indexes.add(new_name)
             connection.commit()
         finally:
             _close_cursor(cursor)

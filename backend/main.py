@@ -12,7 +12,19 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import ads, ai_agent, auth, connections, health, info, sandbox, settings, snapshots, vault
+from backend.routers import (
+    ads,
+    ai_agent,
+    ai_connections,
+    auth,
+    connections,
+    health,
+    info,
+    sandbox,
+    settings,
+    snapshots,
+    vault,
+)
 from backend.schemas import ErrorResponse
 from backend.services.auth import require_auth
 from backend.services.scheduler import auto_sync_loop
@@ -65,6 +77,7 @@ app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_
 app.include_router(info.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(ai_agent.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(connections.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(ai_connections.router, prefix="/api")
 app.include_router(vault.router, prefix="/api", dependencies=[Depends(require_auth)])
 
 
@@ -91,6 +104,8 @@ def _request_layer(request: Request) -> str:
         return "backend.sandbox"
     if request.url.path.startswith("/api/connections"):
         return "backend.connections"
+    if request.url.path.startswith("/api/ai-connections"):
+        return "backend.ai_connections"
     if request.url.path == "/api/info":
         return "backend.info"
     return "backend"

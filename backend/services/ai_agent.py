@@ -6,6 +6,7 @@ from typing import Any
 
 import config
 from backend.schemas import AIAgentChatResponse
+from backend.services.ai_connections import resolve_default_ai_connection
 from backend.services.reporting import DATE_PRESETS, load_ads_data
 from backend.services.vault import resolve_ai_settings
 from database.repo import get_accounts
@@ -142,7 +143,7 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
     ad_totals = _aggregate(ads)
 
     reply = _summary(message, account_id, accounts, campaigns, ads)
-    ai_settings = resolve_ai_settings()
+    ai_settings = resolve_default_ai_connection() or resolve_ai_settings()
     external_llm = bool(ai_settings["api_key"])
     metrics_used = {
         "accounts": status_rows,

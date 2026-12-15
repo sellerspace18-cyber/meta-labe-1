@@ -12,9 +12,12 @@ from database.connections_repo import (
     get_connection,
     get_connection_by_account,
     get_connection_by_type,
+    import_env_meta_connections as import_env_meta_connections_row,
+    list_connection_history,
     list_connections as list_connection_rows,
     list_meta_events,
     log_meta_event,
+    reveal_connection_credentials,
     update_connection as update_connection_row,
     update_status_for_account,
     update_verification,
@@ -40,7 +43,14 @@ def create_connection(values: dict[str, Any]) -> dict[str, Any]:
 
 
 def update_connection(connection_id: int, values: dict[str, Any]) -> dict[str, Any] | None:
-    return update_connection_row(connection_id, values)
+    change_reason = values.pop("change_reason", None)
+    changed_by = values.pop("changed_by", None)
+    return update_connection_row(
+        connection_id,
+        values,
+        change_reason=change_reason,
+        changed_by=changed_by,
+    )
 
 
 def delete_connection(connection_id: int) -> bool:
@@ -51,6 +61,14 @@ def reveal_connection_token(connection_id: int) -> str | None:
     if get_connection(connection_id) is None:
         return None
     return get_access_token(connection_id)
+
+
+def reveal_connection_secrets(connection_id: int) -> dict[str, str] | None:
+    return reveal_connection_credentials(connection_id)
+
+
+def import_env_meta_connections(*, changed_by: str | None = None) -> list[dict[str, Any]]:
+    return import_env_meta_connections_row(changed_by=changed_by)
 
 
 def _account_variants(account_id: str) -> tuple[str, ...]:
@@ -83,11 +101,15 @@ def resolve_meta_credentials(
         return {
             "access_token": get_access_token(int(connection["id"])),
             "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
+            "api_version": str(connection.get("api_version") or "v21.0"),
+            "app_id": str(connection.get("app_id") or ""),
         }
     config.reload_config()
     return {
         "access_token": config.META_ADS_TOKEN,
         "rate_limit_per_hour": None,
+        "api_version": config.META_API_VERSION,
+        "app_id": config.META_APP_ID,
     }
 
 
@@ -113,6 +135,8 @@ def resolve_sandbox_provider_options() -> dict[str, Any] | None:
         "account_id": str(connection["account_id"]),
         "page_id": str(connection.get("page_id") or ""),
         "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
+        "api_version": str(connection.get("api_version") or "v21.0"),
+        "app_id": str(connection.get("app_id") or ""),
     }
 
 
@@ -131,13 +155,19 @@ def record_meta_error(
     account_type: str = "PRODUCTION",
 ) -> None:
     code = str(error.code) if error.code is not None else ""
-    mapped = _ERROR_STATUS.get(code)
-    if mapped is None:
-        return
-    status, severity, message = mapped
+    status, severity, message = _ERROR_STATUS.get(
+        code,
+        ("PAUSED", "WARNING", "Meta connection request failed."),
+    )
     connection = _connection_for_account(account_id, account_type=account_type)
     if connection:
-        update_status_for_account(str(connection["account_id"]), status)
+        update_status_for_account(
+            str(connection["account_id"]),
+            status,
+            account_type=account_type,
+            last_error=message,
+            change_reason="Archived after Meta API error.",
+        )
     log_meta_event(account_id, status, severity, code, message)
 
 
@@ -157,21 +187,26 @@ def verify_connection(
         if before_request is not None:
             before_request()
         token = get_access_token(connection_id)
-        profile = meta_get("me", token, params={"fields": "id,name"})
+        profile = meta_get(
+            "me",
+            token,
+            params={"fields": "id,name"},
+            api_version=str(connection.get("api_version") or "v21.0"),
+            app_id=str(connection.get("app_id") or ""),
+        )
         if before_request is not None:
             before_request()
-        permission_result = meta_get("me/permissions", token)
+        permission_result = meta_get(
+            "me/permissions",
+            token,
+            api_version=str(connection.get("api_version") or "v21.0"),
+            app_id=str(connection.get("app_id") or ""),
+        )
     except MetaProviderError as error:
         error_code = str(error.code) if error.code is not None else ""
         status, severity, message = _ERROR_STATUS.get(
             error_code,
             ("PAUSED", "WARNING", "Meta connection verification failed."),
-        )
-        current_permissions = connection.get("permissions_json") or []
-        update_verification(
-            connection_id,
-            status=status,
-            permissions=current_permissions,
         )
         record_meta_error(
             account_id,
@@ -217,6 +252,12 @@ def verify_connection(
         else "Meta connection is missing ads_read or ads_management permission.",
     )
     return {"connection": updated, "profile": profile}
+
+
+def connection_history(connection_id: int) -> list[dict[str, Any]] | None:
+    if get_connection(connection_id) is None:
+        return None
+    return list_connection_history(connection_id)
 
 
 def recent_meta_events(

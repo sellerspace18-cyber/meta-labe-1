@@ -583,3 +583,49 @@ except Exception:
 - Result: passed; only Git's LF-to-CRLF working-copy notices were emitted.
 - Pylance syntax checks: no syntax errors in the 11 changed Python files.
 - `frontend/dashbord/` was not changed. `.env`, `frontend/.env.local`, and `accounts.json` were not opened.
+
+### Step 29 - extend Meta connection credentials and history
+
+- Added `token_name`, `api_version`, Meta credential history, and a production/sandbox composite account index migration. Meta updates, verification changes, and Meta error status changes archive the encrypted previous state transactionally.
+- Added authenticated reveal data support and idempotent imports for `META_ACCESS_TOKEN` and `META_SANDBOX_ADS_TOKEN`, using the requested account/app/page/version environment settings.
+- Command run: `.\venv\Scripts\python.exe -m compileall database\schema.py database\database.py database\connections_repo.py tests\test_connections.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_connections.py }`
+- Result: compilation passed; initial targeted tests had 1 failure and 12 passes because the test cursor returned a stale mock row after update.
+- Command run: `.\venv\Scripts\pytest.exe -q tests\test_connections.py`
+- Result: passed; 13 tests passed in 13.05s after correcting the mock cursor to return the current row.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.
+
+### Step 30 - wire Meta connection APIs and provider settings
+
+- Added authenticated Meta history/import/reveal routes, included `app_secret` in explicit reveal only, and passed stored `api_version` and `app_id` from sync/verification/Sandbox into Meta providers. Graph requests now use the selected API version; the app ID is provided as request User-Agent metadata.
+- Command run: `.\venv\Scripts\python.exe -m compileall backend\services\connections.py backend\routers\connections.py backend\schemas.py backend\services\sync_service.py backend\services\sandbox.py providers\meta\client.py providers\meta\ads.py providers\meta\sandbox.py tests\test_connections.py tests\test_vault.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_connections.py tests\test_vault.py tests\test_step2_features.py tests\test_classified_snapshots.py tests\test_api.py }`
+- Result: compilation passed; initial targeted tests had 5 expectation failures because error-status archival now forwards `last_error` and `change_reason`.
+- Command run: `.\venv\Scripts\python.exe -m compileall backend\services\connections.py backend\routers\connections.py backend\schemas.py backend\services\sync_service.py backend\services\sandbox.py providers\meta\client.py providers\meta\ads.py providers\meta\sandbox.py tests\test_connections.py tests\test_vault.py tests\test_step2_features.py tests\test_api.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_connections.py tests\test_vault.py tests\test_step2_features.py tests\test_classified_snapshots.py tests\test_api.py }`
+- Result: compilation passed; 63 tests passed in 13.64s after updating assertions and adding API-version/app-ID forwarding coverage.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.
+
+### Step 31 - add AI provider connections and MySQL-first agent resolution
+
+- Added encrypted AI connection CRUD, transactional history on update/delete, single-default handling, idempotent environment import, masked metadata, authenticated reveal/history routes, and default-active database-first resolution in the AI agent.
+- Command run: `.\venv\Scripts\python.exe -m compileall database\ai_connections_repo.py backend\services\ai_connections.py backend\routers\ai_connections.py backend\services\ai_agent.py backend\main.py backend\schemas.py tests\test_ai_connections.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_ai_connections.py }`
+- Result: compilation passed; 6 tests passed in 1.86s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database\ai_connections_repo.py database\connections_repo.py backend\services\ai_connections.py backend\routers\ai_connections.py backend\services\ai_agent.py backend\routers\connections.py backend\services\connections.py backend\main.py backend\schemas.py providers\meta\client.py tests\test_ai_connections.py tests\test_connections.py tests\test_vault.py tests\test_api.py tests\test_step2_features.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_ai_connections.py tests\test_connections.py tests\test_vault.py tests\test_api.py tests\test_step2_features.py tests\test_classified_snapshots.py }`
+- Result: compilation passed; first combined test run had 1 assertion failure because the safe metadata field `has_api_key` contains the substring `api_key`.
+- Command run: `.\venv\Scripts\pytest.exe -q tests\test_ai_connections.py tests\test_connections.py tests\test_vault.py tests\test_api.py tests\test_step2_features.py tests\test_classified_snapshots.py`
+- Result: passed; 71 tests passed in 20.98s after correcting the assertion to check for encrypted/plaintext credential leakage.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.
+
+### Step 32 - preserve manual state during credential imports
+
+- Made Meta environment imports preserve manually controlled enabled/rate-limit state and optional app secrets. AI default switches now transactionally archive any previous default before clearing it.
+- Command run: `.\venv\Scripts\python.exe -m compileall database\ai_connections_repo.py database\connections_repo.py tests\test_ai_connections.py tests\test_connections.py; if ($?) { .\venv\Scripts\pytest.exe -q tests\test_ai_connections.py tests\test_connections.py }`
+- Result: compilation passed; 23 targeted tests passed in 4.38s.
+- Pylance syntax checks: no syntax errors in `database/ai_connections_repo.py`, `database/connections_repo.py`, `backend/routers/ai_connections.py`, or `providers/meta/client.py`.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.
+
+### Step 33 - final required verification
+
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend; if ($?) { .\venv\Scripts\pytest.exe }`
+- Result: compileall passed; all 80 tests passed in 35.50s.
+- Command run: `git diff --check`
+- Result: passed; only Git's LF-to-CRLF working-copy notices were reported.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.

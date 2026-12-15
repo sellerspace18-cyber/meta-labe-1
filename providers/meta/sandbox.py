@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 from typing import Any, Callable
 
 import config
@@ -23,19 +24,25 @@ def _sandbox_configuration(
     account_id_override: str | None = None,
     page_id_override: str | None = None,
     rate_limit_override: int | None = None,
-) -> tuple[str, str, str, int]:
+    api_version_override: str | None = None,
+    app_id_override: str | None = None,
+) -> tuple[str, str, str, int, str, str]:
     config.reload_config()
     token = (token_override or os.getenv("META_SANDBOX_ADS_TOKEN", "")).strip()
     account_id = (account_id_override or os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "")).strip()
     page_id = (page_id_override or os.getenv("META_SANDBOX_PAGE_ID", "")).strip()
+    api_version = (api_version_override or config.META_API_VERSION).strip()
+    app_id = (app_id_override or config.META_APP_ID).strip()
     if not token:
         raise MetaAPIError("The dedicated Meta sandbox ads token is not configured.")
     if account_id.startswith("act_"):
         account_id = account_id[4:]
     if not account_id.isdigit() or not page_id.isdigit():
         raise MetaAPIError("Valid Meta sandbox account and page IDs are required.")
+    if not re.fullmatch(r"v\d+(?:\.\d+)?", api_version):
+        raise MetaAPIError("Meta API version is invalid.")
     rate_limit = rate_limit_override or 30
-    return token, f"act_{account_id}", page_id, rate_limit
+    return token, f"act_{account_id}", page_id, rate_limit, api_version, app_id
 
 
 def _post(
@@ -45,10 +52,12 @@ def _post(
     before_request: Callable[[], None] | None = None,
     account_id: str = "",
     rate_limit_per_hour: int = 30,
+    api_version: str = "v21.0",
+    app_id: str = "",
 ) -> str:
     url = (
         f"{config.META_GRAPH_BASE_URL.rstrip('/')}/"
-        f"{config.META_API_VERSION}/{endpoint.lstrip('/')}"
+        f"{api_version}/{endpoint.lstrip('/')}"
     )
     if before_request is not None:
         before_request()
@@ -56,7 +65,10 @@ def _post(
     try:
         response = requests.post(
             url,
-            headers={"Authorization": f"Bearer {token}"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                **({"User-Agent": f"MetaLab/{app_id}"} if app_id else {}),
+            },
             data=payload,
             timeout=_REQUEST_TIMEOUT_SEC,
         )
@@ -89,13 +101,17 @@ def create_test_ad(
     account_id: str | None = None,
     page_id: str | None = None,
     rate_limit_per_hour: int | None = None,
+    api_version: str | None = None,
+    app_id: str | None = None,
     before_request: Callable[[], None] | None = None,
 ) -> dict[str, str]:
-    token, account_id, page_id, limit = _sandbox_configuration(
+    token, account_id, page_id, limit, api_version, app_id = _sandbox_configuration(
         token,
         account_id,
         page_id,
         rate_limit_per_hour,
+        api_version,
+        app_id,
     )
     campaign_id = _post(
         f"{account_id}/campaigns",
@@ -109,6 +125,8 @@ def create_test_ad(
         before_request,
         account_id,
         limit,
+        api_version,
+        app_id,
     )
     ad_set_id = _post(
         f"{account_id}/adsets",
@@ -132,6 +150,8 @@ def create_test_ad(
         before_request,
         account_id,
         limit,
+        api_version,
+        app_id,
     )
     creative_id = _post(
         f"{account_id}/adcreatives",
@@ -153,6 +173,8 @@ def create_test_ad(
         before_request,
         account_id,
         limit,
+        api_version,
+        app_id,
     )
     ad_id = _post(
         f"{account_id}/ads",
@@ -166,6 +188,8 @@ def create_test_ad(
         before_request,
         account_id,
         limit,
+        api_version,
+        app_id,
     )
     return {
         "campaign_id": campaign_id,

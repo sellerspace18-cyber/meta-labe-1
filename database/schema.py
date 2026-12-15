@@ -31,10 +31,12 @@ TABLES: dict[str, dict[str, Any]] = {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS meta_connections (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                token_name VARCHAR(255) NOT NULL DEFAULT '',
                 business_name VARCHAR(255) NOT NULL,
                 account_id VARCHAR(128) NOT NULL,
                 account_type ENUM('PRODUCTION', 'SANDBOX') NOT NULL,
                 app_id VARCHAR(128) NOT NULL DEFAULT '',
+                api_version VARCHAR(16) NOT NULL DEFAULT 'v21.0',
                 page_id VARCHAR(128) NOT NULL DEFAULT '',
                 access_token_encrypted TEXT NOT NULL,
                 app_secret_encrypted TEXT,
@@ -51,16 +53,128 @@ TABLES: dict[str, dict[str, Any]] = {
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     ON UPDATE CURRENT_TIMESTAMP,
-                UNIQUE KEY uq_meta_connections_account (account_id),
+                UNIQUE KEY uq_meta_connections_account_type (account_id, account_type),
                 INDEX idx_meta_connections_type_enabled (account_type, enabled)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "id", "business_name", "account_id", "account_type", "app_id",
-            "page_id", "access_token_encrypted", "app_secret_encrypted",
+            "id", "token_name", "business_name", "account_id", "account_type",
+            "app_id", "api_version", "page_id", "access_token_encrypted", "app_secret_encrypted",
             "token_last4", "permissions_json", "token_expires_at", "status",
             "rate_limit_per_hour", "enabled", "last_verified_at", "created_at",
             "updated_at",
+        ),
+        "add_columns": {
+            "token_name": (
+                "ALTER TABLE meta_connections ADD COLUMN token_name "
+                "VARCHAR(255) NOT NULL DEFAULT ''"
+            ),
+            "api_version": (
+                "ALTER TABLE meta_connections ADD COLUMN api_version "
+                "VARCHAR(16) NOT NULL DEFAULT 'v21.0'"
+            ),
+        },
+        "index_migrations": {
+            "uq_meta_connections_account": (
+                "uq_meta_connections_account_type",
+                "ALTER TABLE meta_connections ADD UNIQUE KEY "
+                "uq_meta_connections_account_type (account_id, account_type)",
+            ),
+        },
+        "primary_key": ("id",),
+    },
+    "meta_connection_history": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS meta_connection_history (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                connection_id BIGINT UNSIGNED NOT NULL,
+                token_name VARCHAR(255) NOT NULL DEFAULT '',
+                business_name VARCHAR(255) NOT NULL,
+                account_id VARCHAR(128) NOT NULL,
+                account_type ENUM('PRODUCTION', 'SANDBOX') NOT NULL,
+                app_id VARCHAR(128) NOT NULL DEFAULT '',
+                api_version VARCHAR(16) NOT NULL DEFAULT 'v21.0',
+                access_token_encrypted TEXT NOT NULL,
+                app_secret_encrypted TEXT NULL,
+                token_last4 CHAR(4) NOT NULL DEFAULT '',
+                status ENUM(
+                    'ACTIVE', 'TOKEN_EXPIRED', 'PERMISSION_MISSING',
+                    'RATE_LIMITED', 'BANNED_RISK', 'PAUSED'
+                ) NOT NULL DEFAULT 'PAUSED',
+                change_reason TEXT,
+                last_error TEXT,
+                changed_by VARCHAR(128) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_meta_connection_history_connection_created
+                    (connection_id, created_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "connection_id", "token_name", "business_name", "account_id",
+            "account_type", "app_id", "api_version", "access_token_encrypted",
+            "app_secret_encrypted", "token_last4", "status", "change_reason",
+            "last_error", "changed_by", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "ai_connections": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS ai_connections (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_name ENUM(
+                    'GEMINI', 'OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM'
+                ) NOT NULL,
+                token_name VARCHAR(255) NOT NULL,
+                model_name VARCHAR(255) NOT NULL DEFAULT '',
+                base_url TEXT,
+                api_key_encrypted TEXT NOT NULL,
+                key_last4 CHAR(4) NOT NULL DEFAULT '',
+                status ENUM('ACTIVE', 'FAILED', 'RATE_LIMITED', 'PAUSED')
+                    NOT NULL DEFAULT 'ACTIVE',
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                is_default BOOLEAN NOT NULL DEFAULT FALSE,
+                last_verified_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_ai_connections_enabled_default
+                    (enabled, status, is_default)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_name", "token_name", "model_name", "base_url",
+            "api_key_encrypted", "key_last4", "status", "enabled", "is_default",
+            "last_verified_at", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "ai_connection_history": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS ai_connection_history (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                connection_id BIGINT UNSIGNED NOT NULL,
+                provider_name ENUM(
+                    'GEMINI', 'OPENAI', 'ANTHROPIC', 'OPENROUTER', 'CUSTOM'
+                ) NOT NULL,
+                token_name VARCHAR(255) NOT NULL,
+                model_name VARCHAR(255) NOT NULL DEFAULT '',
+                base_url TEXT,
+                api_key_encrypted TEXT NOT NULL,
+                key_last4 CHAR(4) NOT NULL DEFAULT '',
+                status ENUM('ACTIVE', 'FAILED', 'RATE_LIMITED', 'PAUSED')
+                    NOT NULL DEFAULT 'ACTIVE',
+                change_reason TEXT,
+                last_error TEXT,
+                changed_by VARCHAR(128) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_ai_connection_history_connection_created
+                    (connection_id, created_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "connection_id", "provider_name", "token_name", "model_name",
+            "base_url", "api_key_encrypted", "key_last4", "status",
+            "change_reason", "last_error", "changed_by", "created_at",
         ),
         "primary_key": ("id",),
     },

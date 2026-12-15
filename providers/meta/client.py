@@ -5,6 +5,7 @@ Enforces safety modes (READ_ONLY, DRY_RUN, LIVE) and EMERGENCY_STOP.
 """
 
 from collections.abc import Callable
+import re
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
@@ -35,8 +36,15 @@ class MetaAPIError(MetaProviderError):
     pass
 
 
-def _base_url() -> str:
-    return f"{config.META_GRAPH_BASE_URL.rstrip('/')}/{config.META_API_VERSION}"
+def _effective_api_version(api_version: str | None) -> str:
+    version = api_version or config.META_API_VERSION
+    if not re.fullmatch(r"v\d+(?:\.\d+)?", version):
+        raise MetaAPIError("Meta API version is invalid.")
+    return version
+
+
+def _base_url(api_version: str | None = None) -> str:
+    return f"{config.META_GRAPH_BASE_URL.rstrip('/')}/{_effective_api_version(api_version)}"
 
 
 def _safe_message(message: str, *additional_secrets: str) -> str:
@@ -56,23 +64,40 @@ def _safe_message(message: str, *additional_secrets: str) -> str:
             message = message.replace(secret, "[REDACTED]")
     return message
 
-def _get_headers(token: str) -> dict[str, str]:
+def _get_headers(token: str, app_id: str | None = None) -> dict[str, str]:
     if not token:
         raise MetaAPIError("Meta access is not configured.")
-    return {
+    headers = {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
     }
+    if app_id:
+        safe_app_id = "".join(
+            character
+            for character in app_id
+            if character.isalnum() or character in "._-"
+        )
+        if safe_app_id:
+            headers["User-Agent"] = f"MetaLab/{safe_app_id}"
+    return headers
 
 
-def meta_get(endpoint: str, token: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
+def meta_get(
+    endpoint: str,
+    token: str,
+    params: dict[str, Any] | None = None,
+    *,
+    api_version: str | None = None,
+    app_id: str | None = None,
+) -> dict[str, Any]:
     """Safe READ-ONLY GET request to Meta Graph API."""
     config.reload_config()
-    url = f"{_base_url()}/{endpoint.lstrip('/')}"
+    version = _effective_api_version(api_version)
+    url = f"{_base_url(version)}/{endpoint.lstrip('/')}"
     try:
         response = requests.get(
             url,
-            headers=_get_headers(token),
+            headers=_get_headers(token, app_id),
             params=params or {},
             timeout=REQUEST_TIMEOUT_SEC,
         )
@@ -104,17 +129,27 @@ def meta_get_all(
     token: str,
     params: dict[str, Any] | None = None,
     before_request: Callable[[], None] | None = None,
+    *,
+    api_version: str | None = None,
+    app_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Read every page from an official Graph API edge through this client."""
     rows: list[dict[str, Any]] = []
     current_endpoint = endpoint
     current_params = params or {}
     seen_next_urls: set[str] = set()
+    version = _effective_api_version(api_version)
 
     while True:
         if before_request:
             before_request()
-        page = meta_get(current_endpoint, token, params=current_params)
+        page = meta_get(
+            current_endpoint,
+            token,
+            params=current_params,
+            api_version=version,
+            app_id=app_id,
+        )
         rows.extend(item for item in page.get("data", []) if isinstance(item, dict))
         next_url = page.get("paging", {}).get("next")
         if not next_url:
@@ -124,8 +159,8 @@ def meta_get_all(
         seen_next_urls.add(next_url)
 
         parsed = urlsplit(next_url)
-        expected = urlsplit(_base_url())
-        version_prefix = f"/{config.META_API_VERSION}/"
+        expected = urlsplit(_base_url(version))
+        version_prefix = f"/{version}/"
         if (
             parsed.scheme != "https"
             or parsed.netloc.lower() != expected.netloc.lower()

@@ -157,6 +157,8 @@ def sync_enabled_accounts(
                     },
                     date_preset,
                     access_token=credentials["access_token"],
+                    api_version=str(credentials["api_version"]),
+                    app_id=str(credentials["app_id"] or ""),
                     before_request=_ensure_sync_allowed,
                     on_breakdowns_started=mark_breakdowns_started,
                 )

@@ -226,10 +226,12 @@ VaultStatusUpdate = Literal["ACTIVE", "FAILED", "REVOKED"]
 class MetaConnectionCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    token_name: str = Field(default="Meta Access Token", min_length=1, max_length=255)
     business_name: str = Field(min_length=1, max_length=255)
     account_id: str = Field(min_length=1, max_length=128)
     account_type: MetaAccountType
     app_id: str = Field(default="", max_length=128)
+    api_version: str = Field(default="v21.0", min_length=1, max_length=16)
     page_id: str = Field(default="", max_length=128)
     access_token: str = Field(min_length=1, max_length=8192)
     app_secret: str | None = Field(default=None, max_length=8192)
@@ -240,24 +242,29 @@ class MetaConnectionCreate(BaseModel):
 class MetaConnectionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
+    token_name: str | None = Field(default=None, min_length=1, max_length=255)
     business_name: str | None = Field(default=None, min_length=1, max_length=255)
     account_id: str | None = Field(default=None, min_length=1, max_length=128)
     account_type: MetaAccountType | None = None
     app_id: str | None = Field(default=None, max_length=128)
+    api_version: str | None = Field(default=None, min_length=1, max_length=16)
     page_id: str | None = Field(default=None, max_length=128)
     access_token: str | None = Field(default=None, min_length=1, max_length=8192)
     app_secret: str | None = Field(default=None, max_length=8192)
     status: MetaConnectionStatus | None = None
     rate_limit_per_hour: int | None = Field(default=None, ge=1, le=10000)
     enabled: bool | None = None
+    change_reason: str | None = Field(default=None, max_length=4000)
 
 
 class MetaConnectionResponse(BaseModel):
     id: int
+    token_name: str
     business_name: str
     account_id: str
     account_type: MetaAccountType
     app_id: str
+    api_version: str
     page_id: str
     token_last4: str
     has_token: bool
@@ -274,6 +281,28 @@ class MetaConnectionResponse(BaseModel):
 
 class MetaConnectionListResponse(BaseModel):
     connections: list[MetaConnectionResponse]
+
+
+class MetaConnectionHistoryResponse(BaseModel):
+    id: int
+    connection_id: int
+    token_name: str
+    business_name: str
+    account_id: str
+    account_type: MetaAccountType
+    app_id: str
+    api_version: str
+    token_last4: str
+    status: MetaConnectionStatus
+    change_reason: str | None
+    last_error: str | None
+    changed_by: str | None
+    has_app_secret: bool
+    created_at: datetime
+
+
+class MetaConnectionHistoryListResponse(BaseModel):
+    history: list[MetaConnectionHistoryResponse]
 
 
 class MetaConnectionVerifyResponse(BaseModel):
@@ -356,6 +385,86 @@ class VaultRevealResponse(BaseModel):
 class MetaConnectionRevealResponse(BaseModel):
     connection_id: int
     access_token: str
+    app_secret: str
+
+
+AIProviderName = Literal["GEMINI", "OPENAI", "ANTHROPIC", "OPENROUTER", "CUSTOM"]
+AIConnectionStatus = Literal["ACTIVE", "FAILED", "RATE_LIMITED", "PAUSED"]
+
+
+class AIConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_name: AIProviderName
+    token_name: str = Field(min_length=1, max_length=255)
+    model_name: str = Field(default="", max_length=255)
+    base_url: str | None = Field(default=None, max_length=2000)
+    api_key: str = Field(min_length=1, max_length=8192)
+    status: AIConnectionStatus = "ACTIVE"
+    enabled: bool = True
+    is_default: bool = False
+
+
+class AIConnectionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    provider_name: AIProviderName | None = None
+    token_name: str | None = Field(default=None, min_length=1, max_length=255)
+    model_name: str | None = Field(default=None, max_length=255)
+    base_url: str | None = Field(default=None, max_length=2000)
+    api_key: str | None = Field(default=None, min_length=1, max_length=8192)
+    status: AIConnectionStatus | None = None
+    enabled: bool | None = None
+    is_default: bool | None = None
+    change_reason: str | None = Field(default=None, max_length=4000)
+
+
+class AIConnectionResponse(BaseModel):
+    id: int
+    provider_name: AIProviderName
+    token_name: str
+    model_name: str
+    base_url: str | None
+    key_last4: str
+    has_api_key: bool
+    status: AIConnectionStatus
+    enabled: bool
+    is_default: bool
+    last_verified_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AIConnectionListResponse(BaseModel):
+    connections: list[AIConnectionResponse]
+
+
+class AIConnectionHistoryResponse(BaseModel):
+    id: int
+    connection_id: int
+    provider_name: AIProviderName
+    token_name: str
+    model_name: str
+    base_url: str | None
+    key_last4: str
+    status: AIConnectionStatus
+    change_reason: str | None
+    last_error: str | None
+    changed_by: str | None
+    created_at: datetime
+
+
+class AIConnectionHistoryListResponse(BaseModel):
+    history: list[AIConnectionHistoryResponse]
+
+
+class AIConnectionRevealResponse(BaseModel):
+    connection_id: int
+    api_key: str
+
+
+class AIConnectionImportResponse(BaseModel):
+    connections: list[AIConnectionResponse]
 
 
 class ErrorResponse(BaseModel):

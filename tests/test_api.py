@@ -259,6 +259,8 @@ def test_insights_rejects_invalid_range(client: TestClient) -> None:
 
 def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("backend.services.sync_service.config.reload_config", lambda: None)
+    monkeypatch.setattr("backend.services.sync_service.config.META_API_VERSION", "v22.0")
+    monkeypatch.setattr("backend.services.sync_service.config.META_APP_ID", "synthetic-app-id")
     monkeypatch.setattr("backend.services.sync_service.get_system_state", lambda *_: "false")
     monkeypatch.setattr(
         "backend.services.sync_service.enabled_accounts",
@@ -304,6 +306,8 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
     assert progress.json()["stage"] == "Sync completed"
     assert progress.json()["in_progress"] is False
     provider.assert_called_once()
+    assert provider.call_args.kwargs["api_version"] == "v22.0"
+    assert provider.call_args.kwargs["app_id"] == "synthetic-app-id"
     upsert_campaigns.assert_called_once_with([{"campaign_id": "c1", "results": 2}])
     create_snapshot.assert_called_once_with(
         "act_test",
