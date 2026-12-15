@@ -20,6 +20,10 @@ export interface TraceRecord {
   http_status?: number;
 }
 
+export interface RequestTraceOptions {
+  successMessage?: string;
+}
+
 export class ApiError extends Error {
   error_code: string;
   layer: string;
@@ -36,7 +40,7 @@ export class ApiError extends Error {
   }
 }
 
-const apiBaseUrl = (process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8001").replace(/\/$/, "");
+const apiBaseUrl = (process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8001").replace(/\/$/, "");
 const traceListeners = new Set<(trace: TraceRecord) => void>();
 
 export function emitTrace(trace: TraceRecord) {
@@ -52,7 +56,11 @@ export function useTraceEmitter(listener: (trace: TraceRecord) => void) {
   }, [listener]);
 }
 
-export async function baseRequest<T>(path: string, init?: RequestInit): Promise<T> {
+export async function baseRequest<T>(
+  path: string,
+  init?: RequestInit,
+  traceOptions: RequestTraceOptions = {},
+): Promise<T> {
   let response: Response;
   try {
     response = await fetch(`${apiBaseUrl}${path}`, {
@@ -87,14 +95,16 @@ export async function baseRequest<T>(path: string, init?: RequestInit): Promise<
     throw error;
   }
 
-  emitTrace({
-    status: "success",
-    error_code: "OK",
-    message: "Request completed successfully.",
-    layer: "backend",
-    endpoint: path,
-    timestamp: new Date().toISOString(),
-    http_status: response.status,
-  });
+  if (traceOptions.successMessage) {
+    emitTrace({
+      status: "success",
+      error_code: "OK",
+      message: traceOptions.successMessage,
+      layer: "backend",
+      endpoint: path,
+      timestamp: new Date().toISOString(),
+      http_status: response.status,
+    });
+  }
   return body as T;
 }

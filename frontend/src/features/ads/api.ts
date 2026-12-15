@@ -1,5 +1,12 @@
 import { baseRequest } from "@/services/api";
-import type { AccountsResponse, AdsStatus, DatePreset, SyncResponse } from "./types";
+import type {
+  AccountsResponse,
+  AdsStatus,
+  Snapshot,
+  SnapshotComparison,
+  SnapshotItem,
+  SyncResponse,
+} from "./types";
 
 function queryString(values: Record<string, string | number | undefined>) {
   const params = new URLSearchParams();
@@ -13,18 +20,26 @@ function queryString(values: Record<string, string | number | undefined>) {
 export const adsApi = {
   accounts: () => baseRequest<AccountsResponse>("/api/accounts"),
   status: () => baseRequest<AdsStatus>("/api/status"),
-  campaigns: (datePreset: DatePreset, accountId?: string, status?: string) =>
-    baseRequest<Array<Record<string, unknown>>>(
-      `/api/ads/campaigns${queryString({ date_preset: datePreset, account_id: accountId, status })}`,
+  snapshots: () => baseRequest<Snapshot[]>("/api/snapshots"),
+  compare: (oldSnapshotId: number | undefined, newSnapshotId: number, accountId?: string) =>
+    baseRequest<SnapshotComparison>(
+      `/api/snapshots/compare${queryString({
+        old_snapshot_id: oldSnapshotId,
+        new_snapshot_id: newSnapshotId,
+        account_id: accountId,
+      })}`,
     ),
-  adSets: (datePreset: DatePreset, accountId?: string) =>
-    baseRequest<Array<Record<string, unknown>>>(
-      `/api/ads/adsets${queryString({ date_preset: datePreset, account_id: accountId })}`,
-    ),
-  insights: (datePreset: DatePreset, accountId?: string) =>
-    baseRequest<Array<Record<string, unknown>>>(
-      `/api/ads/insights${queryString({ date_preset: datePreset, account_id: accountId })}`,
-    ),
-  sync: (datePreset: DatePreset) =>
-    baseRequest<SyncResponse>(`/api/ads/sync${queryString({ date_preset: datePreset })}`, { method: "POST" }),
+  updateItem: (itemId: number, update: Partial<SnapshotItem>) =>
+    baseRequest<SnapshotItem>(`/api/snapshots/items/${itemId}`, {
+      method: "PATCH",
+      body: JSON.stringify(update),
+    }, { successMessage: "Stored ad item updated." }),
+  deleteItem: (itemId: number) =>
+    baseRequest<{ deleted: boolean }>(`/api/snapshots/items/${itemId}`, {
+      method: "DELETE",
+    }, { successMessage: "Stored ad item deleted." }),
+  sync: () =>
+    baseRequest<SyncResponse>("/api/ads/sync", { method: "POST" }, {
+      successMessage: "Meta sync completed.",
+    }),
 };

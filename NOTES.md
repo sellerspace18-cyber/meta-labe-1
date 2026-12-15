@@ -438,3 +438,29 @@ except Exception:
 - Result: passed, 30 tests in 2.84s.
 - Ran `git diff --check`
 - Result: passed (exit code 0); Git reported LF-to-CRLF working-copy warnings only.
+
+### Step 19 — make notification traces opt-in for successful actions
+
+- Updated the shared frontend API helper so successful responses are recorded only when the caller marks an explicit user action; failures still produce structured traces and error toasts.
+- Routine status, account, snapshot, and chat reads no longer add success notifications.
+- Command run: `npx.cmd eslint src\services\api.ts src\features\notifications\NotificationProvider.tsx src\features\ads\api.ts src\features\ads\types.ts`
+- Result: failed because it ran from the repository root and ESLint could not find paths under `src/`.
+- Command run: `Set-Location frontend; npm.cmd run lint`
+- Result: passed (`eslint src`, exit code 0).
+- No `.env`, `frontend/.env.local`, or `accounts.json` was opened.
+
+### Step 20 — deliver the four-page frontend control center
+
+- Added the dark SaaS shell and focused navigation for Ads & Compare, Sandbox Ads, AI Agent, and Settings; `/` continues to redirect to `/ads`.
+- Implemented confirmed snapshot comparison, nine KPI deltas, MySQL item edits/notes/deletes, and manual Meta sync in the ads feature.
+- Added the schema-aligned, bodyless `POST /api/sandbox/ads` flow and explicit token/settings/emergency-stop readiness feedback.
+- Added pending settings and account-toggle state with one `Confirm & Save` action. Updated the frontend API environment key to `NEXT_PUBLIC_API_URL`.
+- Removed the obsolete App Info page and feature. `frontend/dashbord/` was not modified.
+- First TypeScript build after adding the emergency-stop filter failed with `TS2304` because `chooseNewSnapshot` was placed outside the component. Moved the helper into `AdsFeature`, then reran validation successfully.
+- Command run: `Set-Location frontend; npm.cmd run lint`
+- Result: passed (`eslint src`, exit code 0); repeated after the final edits.
+- Command run: `Set-Location frontend; npm.cmd run build`
+- Result: the first check after the final filters reported the helper placement error; subsequent runs passed compilation and TypeScript, generated all 7 static pages, and reported `/`, `/ads`, `/ai-agent`, `/sandbox`, and `/settings`.
+- Command run: `git --no-pager status --short; git --no-pager diff --check; git --no-pager diff --name-status; git --no-pager diff --stat`
+- Result: `git diff --check` passed; only LF-to-CRLF working-copy warnings were reported. No `frontend/dashbord/` path appeared in the worktree.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`; only read the safe `frontend/.env.local.example`.

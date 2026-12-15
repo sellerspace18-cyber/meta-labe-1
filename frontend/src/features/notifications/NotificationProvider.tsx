@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 
 import { useTraceEmitter, type TraceRecord } from "@/services/api";
 import type { NotificationItem } from "./types";
@@ -21,14 +21,27 @@ export function NotificationProvider({ children }: { children: ReactNode }) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [toast, setToast] = useState<NotificationItem | null>(null);
+  const recentErrors = useRef(new Map<string, number>());
 
   const handleTrace = useCallback((trace: TraceRecord) => {
+    if (trace.status === "error") {
+      const key = `${trace.endpoint}:${trace.error_code}:${trace.message}`;
+      const now = Date.now();
+      const previousTime = recentErrors.current.get(key) ?? 0;
+      if (now - previousTime < 30000) return;
+      recentErrors.current.set(key, now);
+      for (const [recentKey, timestamp] of recentErrors.current) {
+        if (now - timestamp >= 30000) recentErrors.current.delete(recentKey);
+      }
+    }
     const item: NotificationItem = {
       ...trace,
       id: `${trace.timestamp}-${trace.endpoint}-${Math.random().toString(36).slice(2)}`,
       read: false,
     };
-    setNotifications((current) => [item, ...current].slice(0, 50));
+    if (trace.status === "error" || trace.error_code === "OK") {
+      setNotifications((current) => [item, ...current].slice(0, 50));
+    }
     if (trace.status === "error") setToast(item);
   }, []);
 
