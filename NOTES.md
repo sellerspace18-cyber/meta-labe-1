@@ -629,3 +629,41 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; only Git's LF-to-CRLF working-copy notices were reported.
 - `.env`, `frontend/.env.local`, and `accounts.json` were not opened; no frontend files were modified.
+
+### Step 34 - import Meta tokens without configured account IDs
+
+- Updated environment imports to skip only empty tokens, resolve a missing production account ID from the first enabled MySQL account, and allow sandbox imports without an account ID while checking the supported sandbox account-ID variables.
+- Added a regression test that clears all account-ID environment variables and verifies sandbox token, app ID, and app secret import.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_connections.py -q`
+- Result: 16 tests passed in 1.99s.
+- `.env` and `accounts.json` were not opened.
+
+### Step 35 - isolate sync API test credentials
+
+- The first full-suite run reached MySQL from `test_sync_persists_provider_data` through its unmocked credential resolver. Added a test-local resolver mock so the API contract test remains independent of MySQL, as its module docstring specifies.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_api.py::test_sync_persists_provider_data -q`
+- Result: 1 test passed in 0.76s.
+- Initial full-suite command: `.\venv\Scripts\pytest.exe`
+- Initial result: 80 passed, 1 failed because the sync API test attempted a real MySQL connection.
+
+### Step 36 - final required verification
+
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 81 tests passed in 12.40s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only its LF-to-CRLF working-copy notice for `NOTES.md`.
+- `.env` and `accounts.json` were not opened.
+
+### Step 37 - verify production account fallback
+
+- Added focused coverage that confirms a missing production environment account ID resolves to the first enabled MySQL account.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_connections.py -q`
+- Result: 17 tests passed in 0.95s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 82 tests passed in 9.45s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only its LF-to-CRLF working-copy notice for `NOTES.md`.

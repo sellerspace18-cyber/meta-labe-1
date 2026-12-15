@@ -190,6 +190,69 @@ def test_meta_env_import_creates_named_connections_idempotently(monkeypatch) -> 
     assert created[1]["page_id"] == "page-123"
 
 
+def test_meta_env_imports_sandbox_token_without_account_id(monkeypatch) -> None:
+    monkeypatch.setattr(connections_repo.config, "reload_config", lambda: None)
+    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-sandbox-token")
+    monkeypatch.setenv("META_APP_ID", "app-123")
+    monkeypatch.setenv("META_APP_SECRET", "synthetic-app-secret")
+    monkeypatch.delenv("META_ACCESS_TOKEN", raising=False)
+    monkeypatch.delenv("META_SANDBOX_AD_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("META_SANDBOX_ADS_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("META_AD_ACCOUNT_ID", raising=False)
+    created = []
+    monkeypatch.setattr(connections_repo, "fetch_all", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        connections_repo,
+        "create_connection",
+        lambda values: created.append(dict(values)) or {"token_name": values["token_name"]},
+    )
+
+    imported = connections_repo.import_env_meta_connections()
+
+    assert [row["token_name"] for row in imported] == ["Sandbox Ads Token"]
+    assert created == [{
+        "token_name": "Sandbox Ads Token",
+        "business_name": "Sandbox Ads Token",
+        "account_id": "",
+        "account_type": "SANDBOX",
+        "app_id": "app-123",
+        "api_version": "v21.0",
+        "page_id": "",
+        "access_token": "synthetic-sandbox-token",
+        "app_secret": "synthetic-app-secret",
+        "enabled": True,
+        "rate_limit_per_hour": 30,
+    }]
+
+
+def test_meta_env_import_uses_first_enabled_account_for_production(monkeypatch) -> None:
+    monkeypatch.setattr(connections_repo.config, "reload_config", lambda: None)
+    monkeypatch.setenv("META_ACCESS_TOKEN", "synthetic-prod-token")
+    monkeypatch.delenv("META_AD_ACCOUNT_ID", raising=False)
+    monkeypatch.delenv("META_SANDBOX_ADS_TOKEN", raising=False)
+    created = []
+
+    def fake_fetch_all(table, filters=None, order_by=None, limit=None):
+        if table == "accounts":
+            assert filters == {"enabled": True}
+            assert order_by == "name ASC, account_id ASC"
+            assert limit == 1
+            return [{"account_id": "act_enabled"}]
+        return []
+
+    monkeypatch.setattr(connections_repo, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(
+        connections_repo,
+        "create_connection",
+        lambda values: created.append(dict(values)) or {"token_name": values["token_name"]},
+    )
+
+    imported = connections_repo.import_env_meta_connections()
+
+    assert [row["token_name"] for row in imported] == ["Primary Production Token"]
+    assert created[0]["account_id"] == "act_enabled"
+
+
 def test_meta_env_import_preserves_manual_connection_controls(monkeypatch) -> None:
     monkeypatch.setattr(connections_repo.config, "reload_config", lambda: None)
     monkeypatch.setenv("META_ACCESS_TOKEN", "synthetic-prod-token")

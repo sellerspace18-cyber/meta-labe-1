@@ -370,7 +370,11 @@ def update_status_for_account(
 def import_env_meta_connections(*, changed_by: str | None = None) -> list[dict[str, Any]]:
     config.reload_config()
     account_id = os.getenv("META_AD_ACCOUNT_ID", "").strip()
-    sandbox_account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip() or account_id
+    sandbox_account_id = (
+        os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
+        or os.getenv("META_SANDBOX_ADS_ACCOUNT_ID", "").strip()
+        or account_id
+    )
     app_id = os.getenv("META_APP_ID", "").strip()
     app_secret = os.getenv("META_APP_SECRET", "").strip()
     api_version = os.getenv("META_API_VERSION", "").strip() or "v21.0"
@@ -394,8 +398,18 @@ def import_env_meta_connections(*, changed_by: str | None = None) -> list[dict[s
     )
     imported: list[dict[str, Any]] = []
     for token_name, account_type, token, current_account_id, current_page_id in env_connections:
-        if not token or not current_account_id:
+        if not token:
             continue
+        if account_type == "PRODUCTION" and not current_account_id:
+            accounts = fetch_all(
+                "accounts",
+                {"enabled": True},
+                order_by="name ASC, account_id ASC",
+                limit=1,
+            )
+            current_account_id = (
+                str(accounts[0].get("account_id") or "").strip() if accounts else ""
+            )
         values = {
             "token_name": token_name,
             "business_name": token_name,

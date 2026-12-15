@@ -266,6 +266,15 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         "backend.services.sync_service.enabled_accounts",
         lambda: [{"account_id": "act_test", "name": "Test", "rate_limit_per_hour": 10}],
     )
+    monkeypatch.setattr(
+        "backend.services.sync_service.resolve_meta_credentials",
+        lambda _account_id: {
+            "access_token": "synthetic-sync-token",
+            "rate_limit_per_hour": None,
+            "api_version": "v22.0",
+            "app_id": "synthetic-app-id",
+        },
+    )
     provider_payload: dict[str, Any] = {
         "account": {"account_id": "act_test", "name": "Test"},
         "campaigns": [{"campaign_id": "c1", "conversions": 2, "results": 2}],
