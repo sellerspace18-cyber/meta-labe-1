@@ -1,0 +1,129 @@
+.featureGrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(280px, .7fr);
+  gap: 13px;
+  align-items: start;
+}
+
+.widePanel {
+  grid-column: 1 / -1;
+}
+
+.channelCards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 10px;
+}
+
+.channelCard {
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(25, 38, 49, .62);
+}
+
+.channelHeader {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.channelName {
+  margin: 0;
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.channelMeta {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 11px;
+  margin: 14px 0 0;
+}
+
+.channelMeta div {
+  min-width: 0;
+}
+
+.channelMeta dt {
+  margin-bottom: 4px;
+  color: var(--muted);
+  font-size: 8px;
+  text-transform: uppercase;
+  letter-spacing: .06em;
+}
+
+.channelMeta dd {
+  margin: 0;
+  overflow: hidden;
+  color: #c3ced6;
+  font-size: 9px;
+  text-overflow: ellipsis;
+}
+
+.webhookPath {
+  display: inline-block;
+  margin: 2px 0 9px;
+  padding: 7px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #101821;
+  color: #a5dece;
+  font-family: var(--font-mono, monospace);
+  font-size: 10px;
+}
+
+.sendForm {
+  display: grid;
+  gap: 12px;
+}
+
+.sendForm .field {
+  min-width: 0;
+}
+
+.sendForm textarea {
+  min-height: 100px;
+}
+
+.confirmation {
+  margin-top: 13px;
+  padding: 12px;
+  border: 1px solid rgba(226, 187, 119, .2);
+  border-radius: 9px;
+  background: rgba(226, 187, 119, .06);
+}
+
+.confirmation p {
+  margin: 0;
+  color: #ddc18f;
+  font-size: 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.confirmationActions {
+  display: flex;
+  gap: 8px;
+  margin-top: 11px;
+}
+
+.messageBody {
+  max-width: 380px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: normal;
+}
+
+@media (max-width: 800px) {
+  .featureGrid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .widePanel {
+    grid-column: auto;
+  }
+}

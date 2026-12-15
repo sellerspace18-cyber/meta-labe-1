@@ -852,3 +852,9 @@ except Exception:
 - Result: 109 tests passed in 7.01s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
+
+### Phase 6 - isolated Messaging frontend
+
+- Added the authenticated Messaging route, navigation entry, channel and stored-message views, webhook configuration guidance, explicit live-verification confirmation, and a two-step WhatsApp send flow. Initial page requests read stored data only; no Meta verify or send action runs on mount.
+- Commands run: `& $env:ComSpec /c 'cd /d frontend && npm.cmd run lint && npm.cmd run build'`; `git diff --check`.
+- Results: ESLint passed; production build and TypeScript checks passed, and `/messaging` was generated; `git diff --check` passed.
