@@ -20,6 +20,7 @@ from backend.routers import (
     connections,
     health,
     info,
+    providers_registry,
     sandbox,
     settings,
     snapshots,
@@ -79,6 +80,11 @@ app.include_router(ai_agent.router, prefix="/api", dependencies=[Depends(require
 app.include_router(connections.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(ai_connections.router, prefix="/api")
 app.include_router(vault.router, prefix="/api", dependencies=[Depends(require_auth)])
+app.include_router(
+    providers_registry.router,
+    prefix="/api",
+    dependencies=[Depends(require_auth)],
+)
 
 
 def _error_response(

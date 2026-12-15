@@ -5,6 +5,7 @@ from collections.abc import Callable
 from typing import Any
 
 import config
+from database.providers_repo import get_provider_runtime_config
 from database.connections_repo import (
     create_connection as create_connection_row,
     delete_connection as delete_connection_row,
@@ -94,6 +95,17 @@ def resolve_meta_credentials(
     account_id: str,
     account_type: str = "PRODUCTION",
 ) -> dict[str, str | int | None]:
+    if account_type == "PRODUCTION":
+        registry = get_provider_runtime_config("meta-production")
+        if registry:
+            token = str(registry.get("META_ACCESS_TOKEN") or registry.get("access_token") or "")
+            if token:
+                return {
+                    "access_token": token,
+                    "rate_limit_per_hour": None,
+                    "api_version": str(registry.get("META_API_VERSION") or "v21.0"),
+                    "app_id": str(registry.get("META_APP_ID") or ""),
+                }
     connection = _connection_for_account(account_id, account_type=account_type)
     if connection:
         if not connection["enabled"]:
@@ -115,6 +127,19 @@ def resolve_meta_credentials(
 
 def resolve_sandbox_provider_options() -> dict[str, Any] | None:
     config.reload_config()
+    registry = get_provider_runtime_config("meta-sandbox")
+    if registry:
+        token = str(registry.get("META_SANDBOX_ADS_TOKEN") or "")
+        account_id = str(registry.get("META_SANDBOX_AD_ACCOUNT_ID") or "")
+        if token:
+            return {
+                "token": token,
+                "account_id": account_id,
+                "page_id": str(registry.get("META_PAGE_ID") or ""),
+                "rate_limit_per_hour": None,
+                "api_version": str(registry.get("META_API_VERSION") or "v21.0"),
+                "app_id": str(registry.get("META_APP_ID") or ""),
+            }
     configured_account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
     connection = (
         _connection_for_account(configured_account_id, account_type="SANDBOX")
@@ -142,6 +167,9 @@ def resolve_sandbox_provider_options() -> dict[str, Any] | None:
 
 def sandbox_token_configured() -> bool:
     config.reload_config()
+    registry = get_provider_runtime_config("meta-sandbox")
+    if registry and str(registry.get("META_SANDBOX_ADS_TOKEN") or ""):
+        return True
     connection = get_connection_by_type("SANDBOX", enabled=True)
     return bool(connection and connection["has_token"]) or bool(
         os.getenv("META_SANDBOX_ADS_TOKEN", "").strip()

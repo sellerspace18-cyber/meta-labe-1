@@ -5,6 +5,7 @@ from threading import Lock
 from typing import Any
 
 import config
+from database.providers_repo import get_provider_runtime_config
 from backend.services.accounts import enabled_accounts
 from backend.services.connections import record_meta_error, resolve_meta_credentials
 from database.database import upsert_rows
@@ -146,6 +147,11 @@ def sync_enabled_accounts(
 
             try:
                 credentials = resolve_meta_credentials(str(account["account_id"]))
+                registry = get_provider_runtime_config("meta-production")
+                if registry:
+                    registry_token = str(registry.get("META_ACCESS_TOKEN") or "")
+                    if registry_token:
+                        credentials["access_token"] = registry_token
                 payload = fetch_ad_account(
                     {
                         "id": account["account_id"],

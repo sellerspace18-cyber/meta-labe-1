@@ -2,6 +2,7 @@
 
 from typing import Any
 
+from database.providers_repo import get_provider_runtime_config
 from database.ai_connections_repo import (
     create_ai_connection as create_ai_connection_row,
     delete_ai_connection as delete_ai_connection_row,
@@ -60,6 +61,31 @@ def import_env_ai_connections(*, changed_by: str) -> list[dict[str, Any]]:
 
 
 def resolve_default_ai_connection() -> dict[str, str] | None:
+    registry = get_provider_runtime_config("ai-provider")
+    if registry:
+        provider = str(registry.get("AI_PROVIDER") or "").strip().lower()
+        model = str(registry.get("AI_MODEL") or "")
+        key_names = {
+            "claude": "ANTHROPIC_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "openai": "OPENAI_API_KEY",
+        }
+        api_key = str(registry.get(key_names.get(provider, "")) or "")
+        if not api_key:
+            api_key = str(
+                registry.get("GEMINI_API_KEY")
+                or registry.get("OPENAI_API_KEY")
+                or registry.get("ANTHROPIC_API_KEY")
+                or ""
+            )
+        if api_key:
+            return {
+                "provider": provider,
+                "model": model,
+                "base_url": "",
+                "api_key": api_key,
+            }
     connection = get_default_active_ai_connection()
     if connection is None:
         return None

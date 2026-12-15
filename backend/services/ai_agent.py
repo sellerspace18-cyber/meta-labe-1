@@ -5,6 +5,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import config
+from database.providers_repo import get_provider_runtime_config
 from backend.schemas import AIAgentChatResponse
 from backend.services.ai_connections import resolve_default_ai_connection
 from backend.services.reporting import DATE_PRESETS, load_ads_data
@@ -144,6 +145,28 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
 
     reply = _summary(message, account_id, accounts, campaigns, ads)
     ai_settings = resolve_default_ai_connection() or resolve_ai_settings()
+    registry = get_provider_runtime_config("ai-provider")
+    if registry:
+        registry_provider = str(registry.get("AI_PROVIDER") or "").strip().lower()
+        registry_key = {
+            "claude": "ANTHROPIC_API_KEY",
+            "anthropic": "ANTHROPIC_API_KEY",
+            "gemini": "GEMINI_API_KEY",
+            "openai": "OPENAI_API_KEY",
+        }.get(registry_provider, "")
+        registry_api_key = str(
+            registry.get(registry_key)
+            or registry.get("GEMINI_API_KEY")
+            or registry.get("OPENAI_API_KEY")
+            or registry.get("ANTHROPIC_API_KEY")
+            or ""
+        )
+        if registry_api_key:
+            ai_settings = {
+                "provider": registry_provider,
+                "model": str(registry.get("AI_MODEL") or ""),
+                "api_key": registry_api_key,
+            }
     external_llm = bool(ai_settings["api_key"])
     metrics_used = {
         "accounts": status_rows,

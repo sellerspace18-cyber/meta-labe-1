@@ -1,5 +1,6 @@
 """Safety checks and orchestration for explicit Sandbox ad creation."""
 
+from database.providers_repo import get_provider_runtime_config
 from backend.services.settings import control_settings
 from backend.services.connections import (
     record_meta_error,
@@ -41,6 +42,22 @@ def create_sandbox_ad() -> dict[str, str]:
     options = None
     try:
         options = resolve_sandbox_provider_options()
+        registry = get_provider_runtime_config("meta-sandbox")
+        if registry:
+            registry_token = str(registry.get("META_SANDBOX_ADS_TOKEN") or "")
+            if registry_token:
+                options = {
+                    **(options or {}),
+                    "token": registry_token,
+                    "account_id": str(
+                        registry.get("META_SANDBOX_AD_ACCOUNT_ID")
+                        or (options or {}).get("account_id")
+                        or ""
+                    ),
+                    "page_id": str(registry.get("META_PAGE_ID") or ""),
+                    "api_version": str(registry.get("META_API_VERSION") or "v21.0"),
+                    "app_id": str(registry.get("META_APP_ID") or ""),
+                }
         return create_test_ad(
             **(options or {}),
             before_request=_ensure_sandbox_creation_allowed,

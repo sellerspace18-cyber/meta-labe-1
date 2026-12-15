@@ -654,6 +654,21 @@ except Exception:
 - Result: 81 tests passed in 12.40s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only its LF-to-CRLF working-copy notice for `NOTES.md`.
+
+### Step 38 - unified external providers registry
+
+- Added MySQL tables and repository support for `external_providers`, `provider_variables`, and `provider_history`, including encrypted variable storage, masking, reveal, CRUD archival, environment import, and runtime registry resolution.
+- Added authenticated provider registry API routes and generic HTTP test connections, plus provider-first credential resolution in the Meta sync, Sandbox, and AI-agent services.
+- Added focused provider registry tests for provider/variable masking and reveal, archival, generic test pass/fail logging, and environment import idempotency.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe tests/test_providers_registry.py -q`
+- Result: 4 tests passed in 1.53s.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 86 tests passed in 5.64s.
+- Command run: `git diff --check`
+- Result: passed.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened. No frontend files were modified.
 - `.env` and `accounts.json` were not opened.
 
 ### Step 37 - verify production account fallback

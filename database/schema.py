@@ -4,6 +4,90 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
+    "external_providers": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS external_providers (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                slug VARCHAR(128) NOT NULL,
+                name VARCHAR(255) NOT NULL,
+                category ENUM('META', 'AI', 'MESSAGING', 'ANALYTICS', 'CUSTOM') NOT NULL,
+                description TEXT,
+                job VARCHAR(255),
+                base_url TEXT,
+                test_endpoint VARCHAR(255),
+                auth_method ENUM('BEARER_HEADER', 'QUERY_PARAM', 'CUSTOM_HEADER', 'NONE')
+                    NOT NULL DEFAULT 'NONE',
+                auth_param_name VARCHAR(128),
+                auth_var_key VARCHAR(128),
+                status ENUM('ACTIVE', 'UNTESTED', 'FAILED', 'RATE_LIMITED', 'DISABLED')
+                    NOT NULL DEFAULT 'UNTESTED',
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                last_tested_at DATETIME NULL,
+                last_test_status VARCHAR(16) NULL,
+                last_error TEXT,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_external_providers_slug (slug),
+                INDEX idx_external_providers_category_enabled (category, enabled)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "slug", "name", "category", "description", "job", "base_url",
+            "test_endpoint", "auth_method", "auth_param_name", "auth_var_key",
+            "status", "enabled", "last_tested_at", "last_test_status",
+            "last_error", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "provider_variables": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS provider_variables (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_id BIGINT UNSIGNED NOT NULL,
+                var_key VARCHAR(128) NOT NULL,
+                var_type ENUM('TOKEN', 'API_KEY', 'PASSWORD', 'ID', 'CONFIG') NOT NULL,
+                description TEXT,
+                encrypted_value TEXT,
+                last4 CHAR(4) NOT NULL DEFAULT '',
+                is_secret BOOLEAN NOT NULL DEFAULT TRUE,
+                status ENUM('ACTIVE', 'FAILED', 'ROTATED') NOT NULL DEFAULT 'ACTIVE',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_provider_variables_provider_key (provider_id, var_key),
+                INDEX idx_provider_variables_provider_status (provider_id, status)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_id", "var_key", "var_type", "description",
+            "encrypted_value", "last4", "is_secret", "status",
+            "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "provider_history": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS provider_history (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_id BIGINT UNSIGNED NOT NULL,
+                var_key VARCHAR(128) NULL,
+                action ENUM('CREATED', 'UPDATED', 'DELETED', 'TEST_PASS', 'TEST_FAIL', 'ENV_IMPORT')
+                    NOT NULL,
+                status VARCHAR(32) NULL,
+                summary TEXT,
+                error_detail TEXT,
+                changed_by VARCHAR(128) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_provider_history_provider_created (provider_id, created_at, id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_id", "var_key", "action", "status", "summary",
+            "error_detail", "changed_by", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
     "users": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS users (

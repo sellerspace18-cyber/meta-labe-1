@@ -1,0 +1,578 @@
+"""MySQL repository for the unified external providers registry."""
+
+import os
+from datetime import datetime, timezone
+from typing import Any
+
+import config
+from database.crypto import decrypt_secret, encrypt_secret
+from database.database import fetch_all, insert_row, run_query, run_transaction
+
+
+_CATEGORIES = {"META", "AI", "MESSAGING", "ANALYTICS", "CUSTOM"}
+_AUTH_METHODS = {"BEARER_HEADER", "QUERY_PARAM", "CUSTOM_HEADER", "NONE"}
+_STATUSES = {"ACTIVE", "UNTESTED", "FAILED", "RATE_LIMITED", "DISABLED"}
+_VAR_TYPES = {"TOKEN", "API_KEY", "PASSWORD", "ID", "CONFIG"}
+_VAR_STATUSES = {"ACTIVE", "FAILED", "ROTATED"}
+_PROVIDER_FIELDS = {
+    "slug", "name", "category", "description", "job", "base_url",
+    "test_endpoint", "auth_method", "auth_param_name", "auth_var_key",
+    "status", "enabled", "last_tested_at", "last_test_status", "last_error",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _mask(row: dict[str, Any]) -> dict[str, Any]:
+    last4 = str(row.get("last4") or "")
+    masked = f"\u2022\u2022\u2022\u2022{last4}" if last4 else "\u2022\u2022\u2022\u2022"
+    return {
+        key: value
+        for key, value in {
+            **row,
+            "last4": last4,
+            "masked_value": masked,
+            "enabled": bool(row.get("enabled", True)),
+            "is_secret": bool(row.get("is_secret", True)),
+        }.items()
+        if key != "encrypted_value"
+    }
+
+
+def _provider_public(row: dict[str, Any]) -> dict[str, Any]:
+    provider = dict(row)
+    provider["enabled"] = bool(provider.get("enabled"))
+    provider["variables"] = list_provider_variables(int(provider["id"]))
+    return provider
+
+
+def _validate_provider(values: dict[str, Any]) -> None:
+    if not values.keys() <= _PROVIDER_FIELDS:
+        raise ValueError("Provider contains an unsupported field.")
+    if "category" in values and values["category"] not in _CATEGORIES:
+        raise ValueError("Provider category is invalid.")
+    if "auth_method" in values and values["auth_method"] not in _AUTH_METHODS:
+        raise ValueError("Provider auth method is invalid.")
+    if "status" in values and values["status"] not in _STATUSES:
+        raise ValueError("Provider status is invalid.")
+
+
+def _validate_variable(values: dict[str, Any]) -> None:
+    allowed = {"var_key", "var_type", "description", "value", "is_secret", "status"}
+    if not values.keys() <= allowed:
+        raise ValueError("Provider variable contains an unsupported field.")
+    if "var_type" in values and values["var_type"] not in _VAR_TYPES:
+        raise ValueError("Provider variable type is invalid.")
+    if "status" in values and values["status"] not in _VAR_STATUSES:
+        raise ValueError("Provider variable status is invalid.")
+
+
+def _history(
+    provider_id: int,
+    *,
+    action: str,
+    status: str | None = None,
+    summary: str,
+    var_key: str | None = None,
+    error_detail: str | None = None,
+    changed_by: str | None = None,
+) -> None:
+    insert_row("provider_history", {
+        "provider_id": provider_id,
+        "var_key": var_key,
+        "action": action,
+        "status": status,
+        "summary": summary,
+        "error_detail": error_detail,
+        "changed_by": changed_by,
+        "created_at": _now(),
+    })
+
+
+def list_providers() -> list[dict[str, Any]]:
+    return [
+        _provider_public(row)
+        for row in fetch_all("external_providers", order_by="name ASC, id ASC")
+    ]
+
+
+def get_provider(provider_id: int) -> dict[str, Any] | None:
+    rows = fetch_all("external_providers", {"id": provider_id}, limit=1)
+    return _provider_public(rows[0]) if rows else None
+
+
+def get_provider_by_slug(slug: str) -> dict[str, Any] | None:
+    rows = fetch_all("external_providers", {"slug": slug.strip().lower()}, limit=1)
+    return _provider_public(rows[0]) if rows else None
+
+
+def create_provider(
+    values: dict[str, Any],
+    *,
+    changed_by: str | None = None,
+) -> dict[str, Any]:
+    data = dict(values)
+    slug = str(data.get("slug") or "").strip().lower()
+    name = str(data.get("name") or "").strip()
+    if not slug or not name:
+        raise ValueError("Provider slug and name are required.")
+    data["slug"] = slug
+    data["name"] = name
+    data.setdefault("category", "CUSTOM")
+    data.setdefault("status", "UNTESTED")
+    data.setdefault("enabled", True)
+    data.setdefault("auth_method", "NONE")
+    _validate_provider(data)
+    insert_row("external_providers", data)
+    created = get_provider_by_slug(slug)
+    if created is None:
+        raise RuntimeError("The saved provider could not be loaded.")
+    _history(
+        int(created["id"]),
+        action="CREATED",
+        status=str(created["status"]),
+        summary="External provider created.",
+        changed_by=changed_by,
+    )
+    return created
+
+
+def update_provider(
+    provider_id: int,
+    values: dict[str, Any],
+    *,
+    changed_by: str | None = None,
+) -> dict[str, Any] | None:
+    data = dict(values)
+    if "slug" in data:
+        data["slug"] = str(data["slug"]).strip().lower()
+    if "name" in data:
+        data["name"] = str(data["name"]).strip()
+    if "name" in data and not data["name"]:
+        raise ValueError("Provider name must not be empty.")
+    if "slug" in data and not data["slug"]:
+        raise ValueError("Provider slug must not be empty.")
+    _validate_provider(data)
+    timestamp = _now()
+
+    def persist(cursor: Any) -> dict[str, Any] | None:
+        cursor.execute(
+            "SELECT * FROM external_providers WHERE id = %s FOR UPDATE",
+            (provider_id,),
+        )
+        current = cursor.fetchone()
+        if current is None:
+            return None
+        cursor.execute(
+            "INSERT INTO provider_history "
+            "(provider_id, var_key, action, status, summary, error_detail, changed_by, created_at) "
+            "VALUES (%s, NULL, 'UPDATED', %s, %s, %s, %s, %s)",
+            (
+                provider_id,
+                str(data.get("status", current["status"])),
+                "External provider updated.",
+                None,
+                changed_by,
+                timestamp,
+            ),
+        )
+        if data:
+            data["updated_at"] = timestamp
+            assignments = ", ".join(f"`{key}` = %s" for key in data)
+            cursor.execute(
+                f"UPDATE external_providers SET {assignments} WHERE id = %s",
+                [*data.values(), provider_id],
+            )
+        cursor.execute("SELECT * FROM external_providers WHERE id = %s", (provider_id,))
+        updated = cursor.fetchone()
+        if updated is None:
+            return None
+        public = dict(updated)
+        public["enabled"] = bool(public.get("enabled"))
+        public["variables"] = list_provider_variables(provider_id)
+        return public
+
+    return run_transaction(persist)
+
+
+def delete_provider(provider_id: int, *, changed_by: str | None = None) -> bool:
+    timestamp = _now()
+
+    def persist(cursor: Any) -> bool:
+        cursor.execute(
+            "SELECT * FROM external_providers WHERE id = %s FOR UPDATE",
+            (provider_id,),
+        )
+        current = cursor.fetchone()
+        if current is None:
+            return False
+        cursor.execute(
+            "INSERT INTO provider_history "
+            "(provider_id, var_key, action, status, summary, error_detail, changed_by, created_at) "
+            "VALUES (%s, NULL, 'DELETED', %s, %s, %s, %s, %s)",
+            (
+                provider_id,
+                str(current["status"]),
+                "External provider deleted.",
+                None,
+                changed_by,
+                timestamp,
+            ),
+        )
+        cursor.execute(
+            "DELETE FROM provider_variables WHERE provider_id = %s",
+            (provider_id,),
+        )
+        cursor.execute(
+            "DELETE FROM external_providers WHERE id = %s",
+            (provider_id,),
+        )
+        return True
+
+    return run_transaction(persist)
+
+
+def list_provider_variables(provider_id: int) -> list[dict[str, Any]]:
+    return [
+        _mask(row)
+        for row in fetch_all(
+            "provider_variables",
+            {"provider_id": provider_id},
+            order_by="var_key ASC, id ASC",
+        )
+    ]
+
+
+def get_provider_variable(provider_id: int, var_id: int) -> dict[str, Any] | None:
+    rows = fetch_all(
+        "provider_variables",
+        {"id": var_id, "provider_id": provider_id},
+        limit=1,
+    )
+    return _mask(rows[0]) if rows else None
+
+
+def upsert_provider_variable(
+    provider_id: int,
+    values: dict[str, Any],
+    *,
+    changed_by: str | None = None,
+) -> dict[str, Any]:
+    data = dict(values)
+    var_key = str(data.pop("var_key", "") or "").strip()
+    var_type = str(data.pop("var_type", "CONFIG") or "CONFIG").upper()
+    if not var_key:
+        raise ValueError("Provider variable key is required.")
+    _validate_variable({"var_key": var_key, "var_type": var_type, **data})
+    value = str(data.pop("value", "") or "")
+    description = str(data.pop("description", "") or "")
+    is_secret = bool(data.pop("is_secret", True))
+    status = str(data.pop("status", "ACTIVE")).upper()
+    if data:
+        raise ValueError("Provider variable contains an unsupported field.")
+    if not value and is_secret:
+        raise ValueError("A provider variable value is required.")
+    timestamp = _now()
+    existing = fetch_all(
+        "provider_variables",
+        {"provider_id": provider_id, "var_key": var_key},
+        limit=1,
+    )
+
+    if existing:
+        var_id = int(existing[0]["id"])
+        updates: dict[str, Any] = {
+            "var_type": var_type,
+            "description": description,
+            "is_secret": is_secret,
+            "status": status,
+            "updated_at": timestamp,
+        }
+        if value:
+            updates["encrypted_value"] = encrypt_secret(value) if is_secret else value
+            updates["last4"] = value[-4:] if is_secret else ""
+        run_query(
+            "UPDATE provider_variables SET "
+            + ", ".join(f"`{key}` = %s" for key in updates)
+            + " WHERE id = %s",
+            [*updates.values(), var_id],
+            fetch=False,
+        )
+        action = "UPDATED"
+    else:
+        insert_row("provider_variables", {
+            "provider_id": provider_id,
+            "var_key": var_key,
+            "var_type": var_type,
+            "description": description,
+            "encrypted_value": encrypt_secret(value) if is_secret and value else (value if value else None),
+            "last4": value[-4:] if is_secret and value else "",
+            "is_secret": is_secret,
+            "status": status,
+            "created_at": timestamp,
+            "updated_at": timestamp,
+        })
+        created_rows = fetch_all(
+            "provider_variables",
+            {"provider_id": provider_id, "var_key": var_key},
+            limit=1,
+        )
+        if not created_rows:
+            raise RuntimeError("The saved provider variable could not be loaded.")
+        var_id = int(created_rows[0]["id"])
+        action = "CREATED"
+
+    _history(
+        provider_id,
+        action=action,
+        status=status,
+        summary=f"Provider variable {var_key} {action.lower()}.",
+        var_key=var_key,
+        changed_by=changed_by,
+    )
+    return get_provider_variable(provider_id, var_id) or {}
+
+
+def update_provider_variable(
+    provider_id: int,
+    var_id: int,
+    values: dict[str, Any],
+    *,
+    changed_by: str | None = None,
+) -> dict[str, Any] | None:
+    current_rows = fetch_all(
+        "provider_variables",
+        {"id": var_id, "provider_id": provider_id},
+        limit=1,
+    )
+    if not current_rows:
+        return None
+    current = current_rows[0]
+    merged = {
+        "var_key": str(values.get("var_key") or current["var_key"]),
+        "var_type": str(values.get("var_type") or current["var_type"]),
+        "description": str(values.get("description") or ""),
+        "is_secret": bool(values.get("is_secret", current["is_secret"])),
+        "status": str(values.get("status") or current["status"]),
+        "value": str(values.get("value") or ""),
+    }
+    return upsert_provider_variable(
+        provider_id,
+        merged,
+        changed_by=changed_by,
+    )
+
+
+def delete_provider_variable(
+    provider_id: int,
+    var_id: int,
+    *,
+    changed_by: str | None = None,
+) -> bool:
+    rows = fetch_all(
+        "provider_variables",
+        {"id": var_id, "provider_id": provider_id},
+        limit=1,
+    )
+    if not rows:
+        return False
+    var_key = str(rows[0]["var_key"])
+    run_query(
+        "DELETE FROM provider_variables WHERE id = %s AND provider_id = %s",
+        (var_id, provider_id),
+        fetch=False,
+    )
+    _history(
+        provider_id,
+        action="DELETED",
+        status="ACTIVE",
+        summary="Provider variable deleted.",
+        var_key=var_key,
+        changed_by=changed_by,
+    )
+    return True
+
+
+def reveal_variable(provider_id: int, var_id: int) -> dict[str, str] | None:
+    rows = fetch_all(
+        "provider_variables",
+        {"id": var_id, "provider_id": provider_id},
+        limit=1,
+    )
+    if not rows:
+        return None
+    row = rows[0]
+    encrypted = row.get("encrypted_value")
+    if not encrypted:
+        return None
+    value = (
+        decrypt_secret(str(encrypted))
+        if bool(row.get("is_secret"))
+        else str(encrypted)
+    )
+    return {"var_key": str(row["var_key"]), "value": value}
+
+
+def list_provider_history(provider_id: int) -> list[dict[str, Any]]:
+    return fetch_all(
+        "provider_history",
+        {"provider_id": provider_id},
+        order_by="created_at DESC, id DESC",
+    )
+
+
+def update_provider_test_result(
+    provider_id: int,
+    *,
+    status: str,
+    last_test_status: str,
+    last_error: str | None,
+) -> dict[str, Any] | None:
+    timestamp = _now()
+    run_query(
+        "UPDATE external_providers "
+        "SET status = %s, last_tested_at = %s, last_test_status = %s, "
+        "last_error = %s, updated_at = %s WHERE id = %s",
+        (status, timestamp, last_test_status, last_error, timestamp, provider_id),
+        fetch=False,
+    )
+    provider = get_provider(provider_id)
+    if provider is None:
+        return None
+    _history(
+        provider_id,
+        action="TEST_PASS" if last_test_status == "PASS" else "TEST_FAIL",
+        status=status,
+        summary="Generic provider test passed." if last_test_status == "PASS"
+        else "Generic provider test failed.",
+        error_detail=last_error,
+    )
+    return provider
+
+
+def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
+    config.reload_config()
+    key = str(category_or_slug).strip().lower()
+    if key:
+        provider = get_provider_by_slug(key)
+        if provider is None:
+            rows = fetch_all(
+                "external_providers",
+                {"category": key.upper(), "enabled": True},
+                order_by="updated_at DESC, id DESC",
+                limit=1,
+            )
+            provider = _provider_public(rows[0]) if rows else None
+    else:
+        provider = None
+    if provider is None or not provider.get("enabled"):
+        return None
+    variables: dict[str, str] = {}
+    for variable in list_provider_variables(int(provider["id"])):
+        revealed = reveal_variable(int(provider["id"]), int(variable["id"]))
+        if revealed:
+            variables[revealed["var_key"]] = revealed["value"]
+    return {
+        "provider": provider,
+        "variables": variables,
+        **provider,
+        **variables,
+    }
+
+
+def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any]]:
+    config.reload_config()
+    provider_specs = (
+        {
+            "slug": "meta-production",
+            "name": "Meta Production",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_ACCESS_TOKEN",
+            "vars": (
+                ("META_ACCESS_TOKEN", "META_ACCESS_TOKEN", "TOKEN"),
+                ("META_AD_ACCOUNT_ID", "META_AD_ACCOUNT_ID", "ID"),
+                ("META_APP_ID", "META_APP_ID", "ID"),
+                ("META_APP_SECRET", "META_APP_SECRET", "PASSWORD"),
+                ("META_API_VERSION", "META_API_VERSION", "CONFIG"),
+                ("META_PAGE_ID", "META_PAGE_ID", "ID"),
+            ),
+        },
+        {
+            "slug": "meta-sandbox",
+            "name": "Meta Sandbox",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_SANDBOX_ADS_TOKEN",
+            "vars": (
+                ("META_SANDBOX_ADS_TOKEN", "META_SANDBOX_ADS_TOKEN", "TOKEN"),
+                ("META_SANDBOX_AD_ACCOUNT_ID", "META_SANDBOX_AD_ACCOUNT_ID", "ID"),
+                ("META_APP_ID", "META_APP_ID", "ID"),
+                ("META_APP_SECRET", "META_APP_SECRET", "PASSWORD"),
+                ("META_API_VERSION", "META_API_VERSION", "CONFIG"),
+                ("META_PAGE_ID", "META_PAGE_ID", "ID"),
+            ),
+        },
+        {
+            "slug": "ai-provider",
+            "name": "AI Provider",
+            "category": "AI",
+            "base_url": "",
+            "test_endpoint": "",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "AI_PROVIDER",
+            "vars": (
+                ("GEMINI_API_KEY", "GEMINI_API_KEY", "API_KEY"),
+                ("OPENAI_API_KEY", "OPENAI_API_KEY", "API_KEY"),
+                ("ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY", "API_KEY"),
+                ("AI_PROVIDER", "AI_PROVIDER", "CONFIG"),
+                ("AI_MODEL", "AI_MODEL", "CONFIG"),
+            ),
+        },
+    )
+    imported: list[dict[str, Any]] = []
+    for spec in provider_specs:
+        existing = get_provider_by_slug(str(spec["slug"]))
+        if existing is None:
+            provider = create_provider({
+                "slug": spec["slug"],
+                "name": spec["name"],
+                "category": spec["category"],
+                "base_url": spec["base_url"],
+                "test_endpoint": spec["test_endpoint"],
+                "auth_method": spec["auth_method"],
+                "auth_param_name": spec["auth_param_name"],
+                "auth_var_key": spec["auth_var_key"],
+                "status": "UNTESTED",
+                "enabled": True,
+            }, changed_by=changed_by)
+            provider_id = int(provider["id"])
+        else:
+            provider_id = int(existing["id"])
+
+        for env_key, var_key, var_type in spec["vars"]:
+            value = os.getenv(env_key, "").strip()
+            if not value:
+                continue
+            upsert_provider_variable(
+                provider_id,
+                {
+                    "var_key": var_key,
+                    "var_type": var_type,
+                    "description": f"Imported from {env_key}.",
+                    "value": value,
+                    "is_secret": var_type in {"TOKEN", "API_KEY", "PASSWORD"},
+                },
+                changed_by=changed_by,
+            )
+        imported.append(get_provider(provider_id) or {})
+    return imported

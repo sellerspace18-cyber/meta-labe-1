@@ -530,3 +530,138 @@ class AIAgentChatResponse(BaseModel):
     account_id: str | None
     metrics_used: dict[str, Any]
     timestamp: datetime
+
+
+ProviderCategory = Literal["META", "AI", "MESSAGING", "ANALYTICS", "CUSTOM"]
+ProviderAuthMethod = Literal["BEARER_HEADER", "QUERY_PARAM", "CUSTOM_HEADER", "NONE"]
+ProviderStatus = Literal["ACTIVE", "UNTESTED", "FAILED", "RATE_LIMITED", "DISABLED"]
+ProviderVariableType = Literal["TOKEN", "API_KEY", "PASSWORD", "ID", "CONFIG"]
+ProviderVariableStatus = Literal["ACTIVE", "FAILED", "ROTATED"]
+
+
+class ProviderCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str = Field(min_length=1, max_length=128)
+    name: str = Field(min_length=1, max_length=255)
+    category: ProviderCategory = "CUSTOM"
+    description: str | None = None
+    job: str | None = Field(default=None, max_length=255)
+    base_url: str | None = Field(default=None, max_length=2000)
+    test_endpoint: str | None = Field(default=None, max_length=255)
+    auth_method: ProviderAuthMethod = "NONE"
+    auth_param_name: str | None = Field(default=None, max_length=128)
+    auth_var_key: str | None = Field(default=None, max_length=128)
+    status: ProviderStatus = "UNTESTED"
+    enabled: bool = True
+
+
+class ProviderUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    slug: str | None = Field(default=None, min_length=1, max_length=128)
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    category: ProviderCategory | None = None
+    description: str | None = None
+    job: str | None = Field(default=None, max_length=255)
+    base_url: str | None = Field(default=None, max_length=2000)
+    test_endpoint: str | None = Field(default=None, max_length=255)
+    auth_method: ProviderAuthMethod | None = None
+    auth_param_name: str | None = Field(default=None, max_length=128)
+    auth_var_key: str | None = Field(default=None, max_length=128)
+    status: ProviderStatus | None = None
+    enabled: bool | None = None
+    last_error: str | None = None
+
+
+class ProviderVariableCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    var_key: str = Field(min_length=1, max_length=128)
+    var_type: ProviderVariableType = "CONFIG"
+    description: str | None = None
+    value: str = Field(min_length=1, max_length=8192)
+    is_secret: bool = True
+    status: ProviderVariableStatus = "ACTIVE"
+
+
+class ProviderVariableUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    var_key: str | None = Field(default=None, min_length=1, max_length=128)
+    var_type: ProviderVariableType | None = None
+    description: str | None = None
+    value: str | None = Field(default=None, max_length=8192)
+    is_secret: bool | None = None
+    status: ProviderVariableStatus | None = None
+
+
+class ProviderVariableResponse(BaseModel):
+    id: int
+    provider_id: int
+    var_key: str
+    var_type: ProviderVariableType
+    description: str | None
+    last4: str
+    masked_value: str
+    is_secret: bool
+    status: ProviderVariableStatus
+    created_at: datetime
+    updated_at: datetime
+
+
+class ProviderResponse(BaseModel):
+    id: int
+    slug: str
+    name: str
+    category: ProviderCategory
+    description: str | None = None
+    job: str | None = None
+    base_url: str | None = None
+    test_endpoint: str | None = None
+    auth_method: ProviderAuthMethod
+    auth_param_name: str | None = None
+    auth_var_key: str | None = None
+    status: ProviderStatus
+    enabled: bool
+    last_tested_at: datetime | None = None
+    last_test_status: str | None = None
+    last_error: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    variables: list[ProviderVariableResponse] = Field(default_factory=list)
+
+
+class ProviderListResponse(BaseModel):
+    providers: list[ProviderResponse]
+
+
+class ProviderVariableListResponse(BaseModel):
+    variables: list[ProviderVariableResponse]
+
+
+class ProviderHistoryResponse(BaseModel):
+    id: int
+    provider_id: int
+    var_key: str | None = None
+    action: Literal["CREATED", "UPDATED", "DELETED", "TEST_PASS", "TEST_FAIL", "ENV_IMPORT"]
+    status: str | None = None
+    summary: str | None = None
+    error_detail: str | None = None
+    changed_by: str | None = None
+    created_at: datetime
+
+
+class ProviderHistoryListResponse(BaseModel):
+    history: list[ProviderHistoryResponse]
+
+
+class ProviderRevealResponse(BaseModel):
+    provider_id: int
+    var_id: int
+    var_key: str
+    value: str
+
+
+class ProviderImportResponse(BaseModel):
+    providers: list[ProviderResponse]
