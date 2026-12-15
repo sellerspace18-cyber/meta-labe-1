@@ -262,6 +262,29 @@ TABLES: dict[str, dict[str, Any]] = {
         ),
         "primary_key": ("id",),
     },
+    "ai_chat_messages": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS ai_chat_messages (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_slug VARCHAR(128) NOT NULL,
+                model_name VARCHAR(255) NOT NULL,
+                role ENUM('user', 'assistant', 'system') NOT NULL,
+                content TEXT NOT NULL,
+                status ENUM('SENT', 'RECEIVED', 'EDITED', 'FAILED') NOT NULL,
+                error_detail TEXT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_ai_chat_messages_created (created_at, id),
+                INDEX idx_ai_chat_messages_provider (provider_slug)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_slug", "model_name", "role", "content", "status",
+            "error_detail", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
     "meta_events_log": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS meta_events_log (

@@ -526,10 +526,43 @@ class AIAgentChatRequest(BaseModel):
 
 class AIAgentChatResponse(BaseModel):
     reply: str
-    mode: Literal["mysql_summary", "external_llm"]
-    account_id: str | None
-    metrics_used: dict[str, Any]
+    mode: Literal["mysql_summary", "external_llm", "deepseek"]
+    account_id: str | None = None
+    metrics_used: dict[str, Any] = Field(default_factory=dict)
     timestamp: datetime
+    model: str | None = None
+    user_message_id: int | None = None
+    assistant_message_id: int | None = None
+
+
+class AIChatMessage(BaseModel):
+    id: int
+    provider_slug: str
+    model_name: str
+    role: Literal["user", "assistant", "system"]
+    content: str
+    status: Literal["SENT", "RECEIVED", "EDITED", "FAILED"]
+    error_detail: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AIChatMessageListResponse(BaseModel):
+    messages: list[AIChatMessage]
+
+
+class AIChatMessageUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    content: str = Field(min_length=1)
+
+    @field_validator("content")
+    @classmethod
+    def content_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message content must not be empty.")
+        return cleaned
 
 
 ProviderCategory = Literal["META", "AI", "MESSAGING", "ANALYTICS", "CUSTOM"]

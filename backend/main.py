@@ -35,6 +35,7 @@ from database import DatabaseError
 from database.users_repo import ensure_admin_from_env
 from logger import ErrorCode, log_error
 from providers.meta.client import MetaProviderError
+from providers.deepseek.client import DeepSeekProviderError
 
 config.reload_config()
 
@@ -135,6 +136,19 @@ async def meta_error_handler(request: Request, error: MetaProviderError) -> JSON
     return JSONResponse(
         status_code=status_code,
         content=_error_response(request, error_code, str(error), "providers.meta"),
+    )
+
+
+@app.exception_handler(DeepSeekProviderError)
+async def deepseek_error_handler(request: Request, error: DeepSeekProviderError) -> JSONResponse:
+    error_code = ErrorCode(error.error_code)
+    status_code = 403 if error_code == ErrorCode.META_AUTH_200 else (
+        422 if error_code == ErrorCode.CONFIG_ERR else 502
+    )
+    log_error(error_code, "backend.deepseek", error)
+    return JSONResponse(
+        status_code=status_code,
+        content=_error_response(request, error_code, str(error), "providers.deepseek"),
     )
 
 

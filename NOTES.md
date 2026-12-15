@@ -650,6 +650,16 @@ except Exception:
 
 - Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
 - Result: passed.
+
+- Command run: `.\venv\Scripts\pytest.exe tests\test_deepseek.py -q`
+- Result: 4 tests passed in 0.54s.
+
+- Final rerun command: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 94 tests passed in 7.10s.
+- Command run: `git diff --check`
+- Result: passed; Git reported only an LF-to-CRLF working-copy notice for `NOTES.md`.
 - Command run: `.\venv\Scripts\pytest.exe`
 - Result: 81 tests passed in 12.40s.
 - Command run: `git diff --check`
@@ -708,6 +718,11 @@ except Exception:
 - Result: 90 tests passed in 7.46s.
 - Command run: `git diff --check`
 - Result: passed; Git reported LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.
+
+### Phase 3 - official DeepSeek provider and MySQL chat storage
+
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
 
 ### Phase 1 - final registry status verification
 

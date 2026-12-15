@@ -9,6 +9,11 @@ from database.providers_repo import get_provider_runtime_config
 from backend.schemas import AIAgentChatResponse
 from backend.services.reporting import DATE_PRESETS, load_ads_data
 from database.repo import get_accounts
+from database import ai_messages_repo
+from providers.deepseek.client import (
+    DeepSeekProviderError,
+    send_chat_completion,
+)
 
 
 def _number(value: Any) -> float:
@@ -126,6 +131,64 @@ def _summary(
 
 
 def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
+    registry = get_provider_runtime_config("deepseek-ai")
+    if (
+        registry
+        and registry.get("enabled") is True
+        and registry.get("status") != "DISABLED"
+    ):
+        model = str(
+            registry.get("DEEPSEEK_MODEL")
+            or registry.get("model_name")
+            or "deepseek-flash"
+        ).strip() or "deepseek-flash"
+        user_row = ai_messages_repo.create_message(
+            "deepseek-ai",
+            model,
+            "user",
+            message,
+            status="SENT",
+        )
+        try:
+            completion = send_chat_completion(
+                [{"role": "user", "content": message}],
+                model=model,
+            )
+        except DeepSeekProviderError as error:
+            ai_messages_repo.create_message(
+                "deepseek-ai",
+                model,
+                "assistant",
+                "",
+                status="FAILED",
+                error_detail=str(error),
+            )
+            raise
+
+        reply = str(completion.get("reply") if isinstance(completion, dict) else completion)
+        resolved_model = str(
+            completion.get("model")
+            if isinstance(completion, dict) and completion.get("model")
+            else model
+        )
+        assistant_row = ai_messages_repo.create_message(
+            "deepseek-ai",
+            resolved_model,
+            "assistant",
+            reply,
+            status="RECEIVED",
+        )
+        return AIAgentChatResponse(
+            reply=reply,
+            mode="deepseek",
+            account_id=account_id,
+            metrics_used={},
+            model=resolved_model,
+            user_message_id=int(user_row["id"]),
+            assistant_message_id=int(assistant_row["id"]),
+            timestamp=datetime.now(timezone.utc),
+        )
+
     config.reload_config()
     accounts = get_accounts(enabled=None)
     date_preset = getattr(config, "DEFAULT_DATE_PRESET", "last_7d")
