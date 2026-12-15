@@ -4,6 +4,63 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
+    "meta_connections": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS meta_connections (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                business_name VARCHAR(255) NOT NULL,
+                account_id VARCHAR(128) NOT NULL,
+                account_type ENUM('PRODUCTION', 'SANDBOX') NOT NULL,
+                app_id VARCHAR(128) NOT NULL DEFAULT '',
+                page_id VARCHAR(128) NOT NULL DEFAULT '',
+                access_token_encrypted TEXT NOT NULL,
+                app_secret_encrypted TEXT,
+                token_last4 CHAR(4) NOT NULL DEFAULT '',
+                permissions_json JSON,
+                token_expires_at DATETIME NULL,
+                status ENUM(
+                    'ACTIVE', 'TOKEN_EXPIRED', 'PERMISSION_MISSING',
+                    'RATE_LIMITED', 'BANNED_RISK', 'PAUSED'
+                ) NOT NULL DEFAULT 'PAUSED',
+                rate_limit_per_hour INT UNSIGNED NOT NULL DEFAULT 30,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                last_verified_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_meta_connections_account (account_id),
+                INDEX idx_meta_connections_type_enabled (account_type, enabled)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "business_name", "account_id", "account_type", "app_id",
+            "page_id", "access_token_encrypted", "app_secret_encrypted",
+            "token_last4", "permissions_json", "token_expires_at", "status",
+            "rate_limit_per_hour", "enabled", "last_verified_at", "created_at",
+            "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "meta_events_log": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS meta_events_log (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                account_id VARCHAR(128) NOT NULL,
+                event_type VARCHAR(64) NOT NULL,
+                severity ENUM('INFO', 'WARNING', 'CRITICAL') NOT NULL,
+                meta_error_code VARCHAR(32) NULL,
+                message TEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_meta_events_account_created (account_id, created_at),
+                INDEX idx_meta_events_severity_created (severity, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "account_id", "event_type", "severity", "meta_error_code",
+            "message", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
     "accounts": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS accounts (

@@ -495,3 +495,30 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed.
 - `frontend/dashbord/` was left untouched. The pre-existing `frontend/next-env.d.ts` edit was preserved after Next.js build generation.
+
+### Step 23 — add encrypted Meta connections and explicit verification
+
+- Added the `meta_connections` and `meta_events_log` schemas, deterministic Fernet key derivation (APP_ENCRYPTION_KEY with MYSQL_PASSWORD fallback), and MySQL CRUD/event operations that never expose encrypted or decrypted credentials to API responses.
+- Added isolated `/api/connections` CRUD, explicit `/verify`, and filtered `/events` endpoints. Verification calls Meta only after the explicit POST, updates permission/status timestamps, and records health/error events.
+- Updated sync and sandbox orchestration to resolve enabled DB connections before falling back to environment tokens, keep Meta provider code independent of MySQL, and record Meta errors #190, #200, #80000, #4, and #613.
+- Added the Ads Configuration frontend page, write-only credential form, masked connection cards, manual Verify action, account actions, and a confirm-to-apply events filter. `frontend/dashbord/` was not modified.
+- Command run: `..\meta-lab\venv\Scripts\python.exe -m pip install "cryptography>=43.0"`
+- Result: installed cryptography 51.0.1 and its required cffi/pycparser packages.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed (exit code 0).
+- Command run: `.\venv\Scripts\pytest.exe tests\test_connections.py`
+- Result: passed; 7 tests passed in 13.33s.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
+### Step 24 — verify Ads Configuration and Meta health/events
+
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed (exit code 0), including the connection routes, token resolution, and Meta providers.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: the first full run reported 55 passed and one failed because token rotation also resets `last_verified_at`, which was missing from the repository's internal update allowlist. Added that internal field and reran the suite; final result: 56 passed in 16.52s.
+- Command run: `Set-Location frontend; cmd.exe /c "npm.cmd run lint && npm.cmd run build"`
+- Result: passed; ESLint and TypeScript checks succeeded, production build generated 8 static pages including `/ads-configuration`.
+- Command run: `git diff --check`
+- Result: passed; Git reported only LF-to-CRLF working-copy warnings.
+- Worktree review: only requested database/backend/provider/configuration/frontend files, the focused tests, and directly related documentation are changed. `frontend/dashbord/` remains untouched.
+- Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.

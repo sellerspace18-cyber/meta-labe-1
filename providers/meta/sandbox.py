@@ -7,6 +7,7 @@ from typing import Any, Callable
 import config
 import requests
 from providers.meta.client import MetaAPIError, MetaAuthError
+from providers.meta.limits import check_and_record
 
 _REQUEST_TIMEOUT_SEC = 15
 _TEST_BUDGET_MINOR_UNITS = "100"
@@ -17,18 +18,24 @@ def sandbox_token_configured() -> bool:
     return bool(os.getenv("META_SANDBOX_ADS_TOKEN", "").strip())
 
 
-def _sandbox_configuration() -> tuple[str, str, str]:
+def _sandbox_configuration(
+    token_override: str | None = None,
+    account_id_override: str | None = None,
+    page_id_override: str | None = None,
+    rate_limit_override: int | None = None,
+) -> tuple[str, str, str, int]:
     config.reload_config()
-    token = os.getenv("META_SANDBOX_ADS_TOKEN", "").strip()
-    account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
-    page_id = os.getenv("META_SANDBOX_PAGE_ID", "").strip()
+    token = (token_override or os.getenv("META_SANDBOX_ADS_TOKEN", "")).strip()
+    account_id = (account_id_override or os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "")).strip()
+    page_id = (page_id_override or os.getenv("META_SANDBOX_PAGE_ID", "")).strip()
     if not token:
         raise MetaAPIError("The dedicated Meta sandbox ads token is not configured.")
     if account_id.startswith("act_"):
         account_id = account_id[4:]
     if not account_id.isdigit() or not page_id.isdigit():
         raise MetaAPIError("Valid Meta sandbox account and page IDs are required.")
-    return token, f"act_{account_id}", page_id
+    rate_limit = rate_limit_override or 30
+    return token, f"act_{account_id}", page_id, rate_limit
 
 
 def _post(
@@ -36,6 +43,8 @@ def _post(
     token: str,
     payload: dict[str, Any],
     before_request: Callable[[], None] | None = None,
+    account_id: str = "",
+    rate_limit_per_hour: int = 30,
 ) -> str:
     url = (
         f"{config.META_GRAPH_BASE_URL.rstrip('/')}/"
@@ -43,6 +52,7 @@ def _post(
     )
     if before_request is not None:
         before_request()
+    check_and_record(account_id, rate_limit_per_hour)
     try:
         response = requests.post(
             url,
@@ -75,9 +85,18 @@ def _post(
 
 def create_test_ad(
     *,
+    token: str | None = None,
+    account_id: str | None = None,
+    page_id: str | None = None,
+    rate_limit_per_hour: int | None = None,
     before_request: Callable[[], None] | None = None,
 ) -> dict[str, str]:
-    token, account_id, page_id = _sandbox_configuration()
+    token, account_id, page_id, limit = _sandbox_configuration(
+        token,
+        account_id,
+        page_id,
+        rate_limit_per_hour,
+    )
     campaign_id = _post(
         f"{account_id}/campaigns",
         token,
@@ -88,6 +107,8 @@ def create_test_ad(
             "special_ad_categories": "[]",
         },
         before_request,
+        account_id,
+        limit,
     )
     ad_set_id = _post(
         f"{account_id}/adsets",
@@ -109,6 +130,8 @@ def create_test_ad(
             "status": "PAUSED",
         },
         before_request,
+        account_id,
+        limit,
     )
     creative_id = _post(
         f"{account_id}/adcreatives",
@@ -128,6 +151,8 @@ def create_test_ad(
             }),
         },
         before_request,
+        account_id,
+        limit,
     )
     ad_id = _post(
         f"{account_id}/ads",
@@ -139,6 +164,8 @@ def create_test_ad(
             "status": "PAUSED",
         },
         before_request,
+        account_id,
+        limit,
     )
     return {
         "campaign_id": campaign_id,

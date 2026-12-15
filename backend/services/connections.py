@@ -1,0 +1,224 @@
+"""Backend orchestration for Meta connections, tokens, verification, and events."""
+
+import os
+from collections.abc import Callable
+from typing import Any
+
+import config
+from database.connections_repo import (
+    create_connection as create_connection_row,
+    delete_connection as delete_connection_row,
+    get_access_token,
+    get_connection,
+    get_connection_by_account,
+    get_connection_by_type,
+    list_connections as list_connection_rows,
+    list_meta_events,
+    log_meta_event,
+    update_connection as update_connection_row,
+    update_status_for_account,
+    update_verification,
+)
+from providers.meta.client import MetaAPIError, MetaProviderError, meta_get
+
+
+_ERROR_STATUS = {
+    "190": ("TOKEN_EXPIRED", "CRITICAL", "Meta rejected the expired access token."),
+    "200": ("PERMISSION_MISSING", "WARNING", "Meta rejected the request because a permission is missing."),
+    "80000": ("BANNED_RISK", "CRITICAL", "Meta reported a business or account restriction."),
+    "4": ("RATE_LIMITED", "WARNING", "Meta reported an application rate limit."),
+    "613": ("RATE_LIMITED", "WARNING", "Meta reported an account rate limit."),
+}
+
+
+def list_connections() -> list[dict[str, Any]]:
+    return list_connection_rows()
+
+
+def create_connection(values: dict[str, Any]) -> dict[str, Any]:
+    return create_connection_row(values)
+
+
+def update_connection(connection_id: int, values: dict[str, Any]) -> dict[str, Any] | None:
+    return update_connection_row(connection_id, values)
+
+
+def delete_connection(connection_id: int) -> bool:
+    return delete_connection_row(connection_id)
+
+
+def _account_variants(account_id: str) -> tuple[str, ...]:
+    cleaned = account_id.strip()
+    if cleaned.startswith("act_"):
+        return cleaned, cleaned[4:]
+    return cleaned, f"act_{cleaned}"
+
+
+def _connection_for_account(
+    account_id: str,
+    *,
+    account_type: str,
+) -> dict[str, Any] | None:
+    for candidate in _account_variants(account_id):
+        connection = get_connection_by_account(candidate, account_type=account_type)
+        if connection:
+            return connection
+    return None
+
+
+def resolve_meta_credentials(
+    account_id: str,
+    account_type: str = "PRODUCTION",
+) -> dict[str, str | int | None]:
+    connection = _connection_for_account(account_id, account_type=account_type)
+    if connection:
+        if not connection["enabled"]:
+            raise MetaAPIError("The configured Meta connection is disabled.")
+        return {
+            "access_token": get_access_token(int(connection["id"])),
+            "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
+        }
+    config.reload_config()
+    return {
+        "access_token": config.META_ADS_TOKEN,
+        "rate_limit_per_hour": None,
+    }
+
+
+def resolve_sandbox_provider_options() -> dict[str, Any] | None:
+    config.reload_config()
+    configured_account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
+    connection = (
+        _connection_for_account(configured_account_id, account_type="SANDBOX")
+        if configured_account_id
+        else None
+    )
+    if connection is None:
+        connection = get_connection_by_type("SANDBOX", enabled=True)
+    if connection is None:
+        disabled_connection = get_connection_by_type("SANDBOX", enabled=False)
+        if disabled_connection:
+            raise MetaAPIError("The configured Meta sandbox connection is disabled.")
+        return None
+    if not connection["enabled"]:
+        raise MetaAPIError("The configured Meta sandbox connection is disabled.")
+    return {
+        "token": get_access_token(int(connection["id"])),
+        "account_id": str(connection["account_id"]),
+        "page_id": str(connection.get("page_id") or ""),
+        "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
+    }
+
+
+def sandbox_token_configured() -> bool:
+    config.reload_config()
+    connection = get_connection_by_type("SANDBOX", enabled=True)
+    return bool(connection and connection["has_token"]) or bool(
+        os.getenv("META_SANDBOX_ADS_TOKEN", "").strip()
+    )
+
+
+def record_meta_error(
+    account_id: str,
+    error: MetaProviderError,
+    *,
+    account_type: str = "PRODUCTION",
+) -> None:
+    code = str(error.code) if error.code is not None else ""
+    mapped = _ERROR_STATUS.get(code)
+    if mapped is None:
+        return
+    status, severity, message = mapped
+    connection = _connection_for_account(account_id, account_type=account_type)
+    if connection:
+        update_status_for_account(str(connection["account_id"]), status)
+    log_meta_event(account_id, status, severity, code, message)
+
+
+def verify_connection(
+    connection_id: int,
+    *,
+    before_request: Callable[[], None] | None = None,
+) -> dict[str, Any] | None:
+    connection = get_connection(connection_id)
+    if connection is None:
+        return None
+    if not connection["enabled"]:
+        raise ValueError("A disabled Meta connection cannot be verified.")
+
+    account_id = str(connection["account_id"])
+    try:
+        if before_request is not None:
+            before_request()
+        token = get_access_token(connection_id)
+        profile = meta_get("me", token, params={"fields": "id,name"})
+        if before_request is not None:
+            before_request()
+        permission_result = meta_get("me/permissions", token)
+    except MetaProviderError as error:
+        error_code = str(error.code) if error.code is not None else ""
+        status, severity, message = _ERROR_STATUS.get(
+            error_code,
+            ("PAUSED", "WARNING", "Meta connection verification failed."),
+        )
+        current_permissions = connection.get("permissions_json") or []
+        update_verification(
+            connection_id,
+            status=status,
+            permissions=current_permissions,
+        )
+        record_meta_error(
+            account_id,
+            error,
+            account_type=str(connection["account_type"]),
+        )
+        if error_code not in _ERROR_STATUS:
+            log_meta_event(
+                account_id,
+                "VERIFICATION_FAILED",
+                severity,
+                error_code or None,
+                message,
+            )
+        raise
+
+    permissions = [
+        {
+            "permission": str(item["permission"]),
+            "status": str(item.get("status", "")),
+        }
+        for item in permission_result.get("data", [])
+        if isinstance(item, dict) and item.get("permission")
+    ]
+    granted = {
+        permission["permission"]
+        for permission in permissions
+        if permission["status"].upper() == "GRANTED"
+    }
+    status = "ACTIVE" if {"ads_read", "ads_management"} & granted else "PERMISSION_MISSING"
+    updated = update_verification(
+        connection_id,
+        status=status,
+        permissions=permissions,
+    )
+    log_meta_event(
+        account_id,
+        "CONNECTION_VERIFIED" if status == "ACTIVE" else "PERMISSION_MISSING",
+        "INFO" if status == "ACTIVE" else "WARNING",
+        None,
+        "Meta connection verified successfully."
+        if status == "ACTIVE"
+        else "Meta connection is missing ads_read or ads_management permission.",
+    )
+    return {"connection": updated, "profile": profile}
+
+
+def recent_meta_events(
+    *,
+    account_id: str | None = None,
+    severity: str | None = None,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
+    return list_meta_events(account_id=account_id, severity=severity, limit=limit)
+
+

@@ -146,6 +146,90 @@ class SandboxAdCreateResponse(BaseModel):
     ad_id: str
 
 
+MetaAccountType = Literal["PRODUCTION", "SANDBOX"]
+MetaConnectionStatus = Literal[
+    "ACTIVE",
+    "TOKEN_EXPIRED",
+    "PERMISSION_MISSING",
+    "RATE_LIMITED",
+    "BANNED_RISK",
+    "PAUSED",
+]
+MetaEventSeverity = Literal["INFO", "WARNING", "CRITICAL"]
+
+
+class MetaConnectionCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    business_name: str = Field(min_length=1, max_length=255)
+    account_id: str = Field(min_length=1, max_length=128)
+    account_type: MetaAccountType
+    app_id: str = Field(default="", max_length=128)
+    page_id: str = Field(default="", max_length=128)
+    access_token: str = Field(min_length=1, max_length=8192)
+    app_secret: str | None = Field(default=None, max_length=8192)
+    rate_limit_per_hour: int = Field(default=30, ge=1, le=10000)
+    enabled: bool = True
+
+
+class MetaConnectionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    business_name: str | None = Field(default=None, min_length=1, max_length=255)
+    account_id: str | None = Field(default=None, min_length=1, max_length=128)
+    account_type: MetaAccountType | None = None
+    app_id: str | None = Field(default=None, max_length=128)
+    page_id: str | None = Field(default=None, max_length=128)
+    access_token: str | None = Field(default=None, min_length=1, max_length=8192)
+    app_secret: str | None = Field(default=None, max_length=8192)
+    status: MetaConnectionStatus | None = None
+    rate_limit_per_hour: int | None = Field(default=None, ge=1, le=10000)
+    enabled: bool | None = None
+
+
+class MetaConnectionResponse(BaseModel):
+    id: int
+    business_name: str
+    account_id: str
+    account_type: MetaAccountType
+    app_id: str
+    page_id: str
+    token_last4: str
+    has_token: bool
+    has_app_secret: bool
+    permissions_json: list[dict[str, Any]]
+    token_expires_at: datetime | None
+    status: MetaConnectionStatus
+    rate_limit_per_hour: int
+    enabled: bool
+    last_verified_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class MetaConnectionListResponse(BaseModel):
+    connections: list[MetaConnectionResponse]
+
+
+class MetaConnectionVerifyResponse(BaseModel):
+    connection: MetaConnectionResponse
+    profile: dict[str, Any]
+
+
+class MetaEventResponse(BaseModel):
+    id: int
+    account_id: str
+    event_type: str
+    severity: MetaEventSeverity
+    meta_error_code: str | None
+    message: str
+    created_at: datetime
+
+
+class MetaEventListResponse(BaseModel):
+    events: list[MetaEventResponse]
+
+
 class ErrorResponse(BaseModel):
     error_code: str
     message: str

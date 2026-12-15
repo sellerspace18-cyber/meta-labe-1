@@ -57,6 +57,7 @@ The default models and spend estimate rates are listed in `ai/providers/registry
 | `MYSQL_USER` | MySQL user name. |
 | `MYSQL_PASSWORD` | MySQL password. Keep private. |
 | `MYSQL_DATABASE` | Database name managed by `data/schema.py`. |
+| `APP_ENCRYPTION_KEY` | Optional key material for Fernet encryption of stored Meta credentials; derived deterministically, with `MYSQL_PASSWORD` as the fallback source. Keep private. |
 
 ## Reporting settings
 

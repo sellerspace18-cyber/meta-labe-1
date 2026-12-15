@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import ads, ai_agent, health, info, sandbox, settings, snapshots
+from backend.routers import ads, ai_agent, connections, health, info, sandbox, settings, snapshots
 from backend.schemas import ErrorResponse
 from backend.services.scheduler import auto_sync_loop
 from backend.services.sandbox import SandboxAdsDisabledError
@@ -60,6 +60,7 @@ app.include_router(snapshots.router, prefix="/api")
 app.include_router(sandbox.router, prefix="/api")
 app.include_router(info.router, prefix="/api")
 app.include_router(ai_agent.router, prefix="/api")
+app.include_router(connections.router, prefix="/api")
 
 
 def _error_response(
@@ -83,6 +84,8 @@ def _request_layer(request: Request) -> str:
         return "backend.sync"
     if request.url.path.startswith("/api/sandbox/"):
         return "backend.sandbox"
+    if request.url.path.startswith("/api/connections"):
+        return "backend.connections"
     if request.url.path == "/api/info":
         return "backend.info"
     return "backend"

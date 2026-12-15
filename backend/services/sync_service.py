@@ -6,6 +6,7 @@ from typing import Any
 
 import config
 from backend.services.accounts import enabled_accounts
+from backend.services.connections import record_meta_error, resolve_meta_credentials
 from database.database import upsert_rows
 from database.snapshots_repo import create_snapshot
 from database.repo import (
@@ -16,6 +17,7 @@ from database.repo import (
     upsert_ads_creatives,
     upsert_campaigns,
 )
+from providers.meta.client import MetaProviderError
 from providers.meta.ads import fetch_ad_account
 
 
@@ -142,16 +144,25 @@ def sync_enabled_accounts(
                     detail=f"Fetching audience and placement breakdowns for account {account_number} of {len(accounts)}.",
                 )
 
-            payload = fetch_ad_account(
-                {
-                    "id": account["account_id"],
-                    "name": account["name"],
-                    "rate_limit_per_hour": account["rate_limit_per_hour"],
-                },
-                date_preset,
-                before_request=_ensure_sync_allowed,
-                on_breakdowns_started=mark_breakdowns_started,
-            )
+            try:
+                credentials = resolve_meta_credentials(str(account["account_id"]))
+                payload = fetch_ad_account(
+                    {
+                        "id": account["account_id"],
+                        "name": account["name"],
+                        "rate_limit_per_hour": (
+                            credentials["rate_limit_per_hour"]
+                            or account["rate_limit_per_hour"]
+                        ),
+                    },
+                    date_preset,
+                    access_token=credentials["access_token"],
+                    before_request=_ensure_sync_allowed,
+                    on_breakdowns_started=mark_breakdowns_started,
+                )
+            except MetaProviderError as error:
+                record_meta_error(str(account["account_id"]), error)
+                raise
             _set_sync_progress(
                 step=4,
                 detail=f"Saving classified snapshot for account {account_number} of {len(accounts)}.",

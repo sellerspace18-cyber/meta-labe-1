@@ -1,8 +1,14 @@
 """Safety checks and orchestration for explicit Sandbox ad creation."""
 
 from backend.services.settings import control_settings
+from backend.services.connections import (
+    record_meta_error,
+    resolve_sandbox_provider_options,
+    sandbox_token_configured,
+)
 from backend.services.sync_service import EmergencyStopError
-from providers.meta.sandbox import create_test_ad, sandbox_token_configured
+from providers.meta.client import MetaProviderError
+from providers.meta.sandbox import create_test_ad
 
 
 class SandboxAdsDisabledError(RuntimeError):
@@ -32,4 +38,15 @@ def sandbox_status() -> dict[str, bool]:
 
 def create_sandbox_ad() -> dict[str, str]:
     _ensure_sandbox_creation_allowed()
-    return create_test_ad(before_request=_ensure_sandbox_creation_allowed)
+    options = None
+    try:
+        options = resolve_sandbox_provider_options()
+        return create_test_ad(
+            **(options or {}),
+            before_request=_ensure_sandbox_creation_allowed,
+        )
+    except MetaProviderError as error:
+        config_account = options.get("account_id") if options else None
+        if config_account:
+            record_meta_error(config_account, error, account_type="SANDBOX")
+        raise

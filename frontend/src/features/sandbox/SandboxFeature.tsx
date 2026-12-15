@@ -84,7 +84,7 @@ export function SandboxFeature() {
               >
                 {creating ? "Creating…" : "Create Sandbox Ad"}
               </button>
-              <span className="muted">Uses META_SANDBOX_ADS_TOKEN on the backend; token values are never shown.</span>
+              <span className="muted">Uses an enabled Sandbox connection when configured, otherwise the backend environment token; token values are never shown.</span>
             </div>
             {result && (
               <div className="result-card" role="status">

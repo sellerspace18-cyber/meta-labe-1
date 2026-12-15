@@ -252,6 +252,7 @@ def fetch_ad_account(
     account: dict[str, Any],
     date_preset: str = "last_30d",
     *,
+    access_token: str | None = None,
     before_request: Callable[[], None] | None = None,
     on_breakdowns_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
@@ -260,7 +261,7 @@ def fetch_ad_account(
     if date_preset not in DATE_PRESETS:
         raise MetaAPIError("Unsupported date preset.")
 
-    token = config.META_ADS_TOKEN
+    token = access_token or config.META_ADS_TOKEN
     if not token:
         raise MetaAPIError("Meta ads access is not configured.")
 
