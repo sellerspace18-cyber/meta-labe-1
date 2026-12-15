@@ -1,68 +1,60 @@
 # Meta Lab notes
 
-## Implemented
+## Current project status
 
-- Replaced the Streamlit entry point with a FastAPI application in `api/` and a Next.js App Router dashboard in `frontend/`.
-- Kept the configured default safety mode at `READ_ONLY`. Added an API emergency-stop action that latches on for the running process.
-- Added API contracts and routes for health, safety, ads, overview, Meta discovery and sync, waste analysis, AI analysis, settings, and verified WhatsApp webhooks.
-- Moved Meta data persistence and AI usage accounting into `services/`. Provider modules now handle their external API calls without importing MySQL code.
-- Made `analysis/` calculations take their inputs instead of opening the database.
-- Added pluggable AI provider adapters for Anthropic, Gemini, and OpenAI-compatible providers. AI analysis accepts no free text and sends aggregate report numbers only.
-- Added an English light glass-style frontend with Overview, Ads & Insights, COD & Waste Radar, AI Analyst, and Settings & Info pages. Filtering, Meta sync, radar runs, and AI analysis require explicit button actions.
-- Added a single frontend API client at `frontend/src/services/api.ts` using `NEXT_PUBLIC_API_URL`.
-- Added safe `.env.example`, `frontend/.env.local.example`, `.gitignore`, `PROJECT_MAP.md`, and `PROJECT_VARIABLES.md`.
-- Added `API_HOST`, `API_PORT`, and `CORS_ORIGINS` to the existing `.env` only because those non-secret values were absent. Existing values were preserved.
-- Removed the inactive Streamlit UI and standalone webhook server so browser and webhook HTTP traffic enters through `api/`.
+- The active stack is `logger/ -> database/ -> providers/ -> backend/ -> frontend/`, with parked features in `archive/` and active API tests in `tests/`. See `PROJECT_MAP.md` for layer boundaries and the 11 supported API endpoints.
+- The application supports health/safety status, emergency stop, MySQL-backed account listing/toggling, ads and insights read from MySQL, manual Meta sync, and settings.
+- `SAFETY_MODE=READ_ONLY` is the default. The emergency-stop flag is persisted in MySQL and blocks Meta calls and syncs while active.
+- MySQL is the source of truth for accounts. `accounts.json` is only a one-time import source.
+- `.env.example` and `frontend/.env.local.example` contain safe placeholders/local URLs only. Never copy real credentials into docs, logs, UI, or examples.
+- `frontend/dashbord/` remains in place as a style reference; do not remove it until the replacement frontend receives visual sign-off.
 
-## Run commands
+## Setup and run
 
-From the project root:
+From the project root in PowerShell, create and activate a virtual environment and install Python dependencies:
 
 ```powershell
+python -m venv venv
 .\venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
-python main.py
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
 ```
 
-The API uses `API_HOST` and `API_PORT` from `.env`; the default port is `8001`. Open `/docs` on the configured API address to inspect and try the JSON contracts.
-
-In another terminal:
+Set local MySQL connection values and (when testing live sync) a Meta Ads token in `.env`. Initialize the configured MySQL database and tables:
 
 ```powershell
-cd frontend
+python -m database.database
+```
+
+Start the backend from the project root:
+
+```powershell
+uvicorn backend.main:app --port 8001
+```
+
+In a second terminal, set up and start the frontend:
+
+```powershell
+Set-Location frontend
+if (-not (Test-Path .env.local)) { Copy-Item .env.local.example .env.local }
 npm ci
 npm run dev
 ```
 
-Use the following commands before a frontend release:
+Run the backend tests from the project root with the virtual environment active:
 
 ```powershell
-npm run lint
-npm run build
+pytest
 ```
 
-If MySQL's schema needs setup, configure a reachable MySQL server and run `python -m data.database` from the project root.
+## Safety and verification
 
-## Verification completed
+- Keep `SAFETY_MODE=READ_ONLY` for normal operation. Sync is manual and reads Meta data; it does not perform writes to Meta.
+- Emergency stop is a MySQL-persisted flag. While active, Meta calls and syncs are refused.
+- Never open or publish `.env`, `frontend/.env.local`, or `accounts.json` when reviewing configuration. The example files are the safe source for configuration names.
+- Final required verification commands are recorded in the Final Report below. Tests mock the external database/provider boundaries; they do not prove live service access.
 
-- `python -m compileall -q config.py main.py api data meta analysis ai services bot tests` — passed.
-- `python -m unittest discover -s tests -v` — 5 FastAPI `TestClient` smoke tests passed. They cover health and read-only status, the AI request contract and anonymization, the latched emergency stop, and signed webhook verification.
-- Started the app with `python main.py` — Uvicorn listened on the configured port `8001`. Live requests to `/api/health`, `/api/status`, and `/docs` returned HTTP 200; the reported mode was `READ_ONLY`.
-- `npm run lint` — passed with no lint errors.
-- `npm run build` — passed. Next.js compiled, TypeScript checked, and generated the five dashboard routes.
-- Python dependencies installed in the existing project virtual environment. Node dependencies are recorded in `frontend/package-lock.json`.
-
-Live MySQL, Meta, and AI provider calls were not part of these checks. They depend on external services and configured credentials; dashboard filters and explicit action buttons are the entry points for those operations.
-
-## Safe operating notes
-
-- Do not copy actual `.env` values into notes, tickets, logs, UI, or examples. `.env.example` uses placeholders only.
-- A Meta discovery or sync is read-only. Writes to Meta remain guarded by `SAFETY_MODE` and the emergency stop.
-- AI analysis does not accept a user prompt. It receives only anonymized aggregate ad metrics and alert totals; customer messages, names, phone numbers, account IDs, and Meta credentials are not sent to AI.
-- The COD view reports ad spend alerts. COD order tracking is marked unavailable until an order data source is added.
-- Add future work in the layers described in `PROJECT_MAP.md`; keep frontend requests in the one API client.
-
-## Requested build steps
+The implementation history below records the staged cleanup and prior checks. For current setup, architecture, and final verification status, use this section and the Final Report.
 
 ### Step 1 — archive out-of-scope code
 
@@ -342,3 +334,23 @@ except Exception:
 - Verification commands: `rg 'from (database|backend)(\.|\s|$)|import (database|backend)(\.|\s|$)' providers -g "*.py"` and `rg 'from meta\.|import meta\.' providers -g "*.py"`.
 - Verification results: no provider imports of database/backend or the old top-level `meta` package.
 - Secret handling: no `.env` or `accounts.json` was opened.
+
+## Final Report
+
+### What works and was verified
+
+- The active layered architecture and all 11 supported API endpoints are documented in `PROJECT_MAP.md`.
+- The root environment example contains only safe local settings and obvious replacement placeholders. The frontend example points to `NEXT_PUBLIC_API_BASE_URL`, matching the API client, and is explicitly allowed by `.gitignore`.
+- The active Python packages compile successfully. The active pytest suite passes all 18 tests, including API behavior with external DB/provider boundaries mocked.
+- Required final checks:
+  - Command: `.\venv\Scripts\python.exe -m compileall database logger providers backend` — **PASS**.
+  - Command: `.\venv\Scripts\pytest.exe` — **PASS**, 18 passed in 5.16s.
+  - Command: `git diff --check` — **PASS**, no whitespace errors.
+- A safe-template consistency assertion passed. PowerShell script activation was blocked by the machine execution policy, so the existing virtual-environment executables were used directly; no execution policy was changed.
+
+### Blocked or requiring manual verification
+
+- Live MySQL connectivity/schema initialization has not been verified in this pass; configure a reachable server and local credentials before using the app against MySQL.
+- Live Meta sync has not been verified; it requires valid local Meta credentials, enabled account records, and appropriate API permissions.
+- Review the replacement frontend visually before removing the retained `frontend/dashbord/` style reference.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened.

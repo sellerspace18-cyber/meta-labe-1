@@ -1,49 +1,40 @@
 # Meta Lab project map
 
-## Layer boundaries
+## Architecture
+
+The active layers, from foundational services up to the user interface, are:
 
 ```text
-logger/ -> database/ -> providers/meta/ -> backend/ -> frontend/
+logger/ -> database/ -> providers/ -> backend/ -> frontend/
 ```
 
-- `logger/` redacts and writes application and error logs.
-- `database/` owns MySQL connections, schema, and repository operations.
-- `providers/meta/` reads and normalizes Meta data. It does not import the database or backend.
-- `backend/` contains the FastAPI application, API schemas, routes, and services that bridge providers and MySQL.
-- `frontend/` talks to the backend through its existing API client.
-- `archive/` holds parked code. Active modules must not import from it.
+- `logger/` provides redacted application/error logging to `logs/app.log` and `logs/errors.log`.
+- `database/` owns MySQL schema initialization, connections, repositories, account data, settings, ads data, and the persisted emergency-stop flag. It may use `logger/`; it contains no Meta or HTTP-client logic.
+- `providers/` contains external API clients. The active `providers/meta/` package reads and normalizes Meta Marketing API data; it does not import the database or backend.
+- `backend/` is the FastAPI boundary on port `8001`. Its routers and services bridge the frontend to MySQL and providers. The sync flow in `backend/services/sync_service.py` checks the persisted emergency stop, calls Meta, then stores results through `database/`.
+- `frontend/` is the Next.js App Router application. It calls the backend only through `frontend/src/services/api.ts`, configured by `NEXT_PUBLIC_API_BASE_URL`.
+- `archive/` holds parked, out-of-scope AI, COD/analysis, bot, and WhatsApp/webhook code. Active modules must not import from it.
+- `tests/` contains the active pytest API tests. External database/provider boundaries are mocked.
+- `frontend/dashbord/` is retained as a style reference and is not the active application.
 
-## Backend responsibilities
+The allowed active dependencies are: database code may use the logger; providers may use the logger; backend may use the logger, database, and providers; frontend communicates only with the backend API. `archive/` is not part of the active dependency graph.
 
-- `backend/main.py` registers the API and structured error handlers.
-- `backend/routers/` exposes health, safety, accounts, ads/insights, sync, and settings endpoints only.
-- `backend/services/sync_service.py` refuses work when the persistent `system_state` emergency-stop flag is set, calls `providers/meta/`, then stores results through `database/`.
-- `backend/services/reporting.py` contains only `load_ads_data`.
-- `database/repo.py` owns account toggles, settings, and emergency-stop persistence. MySQL is the source of truth for accounts; `accounts.json` is only a one-time import.
-- Settings responses include non-secret operational values and boolean token-configuration status, never token values.
+## Supported API
 
-The supported routes are:
+These are the only 11 active API endpoints:
 
-- `GET /api/health`, `GET /api/status`, `POST /api/emergency-stop`
-- `GET /api/accounts`, `PATCH /api/accounts/{account_id}/toggle`
-- `GET /api/ads/campaigns`, `GET /api/ads/adsets`, `GET /api/ads/insights`
-- `POST /api/ads/sync`
-- `GET /api/settings`, `PUT /api/settings`
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/api/health` | Basic service health |
+| `GET` | `/api/status` | Safety mode, emergency-stop, and service status |
+| `POST` | `/api/emergency-stop` | Persistently activate emergency stop |
+| `GET` | `/api/accounts` | List MySQL-backed ad accounts |
+| `PATCH` | `/api/accounts/{account_id}/toggle` | Enable or disable an account |
+| `GET` | `/api/ads/campaigns` | Read stored campaigns |
+| `GET` | `/api/ads/adsets` | Read stored ad sets |
+| `GET` | `/api/ads/insights` | Read stored insights |
+| `POST` | `/api/ads/sync` | Manually sync enabled accounts from Meta |
+| `GET` | `/api/settings` | Read dashboard settings and safe status values |
+| `PUT` | `/api/settings` | Update supported dashboard settings |
 
-Errors use `{ "error_code": "...", "message": "..." }`. Meta error #200 maps to 403, other Meta errors to 502, and database errors to 500. Emergency-stop refusal returns 423.
-
-## Run and test
-
-From the project root:
-
-```powershell
-uvicorn backend.main:app --port 8001
-```
-
-Run the API tests with:
-
-```powershell
-pytest
-```
-
-Configuration keys and safe example values are documented in `.env.example`; do not put credentials in the frontend or logs.
+MySQL is the source of truth for accounts; `accounts.json` is only a one-time import source. Emergency stop is persisted in MySQL and blocks Meta calls and syncs while active. Errors use `{ "error_code": "...", "message": "..." }`; Meta error `#200` maps to HTTP 403, other Meta errors to 502, database errors to 500, and emergency-stop refusal to 423.

@@ -1,8 +1,12 @@
+# Application dependencies
 fastapi>=0.115
 pydantic>=2.8
+starlette>=0.40,<1.0
 uvicorn>=0.30
 mysql-connector-python>=9.0
 python-dotenv>=1.0
 requests>=2.32
+
+# Test dependencies
 httpx>=0.27
 pytest>=8.0
