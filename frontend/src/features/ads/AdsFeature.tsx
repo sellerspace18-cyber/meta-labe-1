@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useEffect, useMemo, useState, type FormEvent } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel, formatMoney } from "@/components/ui";
 import { adsApi } from "./api";
@@ -12,6 +12,7 @@ import type {
   ClassifiedCampaign,
   ClassifiedAd,
   DatePreset,
+  SyncProgress,
 } from "./types";
 
 type Tab = "campaigns" | "adsets" | "ads" | "breakdowns";
@@ -34,6 +35,14 @@ const dateOptions: Array<{ value: DatePreset; label: string }> = [
   { value: "last_30d", label: "Last 30 days" },
 ];
 
+const syncSteps = [
+  "Checking safety controls & active accounts",
+  "Fetching Meta Campaigns, Ad Sets & Creatives",
+  "Fetching Meta Audience & Placement Breakdowns",
+  "Saving classified snapshot to MySQL",
+  "Sync completed",
+];
+
 export function AdsFeature() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [status, setStatus] = useState<AdsStatus | null>(null);
@@ -47,10 +56,15 @@ export function AdsFeature() {
   const [activeTab, setActiveTab] = useState<Tab>("campaigns");
   const [drillCampaignId, setDrillCampaignId] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [syncPolling, setSyncPolling] = useState(false);
+  const [syncModalOpen, setSyncModalOpen] = useState(false);
+  const [syncProgress, setSyncProgress] = useState<SyncProgress | null>(null);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [editingCampaign, setEditingCampaign] = useState<ClassifiedCampaign | null>(null);
   const [editingAd, setEditingAd] = useState<ClassifiedAd | null>(null);
+  const syncStartedAt = useRef(0);
 
   useEffect(() => {
     let active = true;
@@ -77,6 +91,41 @@ export function AdsFeature() {
     };
   }, []);
 
+  useEffect(() => {
+    if (!syncing || !syncPolling) return;
+    let active = true;
+    let requestPending = false;
+    const pollStatus = async () => {
+      if (requestPending) return;
+      requestPending = true;
+      try {
+        const progress = await adsApi.syncStatus();
+        if (!active) return;
+        const startedAt = progress.started_at
+          ? new Date(progress.started_at).getTime()
+          : 0;
+        if (startedAt < syncStartedAt.current) return;
+        setSyncProgress(progress);
+        setError("");
+        if (!progress.in_progress && progress.completed_at) {
+          setSyncPolling(false);
+        }
+      } catch (requestError) {
+        if (active) {
+          setError(messageFor(requestError, "Sync progress could not be refreshed."));
+        }
+      } finally {
+        requestPending = false;
+      }
+    };
+    void pollStatus();
+    const interval = window.setInterval(() => void pollStatus(), 700);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, [syncPolling, syncing]);
+
   const visibleSnapshots = useMemo(
     () => snapshots.filter((snapshot) =>
       (accountId === "ALL" || snapshot.account_id === accountId)
@@ -95,6 +144,34 @@ export function AdsFeature() {
     setBaselineId(latest
       ? String(matching.find((snapshot) => snapshot.id !== latest.id)?.id ?? "")
       : "");
+  }
+
+  async function refreshClassifiedView(): Promise<boolean> {
+    const updatedSnapshots = await adsApi.snapshots(accountId === "ALL" ? undefined : accountId);
+    setSnapshots(updatedSnapshots);
+    const matching = updatedSnapshots.filter((snapshot) =>
+      snapshot.date_preset === datePreset
+      && (accountId === "ALL" || snapshot.account_id === accountId),
+    );
+    const latest = matching[0];
+    if (!latest) return false;
+
+    setSnapshotId(String(latest.id));
+    const baseline = matching.find((snapshot) => snapshot.id !== latest.id);
+    setBaselineId(baseline ? String(baseline.id) : "");
+    const [primary, baselineResult] = await Promise.all([
+      adsApi.classified({
+        snapshotId: latest.id,
+        compareSnapshotId: baseline?.id,
+        datePreset,
+      }),
+      baseline
+        ? adsApi.classified({ snapshotId: baseline.id, datePreset })
+        : Promise.resolve(null),
+    ]);
+    setData(primary);
+    setBaselineData(baselineResult);
+    return true;
   }
 
   async function confirm(event: FormEvent<HTMLFormElement>) {
@@ -138,41 +215,71 @@ export function AdsFeature() {
   }
 
   async function syncFromMeta() {
+    syncStartedAt.current = Date.now();
+    setSyncProgress({
+      in_progress: true,
+      step: 1,
+      total_steps: 5,
+      stage: syncSteps[0],
+      detail: "Starting sync and checking safety controls.",
+      started_at: new Date(syncStartedAt.current).toISOString(),
+      completed_at: null,
+      error: null,
+    });
+    setSyncModalOpen(true);
+    setSyncPolling(true);
+    setSyncing(true);
     setLoading(true);
     setError("");
     setNotice("");
     try {
       const result = await adsApi.sync(datePreset);
-      const updatedSnapshots = await adsApi.snapshots(accountId === "ALL" ? undefined : accountId);
-      setSnapshots(updatedSnapshots);
-      const matching = updatedSnapshots.filter((snapshot) =>
-        snapshot.date_preset === datePreset
-        && (accountId === "ALL" || snapshot.account_id === accountId),
-      );
-      const latest = matching[0];
-      if (!latest) {
-        setNotice(`${result.message} No matching snapshot is available yet.`);
-      } else {
-        setSnapshotId(String(latest.id));
-        const baseline = matching.find((snapshot) => snapshot.id !== latest.id);
-        setBaselineId(baseline ? String(baseline.id) : "");
-        const [primary, baselineResult] = await Promise.all([
-          adsApi.classified({
-            snapshotId: latest.id,
-            compareSnapshotId: baseline?.id,
-            datePreset,
-          }),
-          baseline
-            ? adsApi.classified({ snapshotId: baseline.id, datePreset })
-            : Promise.resolve(null),
-        ]);
-        setData(primary);
-        setBaselineData(baselineResult);
-        setNotice(`${result.message} ${result.accounts_synced} accounts · ${result.campaigns_saved} campaigns.`);
+      setSyncPolling(false);
+      try {
+        setSyncProgress(await adsApi.syncStatus());
+      } catch (statusError) {
+        setError(messageFor(statusError, "Sync completed, but its final progress could not be loaded."));
+        setSyncProgress({
+          in_progress: false,
+          step: 5,
+          total_steps: 5,
+          stage: syncSteps[4],
+          detail: result.message,
+          started_at: new Date(syncStartedAt.current).toISOString(),
+          completed_at: new Date().toISOString(),
+          error: null,
+        });
+      }
+      try {
+        const hasSnapshot = await refreshClassifiedView();
+        setNotice(hasSnapshot
+          ? `${result.message} ${result.accounts_synced} accounts · ${result.campaigns_saved} campaigns.`
+          : `${result.message} No matching snapshot is available yet.`);
+      } catch (refreshError) {
+        setError(messageFor(refreshError, "Sync completed, but the classified snapshot could not be refreshed."));
       }
     } catch (requestError) {
-      setError(messageFor(requestError, "Meta sync could not be completed."));
+      const message = messageFor(requestError, "Meta sync could not be completed.");
+      setError(message);
+      setSyncPolling(false);
+      setSyncProgress((current) => ({
+        in_progress: false,
+        step: current?.step ?? 1,
+        total_steps: 5,
+        stage: current?.stage ?? syncSteps[0],
+        detail: message,
+        started_at: current?.started_at ?? new Date(syncStartedAt.current).toISOString(),
+        completed_at: new Date().toISOString(),
+        error: message,
+      }));
+      try {
+        await refreshClassifiedView();
+      } catch (refreshError) {
+        setError(`${message} ${messageFor(refreshError, "The stored classified snapshot could not be refreshed.")}`);
+      }
     } finally {
+      setSyncPolling(false);
+      setSyncing(false);
       setLoading(false);
     }
   }
@@ -334,9 +441,9 @@ export function AdsFeature() {
             className="button button-secondary"
             type="button"
             onClick={() => void syncFromMeta()}
-            disabled={loading || status?.emergency_stop}
+            disabled={loading || syncing || status?.emergency_stop}
           >
-            {loading ? "Working…" : "Sync from Meta"}
+            {syncing ? "Syncing…" : "Sync from Meta"}
           </button>
         </form>
         {status?.emergency_stop && (
@@ -437,6 +544,70 @@ export function AdsFeature() {
             {activeTab === "breakdowns" && <BreakdownSections breakdowns={data.breakdowns} />}
           </Panel>
         </>
+      )}
+      {syncModalOpen && syncProgress && (
+        <div className="sync-modal-backdrop">
+          <section
+            className="sync-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="sync-modal-title"
+            aria-busy={syncing}
+          >
+            <header className="sync-modal-header">
+              <div>
+                <p className="sync-modal-eyebrow">META ADS</p>
+                <h2 id="sync-modal-title">Sync progress</h2>
+              </div>
+              <span className={`sync-status-pill ${syncProgress.error ? "is-error" : syncing ? "is-running" : "is-complete"}`}>
+                <span aria-hidden="true" />
+                {syncProgress.error ? "Error" : syncing ? "In progress" : "Complete"}
+              </span>
+            </header>
+            <ol className="sync-step-list">
+              {syncSteps.map((step, index) => {
+                const stepNumber = index + 1;
+                const completed = syncProgress.step > stepNumber
+                  || (!syncing && !syncProgress.error && stepNumber === 5);
+                const current = syncProgress.step === stepNumber && syncing;
+                const failed = syncProgress.step === stepNumber && Boolean(syncProgress.error);
+                const stateClass = completed
+                  ? "is-complete"
+                  : current
+                    ? "is-current"
+                    : failed
+                      ? "is-error"
+                      : "";
+                return (
+                  <li className={`sync-step ${stateClass}`} key={step}>
+                    <span className="sync-step-indicator" aria-hidden="true">
+                      {completed ? "✓" : failed ? "!" : stepNumber}
+                    </span>
+                    <div className="sync-step-copy">
+                      <strong>{step}</strong>
+                      {current && <p>{syncProgress.detail}</p>}
+                    </div>
+                    {current && <span className="sync-step-spinner" aria-label="In progress" />}
+                  </li>
+                );
+              })}
+            </ol>
+            {syncProgress.error && (
+              <p className="sync-modal-error" role="alert">{syncProgress.error}</p>
+            )}
+            {!syncing && (
+              <footer className="sync-modal-footer">
+                <button
+                  className="button button-primary"
+                  type="button"
+                  onClick={() => setSyncModalOpen(false)}
+                >
+                  Close
+                </button>
+              </footer>
+            )}
+          </section>
+        </div>
       )}
     </>
   );

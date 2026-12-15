@@ -42,6 +42,17 @@ class SyncResponse(BaseModel):
     message: str
 
 
+class SyncProgressResponse(BaseModel):
+    in_progress: bool
+    step: int = Field(ge=0, le=5)
+    total_steps: int
+    stage: str
+    detail: str
+    started_at: datetime | None
+    completed_at: datetime | None
+    error: str | None
+
+
 class SettingsResponse(BaseModel):
     safety_mode: SafetyMode
     emergency_stop: bool

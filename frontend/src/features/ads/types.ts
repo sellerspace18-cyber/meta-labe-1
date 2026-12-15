@@ -28,6 +28,17 @@ export interface SyncResponse {
   message: string;
 }
 
+export interface SyncProgress {
+  in_progress: boolean;
+  step: number;
+  total_steps: number;
+  stage: string;
+  detail: string;
+  started_at: string | null;
+  completed_at: string | null;
+  error: string | null;
+}
+
 export interface SnapshotItem {
   id: number;
   account_id: string;

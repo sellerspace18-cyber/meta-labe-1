@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime
+from typing import Any
 from unittest.mock import Mock
 
 import pytest
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from mysql.connector import Error as MySQLError
 
 from backend.main import app
+from backend.services import sync_service
 from database import DatabaseError
 from database.database import _import_accounts_json_once
 from logger import ErrorCode
@@ -262,7 +264,7 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         "backend.services.sync_service.enabled_accounts",
         lambda: [{"account_id": "act_test", "name": "Test", "rate_limit_per_hour": 10}],
     )
-    provider = Mock(return_value={
+    provider_payload: dict[str, Any] = {
         "account": {"account_id": "act_test", "name": "Test"},
         "campaigns": [{"campaign_id": "c1", "conversions": 2, "results": 2}],
         "ad_sets": [],
@@ -272,7 +274,15 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         "audience_insights": [],
         "classified": {},
         "account_name": "Test",
-    })
+    }
+
+    def fetch_provider(*_: Any, **kwargs: Any) -> dict[str, Any]:
+        callback = kwargs["on_breakdowns_started"]
+        callback()
+        assert sync_service.get_sync_progress()["step"] == 3
+        return provider_payload
+
+    provider = Mock(side_effect=fetch_provider)
     monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", provider)
     monkeypatch.setattr("backend.services.sync_service.upsert_ad_account_info", Mock())
     upsert_campaigns = Mock(return_value=1)
@@ -288,6 +298,11 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
     assert response.status_code == 200
     assert response.json()["accounts_synced"] == 1
     assert response.json()["campaigns_saved"] == 1
+    progress = client.get("/api/ads/sync/status")
+    assert progress.status_code == 200
+    assert progress.json()["step"] == 5
+    assert progress.json()["stage"] == "Sync completed"
+    assert progress.json()["in_progress"] is False
     provider.assert_called_once()
     upsert_campaigns.assert_called_once_with([{"campaign_id": "c1", "results": 2}])
     create_snapshot.assert_called_once_with(
@@ -314,6 +329,49 @@ def test_sync_persists_provider_data(client: TestClient, monkeypatch: pytest.Mon
         date_preset="yesterday",
         classified_data={},
     )
+
+
+def test_sync_status_is_in_memory_only(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_state = Mock(side_effect=AssertionError("sync status must not query MySQL"))
+    meta_fetch = Mock(side_effect=AssertionError("sync status must not call Meta"))
+    monkeypatch.setattr("backend.services.sync_service.get_system_state", db_state)
+    monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", meta_fetch)
+
+    response = client.get("/api/ads/sync/status")
+
+    assert response.status_code == 200
+    assert set(response.json()) == {
+        "in_progress",
+        "step",
+        "total_steps",
+        "stage",
+        "detail",
+        "started_at",
+        "completed_at",
+        "error",
+    }
+    db_state.assert_not_called()
+    meta_fetch.assert_not_called()
+
+
+def test_duplicate_sync_returns_conflict_without_calling_meta(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    meta_fetch = Mock()
+    monkeypatch.setattr("backend.services.sync_service.fetch_ad_account", meta_fetch)
+    assert sync_service._sync_lock.acquire(blocking=False)
+    try:
+        response = client.post("/api/ads/sync")
+    finally:
+        sync_service._sync_lock.release()
+
+    assert response.status_code == 409
+    assert response.json()["message"] == "A Meta sync is already in progress."
+    meta_fetch.assert_not_called()
 
 
 def test_sync_refuses_when_emergency_stop_is_persisted(

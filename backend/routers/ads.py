@@ -1,19 +1,25 @@
 """Accounts, stored Meta ads data, and manual synchronization routes."""
 
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Path, Query
+from fastapi.responses import JSONResponse
 
 from backend.schemas import (
     AccountToggleRequest,
     AccountToggleResponse,
     DatePreset,
+    SyncProgressResponse,
     SyncResponse,
 )
 from backend.services.accounts import list_accounts, toggle_account
 from backend.services.reporting import load_ads_data
-from backend.services.sync_service import sync_enabled_accounts
+from backend.services.sync_service import (
+    SyncInProgressError,
+    get_sync_progress,
+    sync_enabled_accounts,
+)
 from database.repo import get_daily_insights
 
 router = APIRouter(tags=["accounts and ads"])
@@ -84,5 +90,22 @@ def insights(
 
 
 @router.post("/ads/sync", response_model=SyncResponse)
-def sync(date_preset: DatePreset = "last_30d") -> SyncResponse:
-    return SyncResponse(**sync_enabled_accounts(date_preset))
+def sync(date_preset: DatePreset = "last_30d") -> SyncResponse | JSONResponse:
+    try:
+        return SyncResponse(**sync_enabled_accounts(date_preset))
+    except SyncInProgressError:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error_code": "CONFIG_ERR",
+                "message": "A Meta sync is already in progress.",
+                "layer": "backend.sync",
+                "endpoint": "/api/ads/sync",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            },
+        )
+
+
+@router.get("/ads/sync/status", response_model=SyncProgressResponse)
+def sync_status() -> SyncProgressResponse:
+    return SyncProgressResponse(**get_sync_progress())

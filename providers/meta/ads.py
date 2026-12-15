@@ -253,6 +253,7 @@ def fetch_ad_account(
     date_preset: str = "last_30d",
     *,
     before_request: Callable[[], None] | None = None,
+    on_breakdowns_started: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Fetch and normalize an account's Meta data without writing application storage."""
     config.reload_config()
@@ -623,6 +624,8 @@ def fetch_ad_account(
             "updated_at": updated_at,
         })
 
+    if on_breakdowns_started is not None:
+        on_breakdowns_started()
     platform_data = meta_get_all(
         f"{account_id}/insights",
         token,

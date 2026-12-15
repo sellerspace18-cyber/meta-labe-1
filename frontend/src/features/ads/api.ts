@@ -6,6 +6,7 @@ import type {
   SnapshotComparison,
   SnapshotItem,
   SyncResponse,
+  SyncProgress,
   ClassifiedResponse,
   DatePreset,
   ClassifiedCampaign,
@@ -63,6 +64,7 @@ export const adsApi = {
     baseRequest<SyncResponse>(`/api/ads/sync${queryString({ date_preset: datePreset })}`, { method: "POST" }, {
       successMessage: "Meta sync completed.",
     }),
+  syncStatus: () => baseRequest<SyncProgress>("/api/ads/sync/status"),
   updateCampaign: (snapshotId: number, campaignId: string, update: Partial<ClassifiedCampaign>) =>
     baseRequest<ClassifiedCampaign>(
       `/api/snapshots/classified/campaigns/${snapshotId}/${encodeURIComponent(campaignId)}`,

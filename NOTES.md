@@ -482,3 +482,16 @@ except Exception:
 - Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; npm.cmd run build`
 - Result: passed with exit code 0. Next.js compiled successfully, TypeScript finished successfully, all 7 static pages were generated, and `/ads` was prerendered.
 - Secret handling: did not open `.env`, `frontend/.env.local`, or `accounts.json`.
+
+### Step 22 — add sync progress and duplicate-sync protection
+
+- Added a thread-safe in-memory sync lock and progress state, with status-only `GET /api/ads/sync/status`, five-stage updates, and a 409 response for overlapping manual syncs. Automatic sync skips rather than overlapping an active sync.
+- Added the progress popup and 700 ms status polling to the Ads feature. Polling stops at terminal status, the sync button stays disabled while the request is active, and the classified view refreshes after success or failure.
+- Added API tests for final stage reporting, a database/Meta-free status read, and duplicate-sync rejection. Updated the Meta provider callback to mark the start of audience/placement retrieval.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend; if ($?) { Write-Output 'compileall database logger providers backend: PASS'; .\venv\Scripts\pytest.exe }`
+- Result: compileall passed; `45 passed in 35.94s`.
+- Command run: `Set-Location 'C:\Users\pc\OneDrive\Desktop\HELPER\meta-lab\frontend'; cmd.exe /c "npm.cmd run lint && npm.cmd run build"`
+- Result: lint passed and production build passed; TypeScript completed and all 7 static pages were generated.
+- Command run: `git diff --check`
+- Result: passed.
+- `frontend/dashbord/` was left untouched. The pre-existing `frontend/next-env.d.ts` edit was preserved after Next.js build generation.
