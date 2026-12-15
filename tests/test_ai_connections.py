@@ -276,14 +276,7 @@ def test_ai_reveal_requires_authentication(monkeypatch) -> None:
     assert response.status_code == 401
 
 
-def test_ai_agent_prefers_default_mysql_connection(monkeypatch) -> None:
-    mysql_settings = {
-        "provider": "openai",
-        "model": "gpt-mysql",
-        "base_url": "https://api.example.test",
-        "api_key": "synthetic-mysql-ai-key",
-    }
-    fallback = Mock(return_value={"api_key": "synthetic-vault-key"})
+def test_ai_agent_uses_only_enabled_provider_registry_credentials(monkeypatch) -> None:
     monkeypatch.setattr(ai_agent.config, "reload_config", lambda: None)
     monkeypatch.setattr(ai_agent.config, "DEFAULT_DATE_PRESET", "last_7d")
     monkeypatch.setattr(ai_agent, "get_accounts", lambda **_kwargs: [])
@@ -292,10 +285,24 @@ def test_ai_agent_prefers_default_mysql_connection(monkeypatch) -> None:
         "load_ads_data",
         lambda **_kwargs: {"campaigns": [], "ads": []},
     )
-    monkeypatch.setattr(ai_agent, "resolve_default_ai_connection", lambda: mysql_settings)
-    monkeypatch.setattr(ai_agent, "resolve_ai_settings", fallback)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-env-deepseek-key")
+    monkeypatch.setattr(ai_agent, "get_provider_runtime_config", lambda _slug: None)
 
-    response = ai_agent.chat("Summarize")
+    unavailable = ai_agent.chat("Summarize")
+    assert unavailable.metrics_used["external_llm_configured"] is False
+    assert unavailable.metrics_used["external_llm_error"] == {
+        "error_code": "CONFIG_ERR",
+        "message": "No enabled AI provider with an active API key is configured in MySQL.",
+    }
 
-    assert response.metrics_used["external_llm_configured"] is True
-    fallback.assert_not_called()
+    monkeypatch.setattr(
+        ai_agent,
+        "get_provider_runtime_config",
+        lambda slug: (
+            {"DEEPSEEK_API_KEY": "synthetic-mysql-deepseek-key"}
+            if slug == "deepseek-ai"
+            else None
+        ),
+    )
+    configured = ai_agent.chat("Summarize")
+    assert configured.metrics_used["external_llm_configured"] is True

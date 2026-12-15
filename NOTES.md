@@ -655,6 +655,20 @@ except Exception:
 - Command run: `git diff --check`
 - Result: passed; Git reported only its LF-to-CRLF working-copy notice for `NOTES.md`.
 
+### Phase 1 - clean connection core and strict MySQL runtime resolution
+
+- Expanded the environment import registry for Meta Production, Meta Sandbox, Meta Pages, Meta WhatsApp, DeepSeek AI, and the existing AI provider; imports now skip provider variables already present in MySQL.
+- Switched Meta sync and Sandbox runtime credentials to enabled provider registry values only. AI-agent external-provider availability now comes only from the provider registry. Removed environment token fallbacks from Meta ads and Sandbox providers and made token redaction use the request token.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_providers_registry.py tests\test_connections.py tests\test_ai_connections.py tests\test_step2_features.py tests\test_classified_snapshots.py tests\test_api.py -q`
+- Result: 74 tests passed in 5.07s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 89 tests passed in 5.05s.
+- Command run: `git diff --check`
+- Result: passed; Git reported an LF-to-CRLF working-copy notice for `providers/meta/client.py`.
+- `.env`, `frontend/.env.local`, and `accounts.json` were not opened. No frontend files were modified.
+
 ### Step 38 - unified external providers registry
 
 - Added MySQL tables and repository support for `external_providers`, `provider_variables`, and `provider_history`, including encrypted variable storage, masking, reveal, CRUD archival, environment import, and runtime registry resolution.
@@ -682,3 +696,25 @@ except Exception:
 - Result: 82 tests passed in 9.45s.
 - Command run: `git diff --check`
 - Result: passed; Git reported only its LF-to-CRLF working-copy notice for `NOTES.md`.
+
+### Phase 1 - final verification update
+
+- The first full run after adding the final Sandbox error-path test found a missing `MetaAPIError` import in `backend/services/sandbox.py` (89 passed, 1 failed in 14.74s). Added the import and reran validation.
+- Command run: `.\venv\Scripts\pytest.exe tests\test_step2_features.py tests\test_connections.py tests\test_providers_registry.py tests\test_ai_connections.py tests\test_classified_snapshots.py tests\test_api.py -q`
+- Result: 75 tests passed in 3.56s.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 90 tests passed in 7.46s.
+- Command run: `git diff --check`
+- Result: passed; Git reported LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.
+
+### Phase 1 - final registry status verification
+
+- Runtime registry resolution now rejects both `enabled=false` and provider status `DISABLED`; inactive variables remain unavailable.
+- Command run: `.\venv\Scripts\python.exe -m compileall database logger providers backend`
+- Result: passed.
+- Command run: `.\venv\Scripts\pytest.exe`
+- Result: 90 tests passed in 5.17s.
+- Command run: `git diff --check`
+- Result: passed; Git reported LF-to-CRLF working-copy notices for `NOTES.md` and `providers/meta/client.py`.

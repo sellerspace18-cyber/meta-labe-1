@@ -12,6 +12,7 @@ from backend.services import sandbox as sandbox_service
 from backend.services import settings as settings_service
 from backend.services import snapshots as snapshots_service
 from providers.meta import ads, sandbox
+from providers.meta.client import MetaAPIError
 
 
 def test_snapshot_and_sandbox_routes_use_isolated_services(
@@ -142,13 +143,16 @@ def test_control_settings_persist_and_clamp_auto_sync_interval(
 def test_campaign_metrics_are_normalized_from_actions_and_purchase_roas(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(ads.config, "reload_config", lambda: None)
-    monkeypatch.setattr(ads.config, "META_ADS_TOKEN", "synthetic-read-token")
+    token = "synthetic-read-token"
     monkeypatch.setattr(ads, "check_and_record", lambda *_: None)
     monkeypatch.setattr(
         ads,
         "meta_get",
-        lambda *_args, **_kwargs: {"id": "act_1", "name": "Test", "currency": "USD"},
+        lambda *_args, **_kwargs: {
+            "id": "act_1",
+            "name": f"Test {token}",
+            "currency": "USD",
+        },
     )
 
     def get_all(endpoint: str, *_args: object, **_kwargs: object) -> list[dict[str, object]]:
@@ -176,7 +180,10 @@ def test_campaign_metrics_are_normalized_from_actions_and_purchase_roas(
 
     monkeypatch.setattr(ads, "meta_get_all", get_all)
 
-    result = ads.fetch_ad_account({"id": "act_1", "name": "Test"})
+    result = ads.fetch_ad_account(
+        {"id": "act_1", "name": "Test"},
+        access_token=token,
+    )
     campaign = result["campaigns"][0]
 
     assert campaign["status"] == "ACTIVE"
@@ -184,18 +191,14 @@ def test_campaign_metrics_are_normalized_from_actions_and_purchase_roas(
     assert campaign["daily_budget"] == 15
     assert campaign["conversions"] == 2
     assert campaign["roas"] == 3.75
+    assert result["account"]["name"] == "Test [REDACTED]"
 
 
 def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sandbox_token = "synthetic-sandbox-token"
-    monkeypatch.setattr(sandbox.config, "reload_config", lambda: None)
     monkeypatch.setattr(sandbox.config, "META_GRAPH_BASE_URL", "https://graph.test")
-    monkeypatch.setattr(sandbox.config, "META_API_VERSION", "v99.0")
-    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", sandbox_token)
-    monkeypatch.setenv("META_SANDBOX_AD_ACCOUNT_ID", "act_123")
-    monkeypatch.setenv("META_SANDBOX_PAGE_ID", "456")
     ids = iter(("campaign_1", "adset_1", "creative_1", "ad_1"))
     requests: list[tuple[str, dict[str, object]]] = []
 
@@ -217,6 +220,9 @@ def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
     before_request = Mock()
 
     result = sandbox.create_test_ad(
+        token=sandbox_token,
+        account_id="act_123",
+        page_id="456",
         before_request=before_request,
         api_version="v20.0",
         app_id="synthetic-meta-app-id",
@@ -280,3 +286,23 @@ def test_sandbox_creation_requires_the_explicit_enable_setting(
         sandbox_service.create_sandbox_ad()
 
     create.assert_not_called()
+
+
+def test_sandbox_creation_requires_registry_token_even_when_environment_has_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        sandbox_service,
+        "control_settings",
+        lambda: {"EMERGENCY_STOP": False, "SANDBOX_ADS_ENABLED": True},
+    )
+    monkeypatch.setattr(
+        "backend.services.connections.get_provider_runtime_config",
+        lambda _slug: None,
+    )
+    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-env-sandbox-token")
+
+    with pytest.raises(MetaAPIError, match="configured in MySQL") as error:
+        sandbox_service.create_sandbox_ad()
+
+    assert error.value.error_code == "META_API_ERR"

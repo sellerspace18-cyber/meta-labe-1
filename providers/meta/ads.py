@@ -137,21 +137,16 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
 
-def _safe_content(value: Any) -> str:
+def _safe_content(value: Any, *secrets: str) -> str:
     content = str(value or "")
-    secrets = (
-        config.META_ADS_TOKEN, config.META_APP_SECRET, config.META_PAGE_TOKEN,
-        config.META_WHATSAPP_TOKEN, config.META_WHATSAPP_VERIFY_TOKEN,
-        config.MYSQL_PASSWORD, *config.AI_API_KEYS.values(),
-    )
     for secret in secrets:
         if secret:
             content = content.replace(secret, "[REDACTED]")
     return content
 
 
-def _safe_thumbnail_url(value: Any) -> str:
-    raw_url = _safe_content(value)
+def _safe_thumbnail_url(value: Any, *secrets: str) -> str:
+    raw_url = _safe_content(value, *secrets)
     if not raw_url:
         return ""
     parsed = urlsplit(raw_url)
@@ -264,7 +259,7 @@ def fetch_ad_account(
     if date_preset not in DATE_PRESETS:
         raise MetaAPIError("Unsupported date preset.")
 
-    token = access_token or config.META_ADS_TOKEN
+    token = access_token or ""
     if not token:
         raise MetaAPIError("Meta ads access is not configured.")
 
@@ -290,7 +285,7 @@ def fetch_ad_account(
         token,
         params={"fields": ACCOUNT_FIELDS},
     )
-    account_name = _safe_content(account_data.get("name") or account_name)
+    account_name = _safe_content(account_data.get("name") or account_name, token)
     currency = str(account_data.get("currency") or "")
     normalized_account = {
         "account_id": account_id,
@@ -301,7 +296,7 @@ def fetch_ad_account(
         "balance": _minor_units(account_data.get("balance")),
         "spend_cap": _minor_units(account_data.get("spend_cap")),
         "timezone_name": account_data.get("timezone_name", ""),
-        "business_name": _safe_content(account_data.get("business_name", "")),
+        "business_name": _safe_content(account_data.get("business_name", ""), token),
     }
     campaigns = get_meta_all(
         f"{account_id}/campaigns",
@@ -346,7 +341,7 @@ def fetch_ad_account(
             "campaign_id": campaign_id,
             "account_id": account_id,
             "account_name": account_name,
-            "name": _safe_content(campaign.get("name", "Unnamed")),
+            "name": _safe_content(campaign.get("name", "Unnamed"), token),
             "status": campaign.get("status", "UNKNOWN"),
             "effective_status": campaign.get("effective_status", campaign.get("status", "UNKNOWN")),
             "objective": objective,
@@ -425,7 +420,7 @@ def fetch_ad_account(
             "campaign_id": str(ad_set.get("campaign_id", "")),
             "account_id": account_id,
             "date_preset": date_preset,
-            "name": _safe_content(ad_set.get("name", "Unnamed")),
+            "name": _safe_content(ad_set.get("name", "Unnamed"), token),
             "status": ad_set.get("status", "UNKNOWN"),
             "effective_status": ad_set.get("effective_status", ad_set.get("status", "UNKNOWN")),
             "optimization_goal": ad_set.get("optimization_goal", ""),
@@ -521,7 +516,8 @@ def fetch_ad_account(
                 else ""
             )
         image_url = _safe_thumbnail_url(
-            creative.get("image_url") or link_data.get("picture")
+            creative.get("image_url") or link_data.get("picture"),
+            token,
         )
         ad_row = {
             "ad_id": ad_id,
@@ -529,14 +525,14 @@ def fetch_ad_account(
             "campaign_id": str(ad.get("campaign_id", "")),
             "account_id": account_id,
             "date_preset": date_preset,
-            "name": _safe_content(ad.get("name", "Unnamed")),
+            "name": _safe_content(ad.get("name", "Unnamed"), token),
             "status": ad.get("status", "UNKNOWN"),
             "effective_status": ad.get("effective_status", ad.get("status", "UNKNOWN")),
             "creative_id": str(creative.get("id", "")),
-            "creative_title": _safe_content(creative.get("title")),
-            "creative_body": _safe_content(creative.get("body")),
-            "creative_video_id": _safe_content(creative.get("video_id", "")),
-            "thumbnail_url": _safe_thumbnail_url(creative.get("thumbnail_url")),
+            "creative_title": _safe_content(creative.get("title"), token),
+            "creative_body": _safe_content(creative.get("body"), token),
+            "creative_video_id": _safe_content(creative.get("video_id", ""), token),
+            "thumbnail_url": _safe_thumbnail_url(creative.get("thumbnail_url"), token),
             "image_url": image_url,
             "currency": currency,
             "spend": round(spend, 2),
@@ -562,7 +558,7 @@ def fetch_ad_account(
             "creative_type": _creative_type(creative),
             "creative_title": ad_row["creative_title"],
             "creative_body": ad_row["creative_body"],
-            "call_to_action": _safe_content(call_to_action),
+            "call_to_action": _safe_content(call_to_action, token),
             "image_url": image_url,
             "thumbnail_url": ad_row["thumbnail_url"],
             "video_id": ad_row["creative_video_id"],
@@ -613,7 +609,7 @@ def fetch_ad_account(
             "date_start": date_start,
             "campaign_id": campaign_id,
             "account_id": account_id,
-            "ad_name": _safe_content(insight.get("ad_name")),
+            "ad_name": _safe_content(insight.get("ad_name"), token),
             "spend": round(spend, 2),
             "impressions": int(_number(insight.get("impressions"))),
             "reach": int(_number(insight.get("reach"))),

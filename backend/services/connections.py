@@ -1,10 +1,8 @@
 """Backend orchestration for Meta connections, tokens, verification, and events."""
 
-import os
 from collections.abc import Callable
 from typing import Any
 
-import config
 from database.providers_repo import get_provider_runtime_config
 from database.connections_repo import (
     create_connection as create_connection_row,
@@ -12,7 +10,6 @@ from database.connections_repo import (
     get_access_token,
     get_connection,
     get_connection_by_account,
-    get_connection_by_type,
     import_env_meta_connections as import_env_meta_connections_row,
     list_connection_history,
     list_connections as list_connection_rows,
@@ -97,83 +94,45 @@ def resolve_meta_credentials(
 ) -> dict[str, str | int | None]:
     if account_type == "PRODUCTION":
         registry = get_provider_runtime_config("meta-production")
-        if registry:
-            token = str(registry.get("META_ACCESS_TOKEN") or registry.get("access_token") or "")
-            if token:
-                return {
-                    "access_token": token,
-                    "rate_limit_per_hour": None,
-                    "api_version": str(registry.get("META_API_VERSION") or "v21.0"),
-                    "app_id": str(registry.get("META_APP_ID") or ""),
-                }
-    connection = _connection_for_account(account_id, account_type=account_type)
-    if connection:
-        if not connection["enabled"]:
-            raise MetaAPIError("The configured Meta connection is disabled.")
+        variables = registry or {}
+        token = str(
+            variables.get("META_ACCESS_TOKEN")
+            or variables.get("META_ADS_TOKEN")
+            or ""
+        )
+        if not token:
+            raise MetaAPIError(
+                "The enabled Meta Production provider is not configured in MySQL "
+                "with an active ads access token."
+            )
         return {
-            "access_token": get_access_token(int(connection["id"])),
-            "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
-            "api_version": str(connection.get("api_version") or "v21.0"),
-            "app_id": str(connection.get("app_id") or ""),
+            "access_token": token,
+            "rate_limit_per_hour": None,
+            "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
+            "app_id": str(variables.get("META_APP_ID") or ""),
         }
-    config.reload_config()
-    return {
-        "access_token": config.META_ADS_TOKEN,
-        "rate_limit_per_hour": None,
-        "api_version": config.META_API_VERSION,
-        "app_id": config.META_APP_ID,
-    }
+    raise MetaAPIError("The requested Meta connection type is not supported.")
 
 
 def resolve_sandbox_provider_options() -> dict[str, Any] | None:
-    config.reload_config()
     registry = get_provider_runtime_config("meta-sandbox")
-    if registry:
-        token = str(registry.get("META_SANDBOX_ADS_TOKEN") or "")
-        account_id = str(registry.get("META_SANDBOX_AD_ACCOUNT_ID") or "")
-        if token:
-            return {
-                "token": token,
-                "account_id": account_id,
-                "page_id": str(registry.get("META_PAGE_ID") or ""),
-                "rate_limit_per_hour": None,
-                "api_version": str(registry.get("META_API_VERSION") or "v21.0"),
-                "app_id": str(registry.get("META_APP_ID") or ""),
-            }
-    configured_account_id = os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "").strip()
-    connection = (
-        _connection_for_account(configured_account_id, account_type="SANDBOX")
-        if configured_account_id
-        else None
-    )
-    if connection is None:
-        connection = get_connection_by_type("SANDBOX", enabled=True)
-    if connection is None:
-        disabled_connection = get_connection_by_type("SANDBOX", enabled=False)
-        if disabled_connection:
-            raise MetaAPIError("The configured Meta sandbox connection is disabled.")
+    variables = registry or {}
+    token = str(variables.get("META_SANDBOX_ADS_TOKEN") or "")
+    if not token:
         return None
-    if not connection["enabled"]:
-        raise MetaAPIError("The configured Meta sandbox connection is disabled.")
     return {
-        "token": get_access_token(int(connection["id"])),
-        "account_id": str(connection["account_id"]),
-        "page_id": str(connection.get("page_id") or ""),
-        "rate_limit_per_hour": int(connection["rate_limit_per_hour"]),
-        "api_version": str(connection.get("api_version") or "v21.0"),
-        "app_id": str(connection.get("app_id") or ""),
+        "token": token,
+        "account_id": str(variables.get("META_SANDBOX_AD_ACCOUNT_ID") or ""),
+        "page_id": str(variables.get("META_PAGE_ID") or ""),
+        "rate_limit_per_hour": None,
+        "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
+        "app_id": str(variables.get("META_APP_ID") or ""),
     }
 
 
 def sandbox_token_configured() -> bool:
-    config.reload_config()
     registry = get_provider_runtime_config("meta-sandbox")
-    if registry and str(registry.get("META_SANDBOX_ADS_TOKEN") or ""):
-        return True
-    connection = get_connection_by_type("SANDBOX", enabled=True)
-    return bool(connection and connection["has_token"]) or bool(
-        os.getenv("META_SANDBOX_ADS_TOKEN", "").strip()
-    )
+    return bool(registry and str(registry.get("META_SANDBOX_ADS_TOKEN") or ""))
 
 
 def record_meta_error(

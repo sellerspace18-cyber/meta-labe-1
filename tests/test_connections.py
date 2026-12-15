@@ -45,6 +45,38 @@ def _configure_encryption(monkeypatch) -> None:
     monkeypatch.setattr(crypto.config, "MYSQL_PASSWORD", "synthetic-db-password")
 
 
+def test_meta_runtime_credentials_require_provider_registry_token(monkeypatch) -> None:
+    monkeypatch.setenv("META_ADS_TOKEN", "synthetic-env-meta-token")
+    monkeypatch.setattr(
+        connections_service,
+        "get_provider_runtime_config",
+        lambda _slug: None,
+    )
+
+    with pytest.raises(MetaAPIError, match="configured in MySQL"):
+        connections_service.resolve_meta_credentials("act_123")
+
+    monkeypatch.setattr(
+        connections_service,
+        "get_provider_runtime_config",
+        lambda _slug: {"enabled": True, "variables": {}},
+    )
+    with pytest.raises(MetaAPIError, match="active ads access token"):
+        connections_service.resolve_meta_credentials("act_123")
+
+
+def test_sandbox_runtime_never_uses_environment_token(monkeypatch) -> None:
+    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-env-sandbox-token")
+    monkeypatch.setattr(
+        connections_service,
+        "get_provider_runtime_config",
+        lambda _slug: None,
+    )
+
+    assert connections_service.resolve_sandbox_provider_options() is None
+    assert connections_service.sandbox_token_configured() is False
+
+
 def test_secret_encryption_and_password_fallback(monkeypatch) -> None:
     _configure_encryption(monkeypatch)
     encrypted = crypto.encrypt_secret("synthetic-token-value")

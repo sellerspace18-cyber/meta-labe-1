@@ -23,7 +23,6 @@ def test_provider_extracts_all_classified_levels_and_separate_breakdowns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(ads.config, "reload_config", lambda: None)
-    monkeypatch.setattr(ads.config, "META_ADS_TOKEN", "synthetic-read-token")
     monkeypatch.setattr(ads, "check_and_record", lambda *_: None)
     monkeypatch.setattr(
         ads,
@@ -183,7 +182,11 @@ def test_provider_extracts_all_classified_levels_and_separate_breakdowns(
         return []
 
     monkeypatch.setattr(ads, "meta_get_all", get_all)
-    result = ads.fetch_ad_account({"id": "act_1"}, "yesterday")
+    result = ads.fetch_ad_account(
+        {"id": "act_1"},
+        "yesterday",
+        access_token="synthetic-read-token",
+    )
 
     assert result["date_preset"] == "yesterday"
     assert result["classified"]["campaigns"][0]["campaign_id"] == "campaign_1"

@@ -48,18 +48,8 @@ def _base_url(api_version: str | None = None) -> str:
 
 
 def _safe_message(message: str, *additional_secrets: str) -> str:
-    """Redact configured credentials before an API error can reach UI or logs."""
-    secrets = [
-        config.META_WHATSAPP_TOKEN,
-        config.META_WHATSAPP_VERIFY_TOKEN,
-        config.META_ADS_TOKEN,
-        config.META_PAGE_TOKEN,
-        config.META_APP_SECRET,
-        config.MYSQL_PASSWORD,
-        *config.AI_API_KEYS.values(),
-        *additional_secrets,
-    ]
-    for secret in secrets:
+    """Redact credentials supplied by the caller before errors reach logs or UI."""
+    for secret in additional_secrets:
         if secret:
             message = message.replace(secret, "[REDACTED]")
     return message
@@ -113,10 +103,7 @@ def meta_get(
         raise MetaAPIError("Meta returned an invalid response.")
     if not response.ok or "error" in data:
         err = data.get("error", {})
-        msg = _safe_message(
-            str(err.get("message", f"HTTP {response.status_code}")),
-            token,
-        )
+        msg = _safe_message(str(err.get("message", f"HTTP {response.status_code}")), token)
         code = err.get("code", "unknown")
         message = f"Meta API error: {msg}"
         if str(code) == "200":

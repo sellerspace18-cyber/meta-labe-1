@@ -453,11 +453,10 @@ def update_provider_test_result(
 
 
 def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
-    config.reload_config()
     key = str(category_or_slug).strip().lower()
     if key:
         provider = get_provider_by_slug(key)
-        if provider is None:
+        if provider is None and key.upper() in _CATEGORIES:
             rows = fetch_all(
                 "external_providers",
                 {"category": key.upper(), "enabled": True},
@@ -467,10 +466,16 @@ def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
             provider = _provider_public(rows[0]) if rows else None
     else:
         provider = None
-    if provider is None or not provider.get("enabled"):
+    if (
+        provider is None
+        or not provider.get("enabled")
+        or provider.get("status") == "DISABLED"
+    ):
         return None
     variables: dict[str, str] = {}
     for variable in list_provider_variables(int(provider["id"])):
+        if variable.get("status") != "ACTIVE":
+            continue
         revealed = reveal_variable(int(provider["id"]), int(variable["id"]))
         if revealed:
             variables[revealed["var_key"]] = revealed["value"]
@@ -495,12 +500,13 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
             "auth_param_name": "Authorization",
             "auth_var_key": "META_ACCESS_TOKEN",
             "vars": (
+                ("META_ADS_TOKEN", "META_ADS_TOKEN", "TOKEN"),
                 ("META_ACCESS_TOKEN", "META_ACCESS_TOKEN", "TOKEN"),
                 ("META_AD_ACCOUNT_ID", "META_AD_ACCOUNT_ID", "ID"),
+                ("META_BUSINESS_ID", "META_BUSINESS_ID", "ID"),
                 ("META_APP_ID", "META_APP_ID", "ID"),
                 ("META_APP_SECRET", "META_APP_SECRET", "PASSWORD"),
                 ("META_API_VERSION", "META_API_VERSION", "CONFIG"),
-                ("META_PAGE_ID", "META_PAGE_ID", "ID"),
             ),
         },
         {
@@ -519,6 +525,56 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
                 ("META_APP_SECRET", "META_APP_SECRET", "PASSWORD"),
                 ("META_API_VERSION", "META_API_VERSION", "CONFIG"),
                 ("META_PAGE_ID", "META_PAGE_ID", "ID"),
+            ),
+        },
+        {
+            "slug": "meta-pages",
+            "name": "Meta Pages",
+            "category": "META",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_PAGE_TOKEN",
+            "vars": (
+                ("META_PAGE_TOKEN", "META_PAGE_TOKEN", "TOKEN"),
+                ("META_PAGE_ID", "META_PAGE_ID", "ID"),
+                ("META_IG_ACCOUNT_ID", "META_IG_ACCOUNT_ID", "ID"),
+                ("META_APP_ID", "META_APP_ID", "ID"),
+                ("META_APP_SECRET", "META_APP_SECRET", "PASSWORD"),
+                ("META_API_VERSION", "META_API_VERSION", "CONFIG"),
+            ),
+        },
+        {
+            "slug": "meta-whatsapp",
+            "name": "Meta WhatsApp",
+            "category": "MESSAGING",
+            "base_url": "https://graph.facebook.com",
+            "test_endpoint": "/me",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "META_WHATSAPP_TOKEN",
+            "vars": (
+                ("META_WHATSAPP_TOKEN", "META_WHATSAPP_TOKEN", "TOKEN"),
+                ("META_WHATSAPP_VERIFY_TOKEN", "META_WHATSAPP_VERIFY_TOKEN", "TOKEN"),
+                ("META_WHATSAPP_PHONE_ID_1", "META_WHATSAPP_PHONE_ID_1", "ID"),
+                ("META_WHATSAPP_PHONE_ID_2", "META_WHATSAPP_PHONE_ID_2", "ID"),
+                ("META_WHATSAPP_PHONE_ID_3", "META_WHATSAPP_PHONE_ID_3", "ID"),
+            ),
+        },
+        {
+            "slug": "deepseek-ai",
+            "name": "DeepSeek AI",
+            "category": "AI",
+            "base_url": "https://api.deepseek.com",
+            "test_endpoint": "/models",
+            "auth_method": "BEARER_HEADER",
+            "auth_param_name": "Authorization",
+            "auth_var_key": "DEEPSEEK_API_KEY",
+            "vars": (
+                ("DEEPSEEK_API_KEY", "DEEPSEEK_API_KEY", "API_KEY"),
+                ("DEEPSEEK_API_URL", "DEEPSEEK_API_URL", "CONFIG"),
+                ("DEEPSEEK_MODEL", "DEEPSEEK_MODEL", "CONFIG"),
             ),
         },
         {
@@ -559,9 +615,17 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
         else:
             provider_id = int(existing["id"])
 
+        existing_keys = {
+            str(variable["var_key"])
+            for variable in list_provider_variables(provider_id)
+        }
         for env_key, var_key, var_type in spec["vars"]:
             value = os.getenv(env_key, "").strip()
+            if env_key == "DEEPSEEK_MODEL" and not value:
+                value = "deepseek-flash"
             if not value:
+                continue
+            if var_key in existing_keys:
                 continue
             upsert_provider_variable(
                 provider_id,
@@ -574,5 +638,6 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
                 },
                 changed_by=changed_by,
             )
+            existing_keys.add(var_key)
         imported.append(get_provider(provider_id) or {})
     return imported

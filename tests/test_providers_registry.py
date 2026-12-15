@@ -111,6 +111,44 @@ def test_provider_update_and_delete_archive(monkeypatch) -> None:
     assert any("DELETE FROM provider_variables" in sql for sql, _ in statements)
 
 
+def test_runtime_config_omits_disabled_providers_and_inactive_variables(monkeypatch) -> None:
+    provider = _provider_row()
+    variables = [
+        {"id": 8, "var_key": "META_ACCESS_TOKEN", "status": "FAILED"},
+        {"id": 9, "var_key": "META_API_VERSION", "status": "ACTIVE"},
+    ]
+    reveals = []
+    monkeypatch.setattr(
+        providers_repo,
+        "get_provider_by_slug",
+        lambda _slug: dict(provider),
+    )
+    monkeypatch.setattr(
+        providers_repo,
+        "list_provider_variables",
+        lambda _provider_id: variables,
+    )
+    monkeypatch.setattr(
+        providers_repo,
+        "reveal_variable",
+        lambda _provider_id, var_id: (
+            reveals.append(var_id)
+            or {"var_key": "META_API_VERSION", "value": "v22.0"}
+        ),
+    )
+
+    assert providers_repo.get_provider_runtime_config("meta-production")["variables"] == {
+        "META_API_VERSION": "v22.0",
+    }
+    assert reveals == [9]
+
+    provider["enabled"] = False
+    assert providers_repo.get_provider_runtime_config("meta-production") is None
+    provider["enabled"] = True
+    provider["status"] = "DISABLED"
+    assert providers_repo.get_provider_runtime_config("meta-production") is None
+
+
 def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
     provider = _provider_row()
     monkeypatch.setattr(registry_service, "get_provider", lambda _id: dict(provider))
@@ -156,15 +194,55 @@ def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
 
 def test_import_env_providers_is_idempotent(monkeypatch) -> None:
     monkeypatch.setattr(providers_repo.config, "reload_config", lambda: None)
+    for key in (
+        "META_ADS_TOKEN",
+        "META_ACCESS_TOKEN",
+        "META_AD_ACCOUNT_ID",
+        "META_BUSINESS_ID",
+        "META_SANDBOX_ADS_TOKEN",
+        "META_SANDBOX_AD_ACCOUNT_ID",
+        "META_PAGE_TOKEN",
+        "META_PAGE_ID",
+        "META_IG_ACCOUNT_ID",
+        "META_WHATSAPP_TOKEN",
+        "META_WHATSAPP_VERIFY_TOKEN",
+        "META_WHATSAPP_PHONE_ID_1",
+        "META_WHATSAPP_PHONE_ID_2",
+        "META_WHATSAPP_PHONE_ID_3",
+        "META_APP_ID",
+        "META_APP_SECRET",
+        "META_API_VERSION",
+        "DEEPSEEK_API_KEY",
+        "DEEPSEEK_API_URL",
+        "DEEPSEEK_MODEL",
+    ):
+        monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("META_ADS_TOKEN", "synthetic-legacy-meta-token")
     monkeypatch.setenv("META_ACCESS_TOKEN", "synthetic-meta-token")
     monkeypatch.setenv("META_AD_ACCOUNT_ID", "act_123")
+    monkeypatch.setenv("META_BUSINESS_ID", "business-123")
+    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-sandbox-token")
+    monkeypatch.setenv("META_SANDBOX_AD_ACCOUNT_ID", "act_456")
+    monkeypatch.setenv("META_PAGE_TOKEN", "synthetic-page-token")
+    monkeypatch.setenv("META_PAGE_ID", "page-123")
+    monkeypatch.setenv("META_IG_ACCOUNT_ID", "ig-123")
+    monkeypatch.setenv("META_WHATSAPP_TOKEN", "synthetic-whatsapp-token")
+    monkeypatch.setenv("META_WHATSAPP_VERIFY_TOKEN", "synthetic-verify-token")
+    monkeypatch.setenv("META_WHATSAPP_PHONE_ID_1", "phone-1")
+    monkeypatch.setenv("META_WHATSAPP_PHONE_ID_2", "phone-2")
+    monkeypatch.setenv("META_WHATSAPP_PHONE_ID_3", "phone-3")
+    monkeypatch.setenv("META_APP_ID", "app-123")
+    monkeypatch.setenv("META_APP_SECRET", "synthetic-app-secret")
     monkeypatch.setenv("META_API_VERSION", "v22.0")
     monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai-key")
     monkeypatch.setenv("AI_PROVIDER", "openai")
     monkeypatch.setenv("AI_MODEL", "gpt-import-test")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-deepseek-key")
+    monkeypatch.setenv("DEEPSEEK_API_URL", "https://api.deepseek.test/chat/completions")
 
     providers = {}
     variables = {}
+    variable_imports = []
     monkeypatch.setattr(
         providers_repo,
         "get_provider_by_slug",
@@ -176,7 +254,14 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
         lambda values, **_kwargs: providers.setdefault(
             values["slug"],
             _provider_row(
-                id={"meta-production": 1, "meta-sandbox": 2, "ai-provider": 3}[values["slug"]],
+                id={
+                    "meta-production": 1,
+                    "meta-sandbox": 2,
+                    "meta-pages": 3,
+                    "meta-whatsapp": 4,
+                    "deepseek-ai": 5,
+                    "ai-provider": 6,
+                }[values["slug"]],
                 slug=values["slug"],
                 name=values["name"],
                 category=values["category"],
@@ -185,11 +270,20 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         providers_repo,
+        "list_provider_variables",
+        lambda provider_id: [
+            {"var_key": var_key}
+            for existing_provider_id, var_key in variables
+            if existing_provider_id == provider_id
+        ],
+    )
+    monkeypatch.setattr(
+        providers_repo,
         "upsert_provider_variable",
-        lambda provider_id, values, **_kwargs: variables.setdefault(
-            (provider_id, values["var_key"]),
-            dict(values),
-        ),
+        lambda provider_id, values, **_kwargs: (
+            variable_imports.append((provider_id, values["var_key"])),
+            variables.setdefault((provider_id, values["var_key"]), dict(values)),
+        )[1],
     )
     monkeypatch.setattr(
         providers_repo,
@@ -205,10 +299,18 @@ def test_import_env_providers_is_idempotent(monkeypatch) -> None:
     )
 
     first = providers_repo.import_env_providers(changed_by="test-admin")
+    first_import_count = len(variable_imports)
     second = providers_repo.import_env_providers(changed_by="test-admin")
 
-    assert len(first) == 3
-    assert len(second) == 3
-    assert ("1", "META_ACCESS_TOKEN") not in variables
+    assert len(first) == 6
+    assert len(second) == 6
     assert (1, "META_ACCESS_TOKEN") in variables
-    assert (3, "OPENAI_API_KEY") in variables
+    assert (1, "META_ADS_TOKEN") in variables
+    assert (2, "META_SANDBOX_ADS_TOKEN") in variables
+    assert (3, "META_PAGE_TOKEN") in variables
+    assert (4, "META_WHATSAPP_TOKEN") in variables
+    assert (5, "DEEPSEEK_API_KEY") in variables
+    assert variables[(5, "DEEPSEEK_MODEL")]["value"] == "deepseek-flash"
+    assert variables[(5, "DEEPSEEK_API_URL")]["value"] == "https://api.deepseek.test/chat/completions"
+    assert (6, "OPENAI_API_KEY") in variables
+    assert len(variable_imports) == first_import_count

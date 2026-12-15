@@ -1,7 +1,6 @@
 """Guarded Meta ad creation using only the dedicated sandbox credential."""
 
 import json
-import os
 import re
 from typing import Any, Callable
 
@@ -14,11 +13,6 @@ _REQUEST_TIMEOUT_SEC = 15
 _TEST_BUDGET_MINOR_UNITS = "100"
 
 
-def sandbox_token_configured() -> bool:
-    config.reload_config()
-    return bool(os.getenv("META_SANDBOX_ADS_TOKEN", "").strip())
-
-
 def _sandbox_configuration(
     token_override: str | None = None,
     account_id_override: str | None = None,
@@ -27,12 +21,11 @@ def _sandbox_configuration(
     api_version_override: str | None = None,
     app_id_override: str | None = None,
 ) -> tuple[str, str, str, int, str, str]:
-    config.reload_config()
-    token = (token_override or os.getenv("META_SANDBOX_ADS_TOKEN", "")).strip()
-    account_id = (account_id_override or os.getenv("META_SANDBOX_AD_ACCOUNT_ID", "")).strip()
-    page_id = (page_id_override or os.getenv("META_SANDBOX_PAGE_ID", "")).strip()
-    api_version = (api_version_override or config.META_API_VERSION).strip()
-    app_id = (app_id_override or config.META_APP_ID).strip()
+    token = (token_override or "").strip()
+    account_id = (account_id_override or "").strip()
+    page_id = (page_id_override or "").strip()
+    api_version = (api_version_override or "v21.0").strip()
+    app_id = (app_id_override or "").strip()
     if not token:
         raise MetaAPIError("The dedicated Meta sandbox ads token is not configured.")
     if account_id.startswith("act_"):

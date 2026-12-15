@@ -7,9 +7,7 @@ from typing import Any
 import config
 from database.providers_repo import get_provider_runtime_config
 from backend.schemas import AIAgentChatResponse
-from backend.services.ai_connections import resolve_default_ai_connection
 from backend.services.reporting import DATE_PRESETS, load_ads_data
-from backend.services.vault import resolve_ai_settings
 from database.repo import get_accounts
 
 
@@ -144,30 +142,32 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
     ad_totals = _aggregate(ads)
 
     reply = _summary(message, account_id, accounts, campaigns, ads)
-    ai_settings = resolve_default_ai_connection() or resolve_ai_settings()
-    registry = get_provider_runtime_config("ai-provider")
-    if registry:
-        registry_provider = str(registry.get("AI_PROVIDER") or "").strip().lower()
+    external_llm = False
+    for slug in ("ai-provider", "deepseek-ai"):
+        registry = get_provider_runtime_config(slug)
+        if not registry:
+            continue
+        registry_provider = str(
+            registry.get("AI_PROVIDER") or ("deepseek" if slug == "deepseek-ai" else "")
+        ).strip().lower()
         registry_key = {
             "claude": "ANTHROPIC_API_KEY",
             "anthropic": "ANTHROPIC_API_KEY",
             "gemini": "GEMINI_API_KEY",
             "openai": "OPENAI_API_KEY",
+            "deepseek": "DEEPSEEK_API_KEY",
         }.get(registry_provider, "")
-        registry_api_key = str(
+        api_key = str(
             registry.get(registry_key)
             or registry.get("GEMINI_API_KEY")
             or registry.get("OPENAI_API_KEY")
             or registry.get("ANTHROPIC_API_KEY")
+            or registry.get("DEEPSEEK_API_KEY")
             or ""
         )
-        if registry_api_key:
-            ai_settings = {
-                "provider": registry_provider,
-                "model": str(registry.get("AI_MODEL") or ""),
-                "api_key": registry_api_key,
-            }
-    external_llm = bool(ai_settings["api_key"])
+        if api_key:
+            external_llm = True
+            break
     metrics_used = {
         "accounts": status_rows,
         "campaign_totals": totals,
@@ -176,6 +176,11 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
         "top_ads": _top(ads, "name", "ad_id"),
         "external_llm_configured": external_llm,
     }
+    if not external_llm:
+        metrics_used["external_llm_error"] = {
+            "error_code": "CONFIG_ERR",
+            "message": "No enabled AI provider with an active API key is configured in MySQL.",
+        }
     return AIAgentChatResponse(
         reply=reply,
         mode="mysql_summary",
