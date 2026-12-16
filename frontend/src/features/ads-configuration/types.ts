@@ -131,3 +131,31 @@ export interface RotateVariableDraft {
   mark_old_status: RotationStatus;
   error_detail?: string;
 }
+
+export interface TrafficProviderSummary {
+  provider_key: string;
+  enabled: boolean;
+  outbound_today: number;
+  inbound_today: number;
+  last_hour_outbound: number;
+  errors_today: number;
+  avg_latency_ms: number;
+  max_per_minute: number;
+  max_per_hour: number;
+  circuit_open: boolean;
+  consecutive_failures: number;
+}
+
+export interface TrafficLogEntry {
+  id: number;
+  provider_key: string;
+  account_or_session: string | null;
+  direction: "OUTBOUND" | "INBOUND";
+  operation: string;
+  http_status: number | null;
+  latency_ms: number | null;
+  success: boolean;
+  error_code: string | null;
+  error_summary: string | null;
+  created_at: string;
+}

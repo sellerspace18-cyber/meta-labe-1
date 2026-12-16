@@ -10,6 +10,7 @@ from backend.services.providers_registry import record_provider_api_error
 from backend.services.sync_service import EmergencyStopError
 from providers.meta.client import MetaAPIError, MetaProviderError
 from providers.meta.sandbox import create_test_ad
+from backend.services.gateway import execute_external_call
 
 
 class SandboxAdsDisabledError(RuntimeError):
@@ -46,9 +47,14 @@ def create_sandbox_ad() -> dict[str, str]:
                 "The enabled Meta Sandbox provider is not configured in MySQL "
                 "with an active sandbox ads token."
             )
-        return create_test_ad(
-            **options,
-            before_request=_ensure_sandbox_creation_allowed,
+        return execute_external_call(
+            "meta_sandbox",
+            "create_test_ad",
+            lambda: create_test_ad(
+                **options,
+                before_request=_ensure_sandbox_creation_allowed,
+            ),
+            account_or_session=str(options.get("account_id") or ""),
         )
     except MetaProviderError as error:
         record_provider_api_error(

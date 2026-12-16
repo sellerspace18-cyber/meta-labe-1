@@ -16,6 +16,7 @@ from providers.deepseek.client import (
     DeepSeekProviderError,
     send_chat_completion,
 )
+from backend.services.gateway import execute_external_call
 
 
 _FENCE_PATTERN = re.compile(r"^\s*```(?:json)?\s*(.*?)\s*```\s*$", re.DOTALL | re.IGNORECASE)
@@ -98,12 +99,17 @@ def analyze_inbound_message(
             or registry.get("model_name")
             or "deepseek-flash"
         ).strip() or "deepseek-flash"
-        completion = send_chat_completion(
-            [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": json.dumps(prompt_payload, ensure_ascii=False)},
-            ],
-            model=model,
+        completion = execute_external_call(
+            "deepseek",
+            "analyze_inbound_message",
+            lambda: send_chat_completion(
+                [
+                    {"role": "system", "content": system_prompt},
+                    {"role": "user", "content": json.dumps(prompt_payload, ensure_ascii=False)},
+                ],
+                model=model,
+            ),
+            account_or_session=session_id,
         )
         content = completion.get("reply") if isinstance(completion, dict) else None
         if not isinstance(content, str):

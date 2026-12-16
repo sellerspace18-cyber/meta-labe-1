@@ -209,6 +209,24 @@ def _initialize_database() -> None:
                         if new_name not in existing_indexes:
                             cursor.execute(statement)
                             existing_indexes.add(new_name)
+            defaults = (
+                ("whatsapp_web", 10, 30),
+                ("meta_ads", 20, 200),
+                ("meta_sandbox", 10, 60),
+                ("meta_pages", 20, 200),
+                ("deepseek", 15, 120),
+                ("whatsapp_cloud", 20, 200),
+            )
+            cursor.executemany(
+                """
+                INSERT IGNORE INTO external_traffic_rules
+                    (provider_key, enabled, max_per_minute, max_per_hour,
+                     circuit_open, consecutive_failures, updated_at)
+                VALUES (%s, TRUE, %s, %s, FALSE, 0,
+                        UTC_TIMESTAMP())
+                """,
+                defaults,
+            )
             connection.commit()
         finally:
             _close_cursor(cursor)

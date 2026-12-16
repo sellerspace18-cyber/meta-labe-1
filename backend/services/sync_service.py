@@ -18,6 +18,7 @@ from database.repo import (
     upsert_ads_creatives,
     upsert_campaigns,
 )
+from backend.services.gateway import execute_external_call
 from providers.meta.client import MetaProviderError
 from providers.meta.ads import fetch_ad_account
 
@@ -147,21 +148,26 @@ def sync_enabled_accounts(
 
             try:
                 credentials = resolve_meta_credentials(str(account["account_id"]))
-                payload = fetch_ad_account(
-                    {
-                        "id": account["account_id"],
-                        "name": account["name"],
-                        "rate_limit_per_hour": (
-                            credentials["rate_limit_per_hour"]
-                            or account["rate_limit_per_hour"]
-                        ),
-                    },
-                    date_preset,
-                    access_token=credentials["access_token"],
-                    api_version=str(credentials["api_version"]),
-                    app_id=str(credentials["app_id"] or ""),
-                    before_request=_ensure_sync_allowed,
-                    on_breakdowns_started=mark_breakdowns_started,
+                payload = execute_external_call(
+                    "meta_ads",
+                    "fetch_ad_account",
+                    lambda: fetch_ad_account(
+                        {
+                            "id": account["account_id"],
+                            "name": account["name"],
+                            "rate_limit_per_hour": (
+                                credentials["rate_limit_per_hour"]
+                                or account["rate_limit_per_hour"]
+                            ),
+                        },
+                        date_preset,
+                        access_token=credentials["access_token"],
+                        api_version=str(credentials["api_version"]),
+                        app_id=str(credentials["app_id"] or ""),
+                        before_request=_ensure_sync_allowed,
+                        on_breakdowns_started=mark_breakdowns_started,
+                    ),
+                    account_or_session=str(account["account_id"]),
                 )
             except MetaProviderError as error:
                 record_meta_error(str(account["account_id"]), error)

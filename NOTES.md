@@ -16,3 +16,9 @@
 ## Verification
 - Python suite: `.\venv\Scripts\pytest.exe`
 - Frontend: `npm.cmd run lint` and `npm.cmd run build`
+
+## External Traffic Gateway
+- Central outbound protection and inbound webhook accounting are available through `/api/gateway/*`.
+- Traffic rules are persisted per provider; 403/429/5xx/connection failures open circuits after 3 consecutive outbound failures.
+- Existing Meta, WhatsApp, Sandbox, Pages, and DeepSeek external call paths use the gateway when present.
+- The `Traffic & Shield` ads-configuration tab provides rule edits, circuit resets, filtered logs, and log pruning.

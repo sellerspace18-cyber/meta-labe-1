@@ -10,6 +10,8 @@ import type {
   ProviderVariable,
   ProviderVariableDraft,
   RotateVariableDraft,
+  TrafficLogEntry,
+  TrafficProviderSummary,
 } from "./types";
 
 interface ProviderListFilters {
@@ -18,7 +20,7 @@ interface ProviderListFilters {
   limit?: number;
 }
 
-function queryString(filters: Record<string, string | number | undefined>) {
+function queryString(filters: Record<string, string | number | boolean | undefined>) {
   const query = new URLSearchParams();
   Object.entries(filters).forEach(([key, value]) => {
     if (value !== undefined) query.set(key, String(value));
@@ -84,4 +86,29 @@ export const providersApi = {
       `/api/providers/${providerId}/variables/${variableId}/reveal`,
       { method: "POST" },
     ),
+};
+
+export const gatewayApi = {
+  summary: () => baseRequest<{ providers: TrafficProviderSummary[] }>("/api/gateway/summary"),
+  logs: (filters: { providerKey?: string; direction?: "OUTBOUND" | "INBOUND"; success?: boolean; limit?: number }) =>
+    baseRequest<{ logs: TrafficLogEntry[] }>(`/api/gateway/logs${queryString({
+      provider_key: filters.providerKey,
+      direction: filters.direction,
+      success: filters.success,
+      limit: filters.limit,
+    })}`),
+  updateRule: (providerKey: string, values: { enabled: boolean; max_per_minute: number; max_per_hour: number }) =>
+    baseRequest<{ rule: unknown }>(`/api/gateway/rules/${encodeURIComponent(providerKey)}`, {
+      method: "PATCH",
+      body: JSON.stringify(values),
+    }),
+  resetCircuit: (providerKey: string) =>
+    baseRequest<{ rule: unknown }>(`/api/gateway/circuits/${encodeURIComponent(providerKey)}/reset`, {
+      method: "POST",
+    }),
+  pruneLogs: (days = 14) =>
+    baseRequest<{ deleted: number }>("/api/gateway/logs/prune", {
+      method: "POST",
+      body: JSON.stringify({ days }),
+    }),
 };

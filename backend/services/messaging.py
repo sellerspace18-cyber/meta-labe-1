@@ -22,6 +22,7 @@ from providers.meta.messaging import (
     verify_whatsapp_number,
 )
 from providers.meta.client import MetaProviderError
+from backend.services.gateway import execute_external_call, record_inbound_traffic
 
 
 def _ensure_messaging_allowed() -> None:
@@ -182,6 +183,7 @@ def process_inbound_webhook(payload: dict[str, Any]) -> dict[str, int]:
                     "raw_json": item,
                 })
                 stored += 1 if stored_row else 0
+    record_inbound_traffic("whatsapp_cloud", "meta_webhook")
     return {"stored": stored}
 
 
@@ -223,9 +225,14 @@ def verify_channel(values: dict[str, Any]) -> dict[str, Any]:
             selected_phone_id = str(phone_ids[0]).strip() if phone_ids else ""
         if selected_phone_id:
             try:
-                raw_json = verify_whatsapp_number(
-                    selected_phone_id,
-                    str(credentials["access_token"]),
+                raw_json = execute_external_call(
+                    "whatsapp_cloud",
+                    "verify_whatsapp_number",
+                    lambda: verify_whatsapp_number(
+                        selected_phone_id,
+                        str(credentials["access_token"]),
+                    ),
+                    account_or_session=selected_phone_id,
                 )
             except MetaProviderError as error:
                 _record_messaging_error(platform, error)
@@ -284,25 +291,40 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
                 raise ValueError("A WhatsApp phone number ID is required.")
             template_name = str(values.get("template_name") or "").strip()
             if template_name:
-                result = send_whatsapp_template(
-                    phone_number_id,
-                    recipient_id,
-                    template_name,
-                    str(values.get("language_code") or "en_US"),
-                    str(credentials["access_token"]),
+                result = execute_external_call(
+                    "whatsapp_cloud",
+                    "send_whatsapp_template",
+                    lambda: send_whatsapp_template(
+                        phone_number_id,
+                        recipient_id,
+                        template_name,
+                        str(values.get("language_code") or "en_US"),
+                        str(credentials["access_token"]),
+                    ),
+                    account_or_session=phone_number_id,
                 )
             else:
-                result = send_whatsapp_text(
-                    phone_number_id,
+                result = execute_external_call(
+                    "whatsapp_cloud",
+                    "send_whatsapp_text",
+                    lambda: send_whatsapp_text(
+                        phone_number_id,
+                        recipient_id,
+                        text,
+                        str(credentials["access_token"]),
+                    ),
+                    account_or_session=phone_number_id,
+                )
+        else:
+            result = execute_external_call(
+                "whatsapp_cloud",
+                "send_page_message",
+                lambda: send_page_message(
                     recipient_id,
                     text,
                     str(credentials["access_token"]),
-                )
-        else:
-            result = send_page_message(
-                recipient_id,
-                text,
-                str(credentials["access_token"]),
+                ),
+                account_or_session=recipient_id,
             )
         messages = result.get("messages")
         if isinstance(messages, list) and messages:

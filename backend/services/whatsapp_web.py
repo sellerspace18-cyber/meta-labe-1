@@ -28,6 +28,7 @@ from database.whatsapp_web_repo import (
 )
 from backend.services.whatsapp_analyzer import analyze_inbound_message
 from backend.services.whatsapp_events import publish_event
+from backend.services.gateway import execute_external_call, record_inbound_traffic
 from providers.whatsapp_web import (
     fetch_bridge_media,
     get_bridge_session_status,
@@ -96,6 +97,7 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             last_error=payload.get("last_error"),
         )
         publish_event("session_status", session)
+        record_inbound_traffic("whatsapp_web", "session_status", session_id)
         return {"received": True, "session": session}
     if event_type != "inbound_message":
         raise ValueError("WhatsApp Web webhook event type is invalid.")
@@ -115,6 +117,7 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     ):
         raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
     phone_number = phone_number.lstrip("+")
+    record_inbound_traffic("whatsapp_web", "inbound_message", session_id)
 
     message_timestamp = _timestamp(payload.get("timestamp"))
     extracted_fields = {
@@ -324,7 +327,12 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
     phone_number = phone_number.lstrip("+")
     text = str(values["text"]).strip()
     _ensure_session_send_allowed(session_id)
-    result = send_bridge_message(session_id, phone_number, text)
+    result = execute_external_call(
+        "whatsapp_web",
+        "send_message",
+        lambda: send_bridge_message(session_id, phone_number, text),
+        account_or_session=session_id,
+    )
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     message, inserted = insert_message({
         "channel_type": "whatsapp_web",
@@ -371,14 +379,18 @@ def send_media_message(
     if not media_bytes:
         raise ValueError("Media file must not be empty.")
     _ensure_session_send_allowed(session_id)
-    result = send_bridge_message(
-        session_id,
-        phone_number,
-        caption or "",
-        media_type=media_type,
-        media_base64=base64.b64encode(media_bytes).decode("ascii"),
-        mime_type=mime_type,
-        caption=caption or "",
+    result = execute_external_call(
+        "whatsapp_web",
+        "send_media",
+        lambda: send_bridge_message(
+            session_id,
+            phone_number,
+            caption or "",
+            media_type=media_type,
+            media_base64=base64.b64encode(media_bytes).decode("ascii"),
+            mime_type=mime_type,
+        ),
+        account_or_session=session_id,
     )
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     text = (caption or "").strip() or f"[{media_type.title()}]"
@@ -442,7 +454,12 @@ def approve_draft(
         )
 
     phone_number = str(draft["phone_number"])
-    result = send_bridge_message(session_id, phone_number, text)
+    result = execute_external_call(
+        "whatsapp_web",
+        "send_draft",
+        lambda: send_bridge_message(session_id, phone_number, text),
+        account_or_session=session_id,
+    )
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     trigger_message_id = draft.get("trigger_message_id")
     message, inserted = insert_message({

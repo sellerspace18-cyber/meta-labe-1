@@ -1222,4 +1222,51 @@ TABLES: dict[str, dict[str, Any]] = {
         "columns": ("id", "level", "module", "message", "created_at"),
         "primary_key": ("id",),
     },
+    "external_traffic_rules": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS external_traffic_rules (
+                provider_key VARCHAR(64) PRIMARY KEY,
+                enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                max_per_minute INT NOT NULL DEFAULT 20,
+                max_per_hour INT NOT NULL DEFAULT 200,
+                circuit_open BOOLEAN NOT NULL DEFAULT FALSE,
+                consecutive_failures INT NOT NULL DEFAULT 0,
+                circuit_opened_at DATETIME NULL,
+                last_error_code VARCHAR(64) NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "provider_key", "enabled", "max_per_minute", "max_per_hour",
+            "circuit_open", "consecutive_failures", "circuit_opened_at",
+            "last_error_code", "updated_at",
+        ),
+        "primary_key": ("provider_key",),
+    },
+    "external_traffic_logs": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS external_traffic_logs (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                provider_key VARCHAR(64) NOT NULL,
+                account_or_session VARCHAR(128) NULL,
+                direction VARCHAR(16) NOT NULL,
+                operation VARCHAR(128) NOT NULL,
+                http_status INT NULL,
+                latency_ms INT NULL,
+                success BOOLEAN NOT NULL DEFAULT TRUE,
+                error_code VARCHAR(64) NULL,
+                error_summary VARCHAR(255) NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_external_traffic_provider_created (provider_key, created_at),
+                INDEX idx_external_traffic_direction_created (direction, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "provider_key", "account_or_session", "direction", "operation",
+            "http_status", "latency_ms", "success", "error_code",
+            "error_summary", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
 }

@@ -89,6 +89,20 @@ class EmergencyStopResponse(BaseModel):
     safety_mode: Literal["READ_ONLY"]
 
 
+class TrafficRuleUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = None
+    max_per_minute: int | None = Field(default=None, ge=1, le=100000)
+    max_per_hour: int | None = Field(default=None, ge=1, le=1000000)
+
+
+class TrafficPruneRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    days: int = Field(default=14, ge=1, le=3650)
+
+
 class AccountToggleRequest(BaseModel):
     enabled: bool
 

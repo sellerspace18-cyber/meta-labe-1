@@ -27,6 +27,7 @@ from providers.meta.pages import (
     publish_page_post as publish_meta_page_post,
     reply_to_comment as reply_meta_to_comment,
 )
+from backend.services.gateway import execute_external_call
 
 
 class PageWriteDisabledError(RuntimeError):
@@ -111,11 +112,15 @@ def sync_pages() -> dict[str, Any]:
     _ensure_pages_allowed()
     try:
         credentials = _resolve_pages_credentials()
-        fetched = fetch_pages(
-            credentials["access_token"],
-            api_version=credentials["api_version"],
-            app_id=credentials["app_id"],
-            before_request=_ensure_pages_allowed,
+        fetched = execute_external_call(
+            "meta_pages",
+            "fetch_pages",
+            lambda: fetch_pages(
+                credentials["access_token"],
+                api_version=credentials["api_version"],
+                app_id=credentials["app_id"],
+                before_request=_ensure_pages_allowed,
+            ),
         )
     except MetaProviderError as error:
         record_provider_api_error(
@@ -165,13 +170,18 @@ def publish_page_post(page_id: str, message: str) -> dict[str, str]:
         if not page_token:
             raise MetaAPIError("The Meta Page has no stored access token.")
         credentials = _resolve_pages_credentials()
-        result = publish_meta_page_post(
-            page_id,
-            message,
-            page_token,
-            api_version=credentials["api_version"],
-            app_id=credentials["app_id"],
-            before_request=lambda: _ensure_pages_allowed(write=True),
+        result = execute_external_call(
+            "meta_pages",
+            "publish_page_post",
+            lambda: publish_meta_page_post(
+                page_id,
+                message,
+                page_token,
+                api_version=credentials["api_version"],
+                app_id=credentials["app_id"],
+                before_request=lambda: _ensure_pages_allowed(write=True),
+            ),
+            account_or_session=page_id,
         )
         post_id = result.get("id")
         if not post_id:
@@ -200,14 +210,19 @@ def reply_to_page_comment(comment_id: str, message: str) -> dict[str, Any]:
         if not page_token:
             raise MetaAPIError("The Meta Page has no stored access token.")
         credentials = _resolve_pages_credentials()
-        reply_meta_to_comment(
-            comment_id,
-            message,
-            str(comment["platform"]),
-            page_token,
-            api_version=credentials["api_version"],
-            app_id=credentials["app_id"],
-            before_request=lambda: _ensure_pages_allowed(write=True),
+        execute_external_call(
+            "meta_pages",
+            "reply_to_comment",
+            lambda: reply_meta_to_comment(
+                comment_id,
+                message,
+                str(comment["platform"]),
+                page_token,
+                api_version=credentials["api_version"],
+                app_id=credentials["app_id"],
+                before_request=lambda: _ensure_pages_allowed(write=True),
+            ),
+            account_or_session=comment_id,
         )
         mark_comment_replied(comment_id)
         return {"comment_id": comment_id, "replied": True}

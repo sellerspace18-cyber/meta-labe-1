@@ -18,6 +18,7 @@ from backend.routers import (
     ai_connections,
     auth,
     connections,
+    gateway,
     health,
     info,
     messaging,
@@ -35,6 +36,11 @@ from backend.services.scheduler import auto_sync_loop
 from backend.services.sandbox import SandboxAdsDisabledError
 from backend.services.pages import PageWriteDisabledError
 from backend.services.sync_service import EmergencyStopError
+from backend.services.gateway import (
+    EmergencyStopError as GatewayEmergencyStopError,
+    GatewayBlockedError,
+    GatewayRateLimitError,
+)
 from database import DatabaseError
 from database.users_repo import ensure_admin_from_env
 from logger import ErrorCode, log_error
@@ -77,6 +83,7 @@ app.add_middleware(
 )
 app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
+app.include_router(gateway.router, prefix="/api")
 app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(pages.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(messaging.router, prefix="/api")
@@ -194,6 +201,58 @@ async def emergency_stop_error_handler(request: Request, error: EmergencyStopErr
             ErrorCode.CONFIG_ERR,
             str(error),
             _request_layer(request),
+        ),
+    )
+
+
+@app.exception_handler(GatewayEmergencyStopError)
+async def gateway_emergency_stop_handler(
+    request: Request,
+    error: GatewayEmergencyStopError,
+) -> JSONResponse:
+    log_error(ErrorCode.CONFIG_ERR, "backend.gateway", str(error))
+    return JSONResponse(
+        status_code=423,
+        content=_error_response(
+            request,
+            ErrorCode.CONFIG_ERR,
+            str(error),
+            "backend.gateway",
+        ),
+    )
+
+
+@app.exception_handler(GatewayBlockedError)
+async def gateway_blocked_error_handler(
+    request: Request,
+    error: GatewayBlockedError,
+) -> JSONResponse:
+    log_error(ErrorCode.CONFIG_ERR if error.status == 403 else ErrorCode.META_API_ERR,
+              "backend.gateway", str(error))
+    return JSONResponse(
+        status_code=error.status,
+        content=_error_response(
+            request,
+            ErrorCode.CONFIG_ERR if error.status == 403 else ErrorCode.META_API_ERR,
+            str(error),
+            "backend.gateway",
+        ),
+    )
+
+
+@app.exception_handler(GatewayRateLimitError)
+async def gateway_rate_limit_error_handler(
+    request: Request,
+    error: GatewayRateLimitError,
+) -> JSONResponse:
+    log_error(ErrorCode.META_API_ERR, "backend.gateway", str(error))
+    return JSONResponse(
+        status_code=429,
+        content=_error_response(
+            request,
+            ErrorCode.META_API_ERR,
+            str(error),
+            "backend.gateway",
         ),
     )
 

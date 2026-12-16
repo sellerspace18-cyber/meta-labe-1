@@ -3,7 +3,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
-import { providersApi } from "./api";
+import { gatewayApi, providersApi } from "./api";
 import type {
   NoyauEvent,
   NoyauSeverity,
@@ -21,9 +21,11 @@ import type {
   ProviderVariableStatus,
   ProviderVariableType,
   RotationStatus,
+  TrafficLogEntry,
+  TrafficProviderSummary,
 } from "./types";
 
-type Tab = "providers" | "events" | "history";
+type Tab = "providers" | "events" | "history" | "traffic";
 
 const EMPTY_PROVIDER_DRAFT: ProviderDraft = {
   slug: "",
@@ -102,6 +104,14 @@ export function AdsConfigFeature() {
   const [historyLoaded, setHistoryLoaded] = useState(false);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [historyProviderFilter, setHistoryProviderFilter] = useState("");
+  const [trafficProviders, setTrafficProviders] = useState<TrafficProviderSummary[]>([]);
+  const [trafficLogs, setTrafficLogs] = useState<TrafficLogEntry[]>([]);
+  const [trafficLoading, setTrafficLoading] = useState(false);
+  const [trafficLogsLoading, setTrafficLogsLoading] = useState(false);
+  const [trafficLoaded, setTrafficLoaded] = useState(false);
+  const [trafficProviderFilter, setTrafficProviderFilter] = useState("");
+  const [trafficDirectionFilter, setTrafficDirectionFilter] = useState<"" | "OUTBOUND" | "INBOUND">("");
+  const [trafficStatusFilter, setTrafficStatusFilter] = useState<"all" | "errors">("all");
 
   useEffect(() => {
     let active = true;
@@ -162,6 +172,7 @@ export function AdsConfigFeature() {
     setError("");
     if (tab === "events" && !eventsLoaded) void loadEvents();
     if (tab === "history" && !historyLoaded) void loadHistory();
+    if (tab === "traffic" && !trafficLoaded) void loadTraffic();
   }
 
   async function loadEvents(providerId?: number, severity?: NoyauSeverity) {
@@ -190,6 +201,95 @@ export function AdsConfigFeature() {
     } finally {
       setHistoryLoading(false);
     }
+  }
+
+  async function loadTraffic() {
+    setTrafficLoading(true);
+    setError("");
+    try {
+      const [summary, logs] = await Promise.all([
+        gatewayApi.summary(),
+        gatewayApi.logs({ limit: 300 }),
+      ]);
+      setTrafficProviders(summary.providers);
+      setTrafficLogs(logs.logs);
+      setTrafficLoaded(true);
+    } catch (requestError) {
+      setError(messageFor(requestError, "Traffic and Shield data could not be loaded."));
+    } finally {
+      setTrafficLoading(false);
+    }
+  }
+
+  async function refreshTrafficSummary() {
+    const result = await gatewayApi.summary();
+    setTrafficProviders(result.providers);
+  }
+
+  async function saveTrafficRule(provider: TrafficProviderSummary) {
+    setError("");
+    setNotice("");
+    try {
+      await gatewayApi.updateRule(provider.provider_key, {
+        enabled: provider.enabled,
+        max_per_minute: provider.max_per_minute,
+        max_per_hour: provider.max_per_hour,
+      });
+      await refreshTrafficSummary();
+      setNotice(`Traffic rule updated for ${provider.provider_key}.`);
+    } catch (requestError) {
+      setError(messageFor(requestError, "The traffic rule could not be updated."));
+    }
+  }
+
+  async function resetTrafficCircuit(providerKey: string) {
+    setError("");
+    try {
+      await gatewayApi.resetCircuit(providerKey);
+      await refreshTrafficSummary();
+      setNotice(`Circuit reset for ${providerKey}.`);
+    } catch (requestError) {
+      setError(messageFor(requestError, "The circuit could not be reset."));
+    }
+  }
+
+  function confirmTrafficFilters(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setTrafficLogsLoading(true);
+    setError("");
+    gatewayApi.logs({
+      providerKey: trafficProviderFilter || undefined,
+      direction: trafficDirectionFilter || undefined,
+      success: trafficStatusFilter === "errors" ? false : undefined,
+      limit: 300,
+    }).then((result) => setTrafficLogs(result.logs))
+      .catch((requestError) => setError(messageFor(requestError, "Traffic logs could not be filtered.")))
+      .finally(() => setTrafficLogsLoading(false));
+  }
+
+  async function pruneTrafficLogs() {
+    setError("");
+    try {
+      const result = await gatewayApi.pruneLogs(14);
+      setNotice(`${result.deleted} traffic log rows pruned.`);
+      await confirmTrafficReload();
+    } catch (requestError) {
+      setError(messageFor(requestError, "Traffic logs could not be pruned."));
+    }
+  }
+
+  async function confirmTrafficReload() {
+    await confirmTrafficFilterState();
+  }
+
+  async function confirmTrafficFilterState() {
+    const result = await gatewayApi.logs({
+      providerKey: trafficProviderFilter || undefined,
+      direction: trafficDirectionFilter || undefined,
+      success: trafficStatusFilter === "errors" ? false : undefined,
+      limit: 300,
+    });
+    setTrafficLogs(result.logs);
   }
 
   function openHistoryFor(provider: Provider) {
@@ -601,6 +701,7 @@ export function AdsConfigFeature() {
         <button className={`noyau-tab ${activeTab === "providers" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "providers"} onClick={() => openTab("providers")}>Providers &amp; Credentials</button>
         <button className={`noyau-tab ${activeTab === "events" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "events"} onClick={() => openTab("events")}>Error &amp; Risk Logs</button>
         <button className={`noyau-tab ${activeTab === "history" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "history"} onClick={() => openTab("history")}>Global History</button>
+        <button className={`noyau-tab ${activeTab === "traffic" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "traffic"} onClick={() => openTab("traffic")}>Traffic &amp; Shield</button>
       </div>
 
       {activeTab === "providers" && (
@@ -706,6 +807,101 @@ export function AdsConfigFeature() {
               </table>
             </div>
           ) : <EmptyState>{eventsLoaded ? "No events match the confirmed filters." : "No Noyau events are recorded."}</EmptyState>}
+        </Panel>
+      )}
+
+      {activeTab === "traffic" && (
+        <Panel
+          title="Traffic & Shield"
+          action={<button className="button button-secondary" type="button" onClick={() => void loadTraffic()} disabled={trafficLoading}>Refresh</button>}
+        >
+          {trafficLoading ? <EmptyState>Loading traffic controls…</EmptyState> : (
+            <>
+              <div className="noyau-kpi-grid">
+                {trafficProviders.map((provider) => (
+                  <div className="noyau-kpi-card" key={provider.provider_key}>
+                    <strong>{provider.provider_key}</strong>
+                    <div>Outbound Today: {provider.outbound_today}</div>
+                    <div>Inbound Today: {provider.inbound_today}</div>
+                    <div>Errors Today: {provider.errors_today}</div>
+                    <div>Avg Latency (ms): {provider.avg_latency_ms}</div>
+                    <div>Hourly Usage / Max: {provider.last_hour_outbound} / {provider.max_per_hour}</div>
+                    <div>Circuit Status: {provider.circuit_open ? "CIRCUIT OPEN" : "HEALTHY"}</div>
+                    <label className="field">
+                      <span>Enabled</span>
+                      <input
+                        type="checkbox"
+                        checked={provider.enabled}
+                        onChange={(event) => setTrafficProviders((current) => current.map((item) => item.provider_key === provider.provider_key ? { ...item, enabled: event.target.checked } : item))}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Max / Minute</span>
+                      <input type="number" min={1} value={provider.max_per_minute} onChange={(event) => setTrafficProviders((current) => current.map((item) => item.provider_key === provider.provider_key ? { ...item, max_per_minute: Number(event.target.value) } : item))} />
+                    </label>
+                    <label className="field">
+                      <span>Max / Hour</span>
+                      <input type="number" min={1} value={provider.max_per_hour} onChange={(event) => setTrafficProviders((current) => current.map((item) => item.provider_key === provider.provider_key ? { ...item, max_per_hour: Number(event.target.value) } : item))} />
+                    </label>
+                    <div className="provider-top-actions">
+                      <button className="button button-primary" type="button" onClick={() => void saveTrafficRule(provider)}>Save</button>
+                      <button className="button button-secondary" type="button" onClick={() => void resetTrafficCircuit(provider.provider_key)}>Reset Circuit</button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <form className="noyau-filter-form" onSubmit={confirmTrafficFilters}>
+                <label className="field">
+                  <span>Provider</span>
+                  <select value={trafficProviderFilter} onChange={(event) => setTrafficProviderFilter(event.target.value)}>
+                    <option value="">All providers</option>
+                    {trafficProviders.map((provider) => <option key={provider.provider_key} value={provider.provider_key}>{provider.provider_key}</option>)}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Direction</span>
+                  <select value={trafficDirectionFilter} onChange={(event) => setTrafficDirectionFilter(event.target.value as "" | "OUTBOUND" | "INBOUND")}>
+                    <option value="">All directions</option>
+                    <option value="OUTBOUND">Outbound</option>
+                    <option value="INBOUND">Inbound</option>
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Status</span>
+                  <select value={trafficStatusFilter} onChange={(event) => setTrafficStatusFilter(event.target.value as "all" | "errors")}>
+                    <option value="all">All</option>
+                    <option value="errors">Errors Only</option>
+                  </select>
+                </label>
+                <button className="button button-primary" type="submit" disabled={trafficLogsLoading}>Apply Filters</button>
+                <button className="button button-secondary" type="button" onClick={() => void pruneTrafficLogs()}>Prune 14d+ Logs</button>
+              </form>
+
+              {trafficLogsLoading ? <EmptyState>Loading traffic logs…</EmptyState> : trafficLogs.length ? (
+                <div className="table-wrap">
+                  <table className="noyau-data-table">
+                    <thead><tr><th>Provider</th><th>Account / Session</th><th>Direction</th><th>Operation</th><th>Status</th><th>HTTP</th><th>Latency</th><th>Error</th><th>Timestamp</th></tr></thead>
+                    <tbody>
+                      {trafficLogs.map((log) => (
+                        <tr key={log.id}>
+                          <td>{log.provider_key}</td>
+                          <td>{log.account_or_session || "—"}</td>
+                          <td>{log.direction}</td>
+                          <td>{log.operation}</td>
+                          <td><span className={`status-tag ${log.success ? "status-active" : "status-failed"}`}>{log.success ? "SUCCESS" : "ERROR"}</span></td>
+                          <td>{log.http_status ?? "—"}</td>
+                          <td>{log.latency_ms ?? "—"} ms</td>
+                          <td className="noyau-message-cell">{log.error_code || log.error_summary || "—"}</td>
+                          <td>{formatTime(log.created_at)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <EmptyState>{trafficLoaded ? "No traffic logs match the selected filters." : "No traffic logs are recorded."}</EmptyState>}
+            </>
+          )}
         </Panel>
       )}
 

@@ -15,6 +15,7 @@ from providers.deepseek.client import (
     DeepSeekProviderError,
     send_chat_completion,
 )
+from backend.services.gateway import execute_external_call
 
 
 def _number(value: Any) -> float:
@@ -151,9 +152,14 @@ def chat(message: str, account_id: str | None = None) -> AIAgentChatResponse:
             status="SENT",
         )
         try:
-            completion = send_chat_completion(
-                [{"role": "user", "content": message}],
-                model=model,
+            completion = execute_external_call(
+                "deepseek",
+                "chat_completion",
+                lambda: send_chat_completion(
+                    [{"role": "user", "content": message}],
+                    model=model,
+                ),
+                account_or_session=account_id,
             )
         except DeepSeekProviderError as error:
             record_provider_api_error(
