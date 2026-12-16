@@ -1,0 +1,325 @@
+"""Persistence operations for the isolated Meta hierarchy data layer."""
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+from database.database import fetch_all, run_query, run_transaction, upsert_rows
+
+
+ENVIRONMENTS = frozenset({"production", "sandbox", "demo"})
+ENTITY_LEVELS = frozenset({"account", "campaign", "adset", "ad"})
+_TABLE_FIELDS: dict[str, tuple[str, ...]] = {
+    "meta_businesses": (
+        "environment", "business_id", "name", "status", "provider_id",
+        "raw_json", "synced_at",
+    ),
+    "meta_ad_accounts": (
+        "environment", "ad_account_id", "business_id", "name", "currency",
+        "timezone_name", "account_status", "amount_spent", "balance",
+        "raw_json", "synced_at",
+    ),
+    "meta_hierarchy_pages": (
+        "environment", "page_id", "business_id", "name", "category",
+        "fan_count", "followers_count", "raw_json", "synced_at",
+    ),
+    "meta_campaigns": (
+        "environment", "campaign_id", "ad_account_id", "business_id", "name",
+        "objective", "status", "effective_status", "daily_budget",
+        "lifetime_budget", "buying_type", "raw_json", "synced_at",
+    ),
+    "meta_adsets": (
+        "environment", "adset_id", "campaign_id", "ad_account_id",
+        "business_id", "name", "status", "effective_status",
+        "optimization_goal", "billing_event", "daily_budget", "lifetime_budget",
+        "targeting_json", "raw_json", "synced_at",
+    ),
+    "meta_ads": (
+        "environment", "ad_id", "adset_id", "campaign_id", "ad_account_id",
+        "business_id", "creative_id", "name", "status", "effective_status",
+        "creative_title", "creative_body", "call_to_action_type",
+        "thumbnail_url", "raw_json", "synced_at",
+    ),
+    "meta_insights_daily": (
+        "environment", "entity_level", "entity_id", "business_id",
+        "ad_account_id", "date_start", "date_stop", "currency", "spend",
+        "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
+        "actions_json", "cost_per_action_json", "raw_json", "synced_at",
+    ),
+}
+_IDENTIFIERS = {
+    "meta_businesses": ("business_id",),
+    "meta_ad_accounts": ("ad_account_id", "business_id"),
+    "meta_hierarchy_pages": ("page_id", "business_id"),
+    "meta_campaigns": ("campaign_id", "ad_account_id", "business_id"),
+    "meta_adsets": ("adset_id", "campaign_id", "ad_account_id", "business_id"),
+    "meta_ads": (
+        "ad_id", "adset_id", "campaign_id", "ad_account_id", "business_id",
+    ),
+    "meta_insights_daily": (
+        "entity_level", "entity_id", "business_id", "ad_account_id",
+        "date_start", "date_stop",
+    ),
+}
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def _validate_environment(environment: Any) -> str:
+    value = str(environment)
+    if value not in ENVIRONMENTS:
+        raise ValueError("environment must be production, sandbox, or demo")
+    return value
+
+
+def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
+    records = [values] if isinstance(values, dict) else values
+    fields = _TABLE_FIELDS[table]
+    required = _IDENTIFIERS[table]
+    synced_at = _now()
+    rows = []
+    for source in records:
+        if not isinstance(source, dict):
+            raise TypeError("Each Meta hierarchy row must be a mapping.")
+        row = {field: source.get(field) for field in fields}
+        row["environment"] = _validate_environment(source.get("environment"))
+        for field in required:
+            value = source.get(field)
+            if value is None or str(value).strip() == "":
+                raise ValueError(f"{field} is required for {table}.")
+            row[field] = str(value).strip() if field.endswith("_id") else value
+        if table == "meta_insights_daily" and row["entity_level"] not in ENTITY_LEVELS:
+            raise ValueError("entity_level must be account, campaign, adset, or ad")
+        if row["raw_json"] is None:
+            row["raw_json"] = source
+        if row["synced_at"] is None:
+            row["synced_at"] = synced_at
+        rows.append(row)
+    return upsert_rows(table, rows)
+
+
+def upsert_businesses(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_businesses", rows)
+
+
+def upsert_ad_accounts(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_ad_accounts", rows)
+
+
+def upsert_pages(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_hierarchy_pages", rows)
+
+
+def upsert_campaigns(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_campaigns", rows)
+
+
+def upsert_adsets(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_adsets", rows)
+
+
+def upsert_ads(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_ads", rows)
+
+
+def upsert_insights(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
+    return _upsert("meta_insights_daily", rows)
+
+
+def _decode_rows(
+    rows: list[dict[str, Any]],
+    json_fields: tuple[str, ...] = ("raw_json",),
+) -> list[dict[str, Any]]:
+    decoded = []
+    for source in rows:
+        row = dict(source)
+        for field in json_fields:
+            value = row.get(field)
+            if isinstance(value, str):
+                row[field] = json.loads(value)
+        decoded.append(row)
+    return decoded
+
+
+def _list(
+    table: str,
+    environment: str,
+    filters: dict[str, Any],
+    order_by: str,
+    json_fields: tuple[str, ...] = ("raw_json",),
+) -> list[dict[str, Any]]:
+    query_filters = {"environment": _validate_environment(environment)}
+    query_filters.update({
+        key: value for key, value in filters.items() if value is not None
+    })
+    return _decode_rows(
+        fetch_all(table, query_filters, order_by=order_by),
+        json_fields,
+    )
+
+
+def list_businesses(environment: str) -> list[dict[str, Any]]:
+    return _list(
+        "meta_businesses",
+        environment,
+        {},
+        "name ASC, business_id ASC",
+    )
+
+
+def list_ad_accounts(
+    environment: str,
+    business_id: str | None = None,
+) -> list[dict[str, Any]]:
+    return _list(
+        "meta_ad_accounts",
+        environment,
+        {"business_id": business_id},
+        "name ASC, ad_account_id ASC",
+    )
+
+
+def list_pages(
+    environment: str,
+    business_id: str | None = None,
+) -> list[dict[str, Any]]:
+    return _list(
+        "meta_hierarchy_pages",
+        environment,
+        {"business_id": business_id},
+        "name ASC, page_id ASC",
+    )
+
+
+def list_campaigns(
+    environment: str,
+    business_id: str | None = None,
+    ad_account_id: str | None = None,
+) -> list[dict[str, Any]]:
+    return _list(
+        "meta_campaigns",
+        environment,
+        {"business_id": business_id, "ad_account_id": ad_account_id},
+        "name ASC, campaign_id ASC",
+    )
+
+
+def list_adsets(
+    environment: str,
+    campaign_id: str | None = None,
+    ad_account_id: str | None = None,
+    business_id: str | None = None,
+) -> list[dict[str, Any]]:
+    return _list(
+        "meta_adsets",
+        environment,
+        {
+            "campaign_id": campaign_id,
+            "ad_account_id": ad_account_id,
+            "business_id": business_id,
+        },
+        "name ASC, adset_id ASC",
+        ("raw_json", "targeting_json"),
+    )
+
+
+def list_ads(
+    environment: str,
+    adset_id: str | None = None,
+    campaign_id: str | None = None,
+    ad_account_id: str | None = None,
+    business_id: str | None = None,
+) -> list[dict[str, Any]]:
+    return _list(
+        "meta_ads",
+        environment,
+        {
+            "adset_id": adset_id,
+            "campaign_id": campaign_id,
+            "ad_account_id": ad_account_id,
+            "business_id": business_id,
+        },
+        "name ASC, ad_id ASC",
+    )
+
+
+def list_insights(
+    environment: str,
+    entity_level: str | None = None,
+    entity_id: str | None = None,
+    business_id: str | None = None,
+    ad_account_id: str | None = None,
+    date_start: str | None = None,
+    date_stop: str | None = None,
+) -> list[dict[str, Any]]:
+    query = "SELECT * FROM `meta_insights_daily` WHERE `environment` = %s"
+    parameters: list[Any] = [_validate_environment(environment)]
+    for column, value in (
+        ("entity_level", entity_level),
+        ("entity_id", entity_id),
+        ("business_id", business_id),
+        ("ad_account_id", ad_account_id),
+    ):
+        if value is not None:
+            query += f" AND `{column}` = %s"
+            parameters.append(value)
+    if date_start is not None:
+        query += " AND `date_start` >= %s"
+        parameters.append(date_start)
+    if date_stop is not None:
+        query += " AND `date_stop` <= %s"
+        parameters.append(date_stop)
+    query += " ORDER BY `date_start` DESC, `entity_level` ASC, `entity_id` ASC"
+    return _decode_rows(
+        run_query(query, parameters),
+        ("raw_json", "actions_json", "cost_per_action_json"),
+    )
+
+
+def get_hierarchy_summary(
+    environment: str,
+    business_id: str | None = None,
+    entity_level: str = "campaign",
+) -> list[dict[str, Any]]:
+    if entity_level not in ENTITY_LEVELS:
+        raise ValueError("entity_level must be account, campaign, adset, or ad")
+    query = """
+        SELECT business_id, currency, SUM(spend) AS spend,
+               SUM(impressions) AS impressions, SUM(clicks) AS clicks
+        FROM meta_insights_daily
+        WHERE environment = %s AND entity_level = %s
+    """
+    parameters: list[Any] = [_validate_environment(environment), entity_level]
+    if business_id is not None:
+        query += " AND business_id = %s"
+        parameters.append(business_id)
+    query += """
+        GROUP BY business_id, currency
+        ORDER BY business_id ASC, currency ASC
+    """
+    return run_query(query, parameters)
+
+
+def delete_demo_rows() -> int:
+    """Delete only hierarchy rows whose environment is exactly demo."""
+    tables = (
+        "meta_insights_daily",
+        "meta_ads",
+        "meta_adsets",
+        "meta_campaigns",
+        "meta_hierarchy_pages",
+        "meta_ad_accounts",
+        "meta_businesses",
+    )
+
+    def delete(cursor: Any) -> int:
+        total = 0
+        for table in tables:
+            cursor.execute(
+                f"DELETE FROM `{table}` WHERE `environment` = %s",
+                ("demo",),
+            )
+            total += max(cursor.rowcount, 0)
+        return total
+
+    return run_transaction(delete)
