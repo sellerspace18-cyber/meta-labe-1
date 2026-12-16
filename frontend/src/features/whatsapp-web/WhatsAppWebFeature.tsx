@@ -293,7 +293,10 @@ export function WhatsAppWebFeature() {
     setError("");
     setNotice("");
     try {
-      await sendWhatsAppMessage({ phone_number: selectedPhone, message: replyText.trim() });
+      await sendWhatsAppMessage(sessionId.trim(), {
+        phone_number: selectedPhone,
+        message: replyText.trim(),
+      });
       setReplyText("");
       setNotice("Reply sent.");
       await Promise.all([refreshThread(), refreshCustomers()]);

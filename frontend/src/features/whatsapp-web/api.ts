@@ -11,10 +11,6 @@ import type {
   WhatsAppThreadResponse,
 } from "./types";
 
-function sessionQuery(sessionId: string) {
-  return `?session_id=${encodeURIComponent(sessionId)}`;
-}
-
 export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
   return baseRequest<unknown>("/api/whatsapp-web/sessions").then((value) =>
     Array.isArray(value) ? value as WhatsAppSessionsResponse : [],
@@ -22,21 +18,23 @@ export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
 }
 
 export function startWhatsAppSession(payload: WhatsAppSessionRequest): Promise<WhatsAppSession> {
-  return baseRequest<WhatsAppSession>("/api/whatsapp-web/start", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return baseRequest<WhatsAppSession>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(payload.session_id)}/start`,
+    { method: "POST" },
+  );
 }
 
 export function fetchWhatsAppSessionStatus(sessionId: string): Promise<WhatsAppSession> {
-  return baseRequest<WhatsAppSession>(`/api/whatsapp-web/status${sessionQuery(sessionId)}`);
+  return baseRequest<WhatsAppSession>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}/status`,
+  );
 }
 
 export function logoutWhatsAppSession(payload: WhatsAppSessionRequest): Promise<WhatsAppSession> {
-  return baseRequest<WhatsAppSession>("/api/whatsapp-web/logout", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return baseRequest<WhatsAppSession>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(payload.session_id)}/logout`,
+    { method: "POST" },
+  );
 }
 
 export function fetchWhatsAppCustomers(): Promise<WhatsAppCustomersResponse> {
@@ -56,10 +54,10 @@ export function fetchWhatsAppThread(phoneNumber: string): Promise<WhatsAppThread
 }
 
 export function analyzeWhatsAppCustomer(payload: WhatsAppAnalyzeRequest): Promise<WhatsAppActionResponse> {
-  return baseRequest<WhatsAppActionResponse>("/api/whatsapp-web/analyze", {
-    method: "POST",
-    body: JSON.stringify(payload),
-  });
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/customers/${encodeURIComponent(payload.phone_number)}/analyze`,
+    { method: "POST" },
+  );
 }
 
 export function approveWhatsAppDraft(
@@ -70,7 +68,7 @@ export function approveWhatsAppDraft(
     `/api/whatsapp-web/drafts/${encodeURIComponent(String(draftId))}/approve`,
     {
       method: "POST",
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ edited_text: payload.draft }),
     },
   );
 }
@@ -82,9 +80,16 @@ export function discardWhatsAppDraft(draftId: number | string): Promise<WhatsApp
   );
 }
 
-export function sendWhatsAppMessage(payload: WhatsAppSendMessageRequest): Promise<WhatsAppActionResponse> {
+export function sendWhatsAppMessage(
+  sessionId: string,
+  payload: WhatsAppSendMessageRequest,
+): Promise<WhatsAppActionResponse> {
   return baseRequest<WhatsAppActionResponse>("/api/whatsapp-web/messages/send", {
     method: "POST",
-    body: JSON.stringify(payload),
+    body: JSON.stringify({
+      session_id: sessionId,
+      phone_number: payload.phone_number,
+      text: payload.message,
+    }),
   });
 }
