@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import AsyncGenerator
+from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -27,6 +28,7 @@ from backend.routers import (
     sandbox,
     settings,
     snapshots,
+    system,
     vault,
     whatsapp_web,
 )
@@ -36,6 +38,7 @@ from backend.services.scheduler import auto_sync_loop
 from backend.services.sandbox import SandboxAdsDisabledError
 from backend.services.pages import PageWriteDisabledError
 from backend.services.sync_service import EmergencyStopError
+from backend.services.error_tracker import record_service_error, request_id_context
 from backend.services.gateway import (
     EmergencyStopError as GatewayEmergencyStopError,
     GatewayBlockedError,
@@ -76,11 +79,34 @@ app = FastAPI(
 )
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=list(config.CORS_ORIGINS) or [
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+    ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "PUT", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Request-ID"],
+    expose_headers=["X-Request-ID"],
 )
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    supplied_id = request.headers.get("X-Request-ID", "")
+    try:
+        request_id = str(UUID(supplied_id))
+    except (ValueError, AttributeError):
+        request_id = uuid4().hex
+    request.state.request_id = request_id
+    token = request_id_context.set(request_id)
+    try:
+        response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+    finally:
+        request_id_context.reset(token)
+
+
 app.include_router(health.router, prefix="/api")
 app.include_router(auth.router, prefix="/api")
 app.include_router(gateway.router, prefix="/api")
@@ -98,6 +124,11 @@ app.include_router(ai_connections.router, prefix="/api")
 app.include_router(vault.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(
     providers_registry.router,
+    prefix="/api",
+    dependencies=[Depends(require_auth)],
+)
+app.include_router(
+    system.router,
     prefix="/api",
     dependencies=[Depends(require_auth)],
 )
@@ -342,14 +373,24 @@ async def value_error_handler(request: Request, __: ValueError) -> JSONResponse:
 
 
 @app.exception_handler(Exception)
-async def internal_error_handler(request: Request, __: Exception) -> JSONResponse:
+async def internal_error_handler(request: Request, error: Exception) -> JSONResponse:
     log_error(ErrorCode.INTERNAL_ERR, "backend", "An unexpected API error occurred.")
+    request_id = getattr(request.state, "request_id", None) or uuid4().hex
+    record_service_error(
+        "backend",
+        "unhandled_exception",
+        error,
+        request_id=request_id,
+    )
+    content = _error_response(
+        request,
+        ErrorCode.INTERNAL_ERR,
+        "An unexpected API error occurred.",
+        _request_layer(request),
+    )
+    content["request_id"] = request_id
     return JSONResponse(
         status_code=500,
-        content=_error_response(
-            request,
-            ErrorCode.INTERNAL_ERR,
-            "An unexpected API error occurred.",
-            _request_layer(request),
-        ),
+        content=content,
+        headers={"X-Request-ID": request_id},
     )

@@ -3,14 +3,15 @@
 import base64
 import re
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Any
 
 import config
 from backend.services.sync_service import EmergencyStopError
 from database.repo import get_system_state
 from database.whatsapp_web_repo import (
-    delete_customer_thread as delete_customer_thread_record,
-    delete_message as delete_message_record,
+    delete_customer_thread_with_media,
+    delete_message_with_media,
     count_recent_outbound_messages,
     get_customer_profile,
     get_latest_inbound_message,
@@ -20,6 +21,7 @@ from database.whatsapp_web_repo import (
     list_customer_messages,
     list_customer_profiles,
     list_sessions,
+    media_filename_is_referenced,
     update_customer_profile_manual,
     update_session_display_name,
     update_reply_draft,
@@ -37,10 +39,16 @@ from providers.whatsapp_web import (
     send_bridge_message,
     start_bridge_session,
 )
+from logger import ErrorCode, log_error
 
 
 _SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
 _PHONE_NUMBER_PATTERN = re.compile(r"^\+?[0-9]{6,20}$")
+_MEDIA_FILENAME_PATTERN = re.compile(
+    r"^[A-Za-z0-9_-]{2,40}_[A-Za-z0-9._-]+\."
+    r"(?:jpg|jpeg|png|webp|gif|ogg|mp3|m4a|wav|aac|opus)$",
+    re.IGNORECASE,
+)
 
 
 class WhatsAppSendRateLimitError(RuntimeError):
@@ -312,11 +320,61 @@ def delete_customer(session_id: str, phone_number: str) -> bool:
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
-    return delete_customer_thread_record(session_id, phone_number)
+    deleted, orphan_filenames = delete_customer_thread_with_media(
+        session_id,
+        phone_number,
+    )
+    _cleanup_orphan_media(orphan_filenames)
+    return deleted
 
 
 def delete_message(session_id: str, message_id: int) -> bool:
-    return delete_message_record(_validate_session_id(session_id), message_id)
+    deleted, orphan_filenames = delete_message_with_media(
+        _validate_session_id(session_id),
+        message_id,
+    )
+    _cleanup_orphan_media(orphan_filenames)
+    return deleted
+
+
+def _cleanup_orphan_media(filenames: list[str]) -> None:
+    media_directory = (
+        Path(__file__).resolve().parents[2]
+        / "whatsapp_web_bridge"
+        / "media"
+    ).resolve()
+    for filename in set(filenames):
+        if (
+            Path(filename).name != filename
+            or not _MEDIA_FILENAME_PATTERN.fullmatch(filename)
+        ):
+            log_error(
+                ErrorCode.CONFIG_ERR,
+                "backend.whatsapp_web",
+                "Refused to delete an invalid media filename.",
+            )
+            continue
+        candidate = media_directory / filename
+        resolved = candidate.resolve()
+        if candidate.is_symlink() or resolved.parent != media_directory:
+            log_error(
+                ErrorCode.CONFIG_ERR,
+                "backend.whatsapp_web",
+                "Refused to delete a media path outside the bridge media directory.",
+            )
+            continue
+        if media_filename_is_referenced(filename):
+            continue
+        try:
+            resolved.unlink()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            log_error(
+                ErrorCode.INTERNAL_ERR,
+                "backend.whatsapp_web",
+                "Unable to remove an orphaned WhatsApp media file.",
+            )
 
 
 def send_message(values: dict[str, Any]) -> dict[str, Any]:

@@ -2,6 +2,7 @@
 
 from providers.whatsapp_web.client import (
     WhatsAppWebBridgeError,
+    check_bridge_health,
     fetch_bridge_media,
     get_bridge_session_status,
     list_bridge_sessions,
@@ -12,6 +13,7 @@ from providers.whatsapp_web.client import (
 
 __all__ = [
     "WhatsAppWebBridgeError",
+    "check_bridge_health",
     "fetch_bridge_media",
     "list_bridge_sessions",
     "start_bridge_session",

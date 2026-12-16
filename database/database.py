@@ -8,6 +8,7 @@ from typing import Any, Callable, NoReturn, TypeVar
 
 import mysql.connector
 from mysql.connector import Error as MySQLError
+from mysql.connector.pooling import MySQLConnectionPool
 
 import config
 from database import DatabaseError
@@ -17,6 +18,9 @@ from logger import ErrorCode, log_error
 
 _DB_INITIALIZED = False
 _DB_INITIALIZATION_LOCK = Lock()
+_CONNECTION_POOL: MySQLConnectionPool | None = None
+_CONNECTION_POOL_LOCK = Lock()
+_CONNECTION_POOL_SETTINGS: tuple[Any, ...] | None = None
 T = TypeVar("T")
 
 
@@ -29,6 +33,37 @@ def _connect(*, use_database: bool = True):
             "database",
             "Database configuration could not be loaded.",
         )
+    try:
+        options = _connection_options(use_database=use_database)
+        if not use_database:
+            return mysql.connector.connect(**options)
+
+        pool = _connection_pool(options)
+        for attempt in range(2):
+            connection = pool.get_connection()
+            try:
+                connection.ping(reconnect=True, attempts=3, delay=1)
+                return connection
+            except MySQLError:
+                try:
+                    connection.close()
+                except MySQLError:
+                    log_error(
+                        ErrorCode.DB_CONN_ERR,
+                        "database",
+                        "A failed pooled connection could not be returned cleanly.",
+                    )
+                if attempt == 1:
+                    raise
+    except MySQLError:
+        _raise_database_error(
+            ErrorCode.DB_CONN_ERR,
+            "database",
+            "MySQL connection failed.",
+        )
+
+
+def _connection_options(*, use_database: bool) -> dict[str, Any]:
     options: dict[str, Any] = {
         "host": config.MYSQL_HOST,
         "port": config.MYSQL_PORT,
@@ -38,14 +73,35 @@ def _connect(*, use_database: bool = True):
     }
     if use_database:
         options["database"] = config.MYSQL_DATABASE
-    try:
-        return mysql.connector.connect(**options)
-    except MySQLError:
-        _raise_database_error(
-            ErrorCode.DB_CONN_ERR,
-            "database",
-            "MySQL connection failed.",
-        )
+    return options
+
+
+def _connection_pool(options: dict[str, Any]) -> MySQLConnectionPool:
+    global _CONNECTION_POOL, _CONNECTION_POOL_SETTINGS
+    settings = (
+        options["host"],
+        options["port"],
+        options["user"],
+        options["password"],
+        options["database"],
+        config.MYSQL_POOL_SIZE,
+    )
+    with _CONNECTION_POOL_LOCK:
+        if _CONNECTION_POOL is None or _CONNECTION_POOL_SETTINGS != settings:
+            _CONNECTION_POOL = MySQLConnectionPool(
+                pool_name="meta_lab_pool",
+                pool_size=config.MYSQL_POOL_SIZE,
+                pool_reset_session=True,
+                **options,
+            )
+            _CONNECTION_POOL_SETTINGS = settings
+        return _CONNECTION_POOL
+
+
+def check_database_connection() -> bool:
+    """Return whether a pooled connection can execute a lightweight query."""
+    rows = run_query("SELECT 1 AS connected")
+    return bool(rows and rows[0].get("connected") == 1)
 
 
 def init_db() -> None:
@@ -183,7 +239,13 @@ def _initialize_database() -> None:
                 added_columns = specification.get("add_columns", {})
                 modified_columns = specification.get("modify_columns", {})
                 index_migrations = specification.get("index_migrations", {})
-                if not added_columns and not modified_columns and not index_migrations:
+                add_indexes = specification.get("add_indexes", {})
+                if (
+                    not added_columns
+                    and not modified_columns
+                    and not index_migrations
+                    and not add_indexes
+                ):
                     continue
 
                 cursor.execute(f"SHOW COLUMNS FROM `{table}`")
@@ -197,9 +259,13 @@ def _initialize_database() -> None:
                 for column, (expected_type, statement) in modified_columns.items():
                     if existing_columns.get(column) != expected_type:
                         cursor.execute(statement)
-                if index_migrations:
+                if index_migrations or add_indexes:
                     cursor.execute(f"SHOW INDEX FROM `{table}`")
                     existing_indexes = {str(row[2]) for row in cursor.fetchall()}
+                    for index_name, statement in add_indexes.items():
+                        if index_name not in existing_indexes:
+                            cursor.execute(statement)
+                            existing_indexes.add(index_name)
                     for old_name, (new_name, statement) in index_migrations.items():
                         if old_name in existing_indexes:
                             cursor.execute(

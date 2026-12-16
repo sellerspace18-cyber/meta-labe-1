@@ -11,6 +11,7 @@ import config
 from logger import ErrorCode, log_error
 
 REQUEST_TIMEOUT_SEC = 15
+HEALTH_TIMEOUT_SEC = 3
 _HTTP_SESSION = requests.Session()
 
 
@@ -26,6 +27,23 @@ class WhatsAppWebBridgeError(RuntimeError):
         self.status_code = status_code
         log_error(error_code, "providers.whatsapp_web", message)
         super().__init__(message)
+
+
+def check_bridge_health() -> bool:
+    config.reload_config()
+    base_url = config.WA_BRIDGE_URL.strip().rstrip("/")
+    parsed_url = urlsplit(base_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        return False
+    try:
+        response = _HTTP_SESSION.get(
+            f"{base_url}/health",
+            headers={"Accept": "application/json"},
+            timeout=HEALTH_TIMEOUT_SEC,
+        )
+    except requests.RequestException:
+        return False
+    return response.ok
 
 
 def _request(method: str, path: str, *, payload: dict[str, Any] | None = None) -> dict[str, Any]:

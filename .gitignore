@@ -22,3 +22,4 @@ out/
 *.tsbuildinfo
 Thumbs.db
 data/backups/
+backups/

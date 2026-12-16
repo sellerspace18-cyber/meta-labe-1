@@ -234,8 +234,20 @@ def update_customer_profile_manual(
     return get_customer_profile(session_id, phone_number)
 
 
-def delete_customer_thread(session_id: str, phone_number: str) -> bool:
-    def operation(cursor: Any) -> bool:
+def delete_customer_thread_with_media(
+    session_id: str,
+    phone_number: str,
+) -> tuple[bool, list[str]]:
+    def operation(cursor: Any) -> tuple[bool, list[str]]:
+        cursor.execute(
+            """
+            SELECT DISTINCT media_filename FROM wa_messages
+            WHERE session_id = %s AND phone_number = %s
+              AND media_filename IS NOT NULL
+            """,
+            (session_id, phone_number),
+        )
+        filenames = [str(row["media_filename"]) for row in cursor.fetchall()]
         deleted = False
         for table in ("wa_reply_drafts", "wa_messages", "wa_customer_profiles"):
             cursor.execute(
@@ -243,20 +255,73 @@ def delete_customer_thread(session_id: str, phone_number: str) -> bool:
                 (session_id, phone_number),
             )
             deleted = deleted or cursor.rowcount > 0
-        return deleted
+        orphaned = []
+        for filename in filenames:
+            cursor.execute(
+                "SELECT 1 FROM wa_messages WHERE media_filename = %s LIMIT 1",
+                (filename,),
+            )
+            if cursor.fetchone() is None:
+                orphaned.append(filename)
+        return deleted, orphaned
+
+    return run_transaction(operation)
+
+
+def delete_customer_thread(session_id: str, phone_number: str) -> bool:
+    deleted, _ = delete_customer_thread_with_media(session_id, phone_number)
+    return deleted
+
+
+def delete_message_with_media(
+    session_id: str,
+    message_id: int,
+) -> tuple[bool, list[str]]:
+    def operation(cursor: Any) -> tuple[bool, list[str]]:
+        cursor.execute(
+            """
+            SELECT media_filename FROM wa_messages
+            WHERE session_id = %s AND id = %s AND media_filename IS NOT NULL
+            LIMIT 1
+            """,
+            (session_id, message_id),
+        )
+        row = cursor.fetchone()
+        filename = str(row["media_filename"]) if row else None
+        cursor.execute(
+            """
+            DELETE FROM wa_reply_drafts
+            WHERE session_id = %s AND trigger_message_id = %s
+            """,
+            (session_id, message_id),
+        )
+        cursor.execute(
+            "DELETE FROM wa_messages WHERE session_id = %s AND id = %s",
+            (session_id, message_id),
+        )
+        deleted = cursor.rowcount > 0
+        if not deleted or filename is None:
+            return deleted, []
+        cursor.execute(
+            "SELECT 1 FROM wa_messages WHERE media_filename = %s LIMIT 1",
+            (filename,),
+        )
+        return deleted, [] if cursor.fetchone() else [filename]
 
     return run_transaction(operation)
 
 
 def delete_message(session_id: str, message_id: int) -> bool:
-    def operation(cursor: Any) -> bool:
-        cursor.execute(
-            "DELETE FROM wa_messages WHERE session_id = %s AND id = %s",
-            (session_id, message_id),
-        )
-        return cursor.rowcount > 0
+    deleted, _ = delete_message_with_media(session_id, message_id)
+    return deleted
 
-    return run_transaction(operation)
+
+def media_filename_is_referenced(filename: str) -> bool:
+    rows = run_query(
+        "SELECT 1 FROM wa_messages WHERE media_filename = %s LIMIT 1",
+        (filename,),
+    )
+    return bool(rows)
 
 
 def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:

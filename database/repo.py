@@ -25,19 +25,11 @@ def add_log(level: str, module: str, message: str) -> None:
     })
 
 
-def get_logs(limit: int = 50) -> list[dict[str, Any]]:
-    return fetch_all("logs", order_by="id DESC", limit=limit)
-
-
 def upsert_ad_account_info(info: dict[str, Any]) -> None:
     row = dict(info)
     row["account_name"] = row.pop("account_name", row.pop("name", ""))
     row["updated_at"] = _now_iso()
     upsert_rows("ad_accounts_info", [row])
-
-
-def get_ad_accounts_info() -> list[dict[str, Any]]:
-    return fetch_all("ad_accounts_info", order_by="account_name ASC")
 
 
 def get_accounts(*, enabled: bool | None = None) -> list[dict[str, Any]]:

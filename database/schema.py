@@ -543,6 +543,13 @@ TABLES: dict[str, dict[str, Any]] = {
             "anomaly_flag", "anomaly_reason", "message_timestamp", "created_at",
         ),
         "primary_key": ("id",),
+        "add_indexes": {
+            "idx_wa_messages_session_phone_created": (
+                "ALTER TABLE `wa_messages` ADD INDEX "
+                "`idx_wa_messages_session_phone_created` "
+                "(`session_id`, `phone_number`, `created_at`)"
+            ),
+        },
     },
     "wa_reply_drafts": {
         "create_sql": """
@@ -571,6 +578,13 @@ TABLES: dict[str, dict[str, Any]] = {
             "final_sent", "status", "created_at", "updated_at",
         ),
         "primary_key": ("id",),
+        "add_indexes": {
+            "idx_wa_reply_drafts_session_phone_status": (
+                "ALTER TABLE `wa_reply_drafts` ADD INDEX "
+                "`idx_wa_reply_drafts_session_phone_status` "
+                "(`session_id`, `phone_number`, `status`)"
+            ),
+        },
     },
     "meta_page_posts": {
         "create_sql": """
@@ -1220,6 +1234,28 @@ TABLES: dict[str, dict[str, Any]] = {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": ("id", "level", "module", "message", "created_at"),
+        "primary_key": ("id",),
+    },
+    "service_error_logs": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS service_error_logs (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                request_id VARCHAR(64) NULL,
+                service_name VARCHAR(128) NOT NULL,
+                operation VARCHAR(128) NOT NULL,
+                error_type VARCHAR(128) NOT NULL,
+                error_message TEXT NOT NULL,
+                severity VARCHAR(16) NOT NULL DEFAULT 'ERROR',
+                resolved BOOLEAN NOT NULL DEFAULT FALSE,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                INDEX idx_service_error_service_created (service_name, created_at),
+                INDEX idx_service_error_resolved_created (resolved, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "request_id", "service_name", "operation", "error_type",
+            "error_message", "severity", "resolved", "created_at",
+        ),
         "primary_key": ("id",),
     },
     "external_traffic_rules": {

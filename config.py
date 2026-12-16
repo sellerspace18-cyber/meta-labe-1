@@ -2,12 +2,10 @@
 
 import os
 from pathlib import Path
-from typing import Any
 
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent
-DATA_DIR = BASE_DIR / "data"
 LOGS_DIR = BASE_DIR / "logs"
 ACCOUNTS_FILE = BASE_DIR / "accounts.json"
 REPLIES_FILE = BASE_DIR / "bot" / "replies.json"
@@ -37,11 +35,6 @@ def _clean(name: str, default: str = "") -> str:
     return os.getenv(name, default).strip()
 
 
-def get_dynamic_setting(key: str, default: Any = "") -> Any:
-    """Return an environment setting; database-backed overrides belong in services."""
-    return _clean(key, str(default))
-
-
 def reload_config() -> None:
     """Reload environment values while leaving the existing .env file untouched."""
     global SAFETY_MODE, EMERGENCY_STOP, API_HOST, API_PORT, CORS_ORIGINS
@@ -50,7 +43,8 @@ def reload_config() -> None:
     global META_ADS_TOKEN, META_BUSINESS_ID, META_PAGE_TOKEN, META_PAGE_ID, META_IG_ACCOUNT_ID
     global AI_PROVIDER, AI_MODEL, AI_SYSTEM_INSTRUCTIONS, AI_MONTHLY_CAP_USD
     global AI_API_KEYS, ANTHROPIC_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY, DEEPSEEK_API_KEY, QWEN_API_KEY
-    global AI_ENDPOINTS, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD, MYSQL_DATABASE
+    global AI_ENDPOINTS, MYSQL_HOST, MYSQL_PORT, MYSQL_USER, MYSQL_PASSWORD
+    global MYSQL_DATABASE, MYSQL_POOL_SIZE
     global APP_ENCRYPTION_KEY, AUTH_SECRET_KEY, ADMIN_USERNAME, ADMIN_PASSWORD
     global WA_BRIDGE_URL, WA_BRIDGE_SECRET, WA_MAX_SENDS_PER_HOUR, WA_AUTO_ANALYZE
     global HIGH_CPA_THRESHOLD, HIGH_FREQUENCY_THRESHOLD, LOW_DATA_CLICKS, WASTED_SPEND_RATIO
@@ -116,6 +110,7 @@ def reload_config() -> None:
     MYSQL_USER = _clean("MYSQL_USER", "root")
     MYSQL_PASSWORD = _clean("MYSQL_PASSWORD")
     MYSQL_DATABASE = _clean("MYSQL_DATABASE", "meta_lab")
+    MYSQL_POOL_SIZE = _int_setting("MYSQL_POOL_SIZE", 10, minimum=1, maximum=32)
     APP_ENCRYPTION_KEY = _clean("APP_ENCRYPTION_KEY")
     AUTH_SECRET_KEY = _clean("AUTH_SECRET_KEY")
     ADMIN_USERNAME = _clean("ADMIN_USERNAME")
@@ -168,14 +163,6 @@ def is_emergency_stopped() -> bool:
 def set_emergency_stop(stopped: bool) -> None:
     global _emergency_stop_override
     _emergency_stop_override = bool(stopped)
-
-
-def can_write() -> bool:
-    return not is_emergency_stopped() and SAFETY_MODE == "LIVE"
-
-
-def is_dry_run() -> bool:
-    return not is_emergency_stopped() and SAFETY_MODE == "DRY_RUN"
 
 
 def get_ai_key(provider: str | None = None) -> str:

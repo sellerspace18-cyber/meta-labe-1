@@ -34,3 +34,22 @@ Codes: `DB_CONN_ERR`, `DB_QUERY_ERR`, `META_AUTH_200`, `META_API_ERR`, `CONFIG_E
 ## Working method
 - Finish and verify one step before moving to the next; fix failed verification and rerun it.
 - Keep `NOTES.md` concise (max 40 lines, current state only).
+
+## Red-Zone Core Files
+AI agents must NOT modify any of the following files without explicit user permission in the prompt:
+- `config.py`
+- `database/crypto.py`
+- `logger/core.py`
+- `database/database.py`
+- `database/schema.py`
+- `database/init.py`
+- `backend/services/auth.py`
+- `backend/routers/auth.py`
+- `database/users_repo.py`
+- `backend/services/gateway.py`
+- `backend/routers/gateway.py`
+- `database/traffic_repo.py`
+- `backend/services/sync_service.py`
+- `providers/meta/client.py`
+- `frontend/src/services/api.ts`
+- `backend/services/whatsapp_events.py`
