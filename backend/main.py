@@ -27,6 +27,7 @@ from backend.routers import (
     settings,
     snapshots,
     vault,
+    whatsapp_web,
 )
 from backend.schemas import ErrorResponse
 from backend.services.auth import require_auth
@@ -39,6 +40,7 @@ from database.users_repo import ensure_admin_from_env
 from logger import ErrorCode, log_error
 from providers.meta.client import MetaProviderError
 from providers.deepseek.client import DeepSeekProviderError
+from providers.whatsapp_web import WhatsAppWebBridgeError
 
 config.reload_config()
 
@@ -78,6 +80,7 @@ app.include_router(auth.router, prefix="/api")
 app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(pages.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(messaging.router, prefix="/api")
+app.include_router(whatsapp_web.router, prefix="/api")
 app.include_router(settings.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(snapshots.router, prefix="/api", dependencies=[Depends(require_auth)])
 app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_auth)])
@@ -116,6 +119,8 @@ def _request_layer(request: Request) -> str:
         return "backend.pages"
     if request.url.path.startswith("/api/messaging"):
         return "backend.messaging"
+    if request.url.path.startswith("/api/whatsapp-web"):
+        return "backend.whatsapp_web"
     if request.url.path.startswith("/api/sandbox/"):
         return "backend.sandbox"
     if request.url.path.startswith("/api/connections"):
@@ -158,6 +163,24 @@ async def deepseek_error_handler(request: Request, error: DeepSeekProviderError)
     return JSONResponse(
         status_code=status_code,
         content=_error_response(request, error_code, str(error), "providers.deepseek"),
+    )
+
+
+@app.exception_handler(WhatsAppWebBridgeError)
+async def whatsapp_web_bridge_error_handler(
+    request: Request,
+    error: WhatsAppWebBridgeError,
+) -> JSONResponse:
+    error_code = ErrorCode(error.error_code)
+    log_error(error_code, "backend.whatsapp_web", error)
+    return JSONResponse(
+        status_code=502,
+        content=_error_response(
+            request,
+            error_code,
+            str(error),
+            "providers.whatsapp_web",
+        ),
     )
 
 

@@ -7,6 +7,7 @@
 ## Latest completed
 - Phase 8: DeepSeek AI chat.
 - Phase 9: `whatsapp_web_bridge/` connected live via Baileys.
+- Step 2: Channel-agnostic conversation storage and backend bridge integration implemented.
 
-## Next active step
-- Step 2: Unified conversation pipeline DB + backend integration for `whatsapp_web_bridge/`.
+## Next active
+- Connect DeepSeek understanding to inbound conversations and populate extracted profile fields and reply drafts.

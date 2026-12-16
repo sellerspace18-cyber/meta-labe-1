@@ -1,0 +1,289 @@
+"""MySQL repository for channel-agnostic WhatsApp Web conversations."""
+
+from datetime import datetime, timezone
+from typing import Any
+
+from database.database import run_query, run_transaction
+from database import DatabaseError
+from logger import ErrorCode, log_error
+
+
+_PROFILE_FIELDS = {
+    "extracted_name",
+    "last_channel_type",
+    "last_session_id",
+    "last_product",
+    "last_intent",
+    "last_tone",
+    "anomaly_flag",
+    "anomaly_reason",
+    "last_message_at",
+}
+_MESSAGE_FIELDS = {
+    "channel_type", "session_id", "phone_number", "conversation_id",
+    "external_message_id", "direction", "text", "extracted_product",
+    "extracted_intent", "extracted_tone", "anomaly_flag", "anomaly_reason",
+    "message_timestamp", "created_at",
+}
+_DRAFT_FIELDS = {
+    "channel_type", "session_id", "phone_number", "trigger_message_id",
+    "original_draft", "edited_draft", "final_sent", "status",
+    "created_at", "updated_at",
+}
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc).replace(tzinfo=None)
+
+
+def upsert_session(
+    session_id: str,
+    status: str,
+    *,
+    phone_number: str | None = None,
+    last_error: str | None = None,
+) -> dict[str, Any]:
+    updated_at = _now()
+    run_query(
+        """
+        INSERT INTO wa_web_sessions
+            (session_id, status, phone_number, last_error, updated_at)
+        VALUES (%s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            status = VALUES(status),
+            phone_number = COALESCE(VALUES(phone_number), phone_number),
+            last_error = VALUES(last_error),
+            updated_at = VALUES(updated_at)
+        """,
+        (session_id, status, phone_number, last_error, updated_at),
+        fetch=False,
+    )
+    rows = run_query(
+        "SELECT * FROM wa_web_sessions WHERE session_id = %s LIMIT 1",
+        (session_id,),
+    )
+    return rows[0] if rows else {
+        "session_id": session_id,
+        "status": status,
+        "phone_number": phone_number,
+        "last_error": last_error,
+        "updated_at": updated_at,
+    }
+
+
+def list_sessions() -> list[dict[str, Any]]:
+    return run_query(
+        "SELECT * FROM wa_web_sessions ORDER BY updated_at DESC, session_id ASC"
+    )
+
+
+def get_session(session_id: str) -> dict[str, Any] | None:
+    rows = run_query(
+        "SELECT * FROM wa_web_sessions WHERE session_id = %s LIMIT 1",
+        (session_id,),
+    )
+    return rows[0] if rows else None
+
+
+def upsert_customer_profile(
+    phone_number: str,
+    values: dict[str, Any] | None = None,
+    *,
+    increment_messages: bool = False,
+) -> dict[str, Any] | None:
+    supplied = values or {}
+    unknown = supplied.keys() - _PROFILE_FIELDS
+    if unknown:
+        raise ValueError("Customer profile contains an unsupported field.")
+
+    fields = {
+        "phone_number": phone_number,
+        "last_channel_type": supplied.get("last_channel_type", "whatsapp_web"),
+        "total_messages": 1 if increment_messages else 0,
+        "created_at": _now(),
+        "updated_at": _now(),
+    }
+    fields.update(supplied)
+    columns = list(fields)
+    placeholders = ", ".join(["%s"] * len(columns))
+    column_sql = ", ".join(f"`{column}`" for column in columns)
+    updates = [
+        "`total_messages` = `total_messages` + VALUES(`total_messages`)",
+        "`updated_at` = VALUES(`updated_at`)",
+    ]
+    for column in columns:
+        if column in {"phone_number", "created_at", "total_messages"}:
+            continue
+        if column in {"last_message_at", "last_session_id", "extracted_name",
+                      "last_product", "last_intent", "last_tone", "anomaly_reason"}:
+            updates.append(
+                f"`{column}` = COALESCE(VALUES(`{column}`), `{column}`)"
+            )
+        else:
+            updates.append(f"`{column}` = VALUES(`{column}`)")
+
+    run_query(
+        f"""
+        INSERT INTO wa_customer_profiles ({column_sql})
+        VALUES ({placeholders})
+        ON DUPLICATE KEY UPDATE {", ".join(updates)}
+        """,
+        tuple(fields[column] for column in columns),
+        fetch=False,
+    )
+    rows = run_query(
+        "SELECT * FROM wa_customer_profiles WHERE phone_number = %s LIMIT 1",
+        (phone_number,),
+    )
+    return rows[0] if rows else None
+
+
+def list_customer_profiles(*, limit: int = 200) -> list[dict[str, Any]]:
+    return run_query(
+        """
+        SELECT * FROM wa_customer_profiles
+        ORDER BY last_message_at DESC, phone_number ASC
+        LIMIT %s
+        """,
+        (max(1, min(int(limit), 1000)),),
+    )
+
+
+def get_customer_profile(phone_number: str) -> dict[str, Any] | None:
+    rows = run_query(
+        "SELECT * FROM wa_customer_profiles WHERE phone_number = %s LIMIT 1",
+        (phone_number,),
+    )
+    return rows[0] if rows else None
+
+
+def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    row = dict(message)
+    row.setdefault("channel_type", "whatsapp_web")
+    row.setdefault("created_at", _now())
+    if not row or not row.keys() <= _MESSAGE_FIELDS:
+        raise ValueError("WhatsApp Web message contains an unsupported field.")
+    external_message_id = str(row.get("external_message_id") or "").strip() or None
+    row["external_message_id"] = external_message_id
+    columns = list(row)
+    column_sql = ", ".join(f"`{column}`" for column in columns)
+    placeholders = ", ".join(["%s"] * len(columns))
+    values = tuple(row[column] for column in columns)
+
+    def operation(cursor: Any) -> dict[str, Any]:
+        if external_message_id:
+            cursor.execute(
+                """
+                SELECT * FROM wa_messages
+                WHERE session_id = %s AND external_message_id = %s
+                LIMIT 1
+                """,
+                (row["session_id"], external_message_id),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                return existing, False
+        cursor.execute(
+            f"""
+            INSERT IGNORE INTO wa_messages ({column_sql})
+            VALUES ({placeholders})
+            """,
+            values,
+        )
+        if cursor.rowcount == 0 and external_message_id:
+            cursor.execute(
+                """
+                SELECT * FROM wa_messages
+                WHERE session_id = %s AND external_message_id = %s
+                LIMIT 1
+                """,
+                (row["session_id"], external_message_id),
+            )
+            existing = cursor.fetchone()
+            if existing:
+                return existing, False
+            message = "WhatsApp Web message insert was ignored without a matching duplicate."
+            log_error(ErrorCode.DB_QUERY_ERR, "database.whatsapp_web", message)
+            raise DatabaseError(ErrorCode.DB_QUERY_ERR, message)
+        message_id = cursor.lastrowid
+        return {**row, "id": message_id}, True
+
+    return run_transaction(operation)
+
+
+def list_customer_messages(phone_number: str, *, limit: int = 500) -> list[dict[str, Any]]:
+    return run_query(
+        """
+        SELECT * FROM wa_messages
+        WHERE phone_number = %s
+        ORDER BY message_timestamp ASC, id ASC
+        LIMIT %s
+        """,
+        (phone_number, max(1, min(int(limit), 2000))),
+    )
+
+
+def create_reply_draft(draft: dict[str, Any]) -> dict[str, Any]:
+    if not draft or not draft.keys() <= _DRAFT_FIELDS:
+        raise ValueError("WhatsApp Web draft contains an unsupported field.")
+    row = {
+        **draft,
+        "channel_type": draft.get("channel_type", "whatsapp_web"),
+        "status": draft.get("status", "PENDING_APPROVAL"),
+        "created_at": draft.get("created_at", _now()),
+        "updated_at": draft.get("updated_at", _now()),
+    }
+    columns = list(row)
+    placeholders = ", ".join(["%s"] * len(columns))
+    column_sql = ", ".join(f"`{column}`" for column in columns)
+
+    def operation(cursor: Any) -> dict[str, Any]:
+        cursor.execute(
+            f"INSERT INTO wa_reply_drafts ({column_sql}) VALUES ({placeholders})",
+            tuple(row[column] for column in columns),
+        )
+        return {**row, "id": cursor.lastrowid}
+
+    return run_transaction(operation)
+
+
+def get_reply_draft(draft_id: int) -> dict[str, Any] | None:
+    rows = run_query(
+        "SELECT * FROM wa_reply_drafts WHERE id = %s LIMIT 1",
+        (draft_id,),
+    )
+    return rows[0] if rows else None
+
+
+def update_reply_draft(
+    draft_id: int,
+    *,
+    status: str,
+    edited_draft: str | None = None,
+    final_sent: str | None = None,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_reply_drafts
+        SET status = %s,
+            edited_draft = COALESCE(%s, edited_draft),
+            final_sent = COALESCE(%s, final_sent),
+            updated_at = %s
+        WHERE id = %s
+        """,
+        (status, edited_draft, final_sent, _now(), draft_id),
+        fetch=False,
+    )
+    return get_reply_draft(draft_id)
+
+
+def list_customer_drafts(phone_number: str, *, limit: int = 100) -> list[dict[str, Any]]:
+    return run_query(
+        """
+        SELECT * FROM wa_reply_drafts
+        WHERE phone_number = %s
+        ORDER BY created_at DESC, id DESC
+        LIMIT %s
+        """,
+        (phone_number, max(1, min(int(limit), 500))),
+    )

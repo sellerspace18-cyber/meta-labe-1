@@ -1,0 +1,104 @@
+"""Authenticated WhatsApp Web operations and the bridge webhook."""
+
+import hmac
+from typing import Any
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
+
+import config
+from backend.schemas import (
+    WhatsAppWebDraftApproveRequest,
+    WhatsAppWebSendRequest,
+    WhatsAppWebWebhookRequest,
+)
+from backend.services import whatsapp_web as whatsapp_web_service
+from backend.services.auth import require_auth
+
+
+router = APIRouter(prefix="/whatsapp-web", tags=["WhatsApp Web"])
+
+
+@router.post("/webhook")
+def receive_webhook(
+    payload: WhatsAppWebWebhookRequest,
+    bridge_secret: str | None = Header(default=None, alias="X-Bridge-Secret"),
+) -> dict[str, Any]:
+    config.reload_config()
+    expected_secret = config.WA_BRIDGE_SECRET
+    if expected_secret and not hmac.compare_digest(bridge_secret or "", expected_secret):
+        raise HTTPException(status_code=401, detail="Bridge authentication failed.")
+    return whatsapp_web_service.process_webhook(payload.model_dump(exclude_none=True))
+
+
+@router.get("/sessions", dependencies=[Depends(require_auth)])
+def list_sessions() -> list[dict[str, Any]]:
+    return whatsapp_web_service.list_sessions_with_bridge()
+
+
+@router.post("/sessions/{session_id}/start", dependencies=[Depends(require_auth)])
+def start_session(session_id: str) -> dict[str, Any]:
+    return whatsapp_web_service.start_session(session_id)
+
+
+@router.get("/sessions/{session_id}/status", dependencies=[Depends(require_auth)])
+def get_session_status(session_id: str) -> dict[str, Any]:
+    return whatsapp_web_service.session_status(session_id)
+
+
+@router.post("/sessions/{session_id}/logout", dependencies=[Depends(require_auth)])
+def logout_session(session_id: str) -> dict[str, Any]:
+    return whatsapp_web_service.logout_session(session_id)
+
+
+@router.get("/customers", dependencies=[Depends(require_auth)])
+def list_customers(
+    limit: int = Query(default=200, ge=1, le=1000),
+) -> list[dict[str, Any]]:
+    return whatsapp_web_service.customers(limit=limit)
+
+
+@router.get("/customers/{phone_number}/thread", dependencies=[Depends(require_auth)])
+def get_customer_thread(phone_number: str) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.customer_thread(phone_number)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Customer was not found.") from None
+
+
+@router.post(
+    "/drafts/{draft_id}/approve",
+    dependencies=[Depends(require_auth)],
+)
+def approve_draft(
+    draft_id: int,
+    request: WhatsAppWebDraftApproveRequest | None = None,
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.approve_draft(
+            draft_id,
+            request.edited_text if request else None,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
+@router.post(
+    "/drafts/{draft_id}/discard",
+    dependencies=[Depends(require_auth)],
+)
+def discard_draft(draft_id: int) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.discard_draft(draft_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+
+
+@router.post("/messages/send", dependencies=[Depends(require_auth)])
+def send_message(request: WhatsAppWebSendRequest) -> dict[str, Any]:
+    return whatsapp_web_service.send_message(
+        request.model_dump(exclude_none=True)
+    )

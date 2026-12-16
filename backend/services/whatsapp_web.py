@@ -1,0 +1,286 @@
+"""Conversation storage and approved sending for the WhatsApp Web bridge."""
+
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+import config
+from backend.services.sync_service import EmergencyStopError
+from database.repo import get_system_state
+from database.whatsapp_web_repo import (
+    get_customer_profile,
+    get_reply_draft,
+    insert_message,
+    list_customer_drafts,
+    list_customer_messages,
+    list_customer_profiles,
+    update_reply_draft,
+    upsert_customer_profile,
+    upsert_session,
+)
+from providers.whatsapp_web import (
+    get_bridge_session_status,
+    list_bridge_sessions,
+    logout_bridge_session,
+    send_bridge_message,
+    start_bridge_session,
+)
+
+
+_SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
+_PHONE_NUMBER_PATTERN = re.compile(r"^\+?[0-9]{7,15}$")
+
+
+def _validate_session_id(session_id: str) -> str:
+    if not _SESSION_ID_PATTERN.fullmatch(session_id):
+        raise ValueError("Session ID must contain 2 to 40 letters, numbers, underscores, or hyphens.")
+    return session_id
+
+
+def _timestamp(value: int | None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc).replace(tzinfo=None)
+    try:
+        return datetime.fromtimestamp(value, timezone.utc).replace(tzinfo=None)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("WhatsApp Web message timestamp is invalid.") from None
+
+
+def _ensure_send_allowed() -> None:
+    config.reload_config()
+    if (
+        config.is_emergency_stopped()
+        or get_system_state("emergency_stop", "false") == "true"
+    ):
+        raise EmergencyStopError(
+            "WhatsApp Web sending is blocked while emergency stop is active."
+        )
+
+
+def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
+    event_type = payload.get("event_type")
+    session_id = _validate_session_id(str(payload.get("session_id") or ""))
+    if event_type == "session_status":
+        status = str(payload.get("status") or "").strip().upper()
+        if not status:
+            raise ValueError("WhatsApp Web session status is required.")
+        session = upsert_session(
+            session_id,
+            status,
+            phone_number=payload.get("phone_number"),
+            last_error=payload.get("last_error"),
+        )
+        return {"received": True, "session": session}
+    if event_type != "inbound_message":
+        raise ValueError("WhatsApp Web webhook event type is invalid.")
+
+    phone_number = str(payload.get("phone_number") or "").strip()
+    conversation_id = str(payload.get("conversation_id") or "").strip()
+    text = str(payload.get("text") or "").strip()
+    if (
+        not phone_number
+        or not _PHONE_NUMBER_PATTERN.fullmatch(phone_number)
+        or not conversation_id
+        or not text
+    ):
+        raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
+    phone_number = phone_number.lstrip("+")
+
+    message_timestamp = _timestamp(payload.get("timestamp"))
+    extracted_fields = {
+        "extracted_product": payload.get("extracted_product"),
+        "extracted_intent": payload.get("extracted_intent"),
+        "extracted_tone": payload.get("extracted_tone"),
+        "anomaly_flag": bool(payload.get("anomaly_flag", False)),
+        "anomaly_reason": payload.get("anomaly_reason"),
+    }
+    message, inserted = insert_message({
+        "channel_type": "whatsapp_web",
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "conversation_id": conversation_id,
+        "external_message_id": payload.get("message_id"),
+        "direction": "INBOUND",
+        "text": text,
+        **extracted_fields,
+        "message_timestamp": message_timestamp,
+    })
+    if inserted:
+        profile_fields = {
+            "last_channel_type": "whatsapp_web",
+            "last_session_id": session_id,
+            "last_message_at": message_timestamp,
+            **extracted_fields,
+        }
+        if payload.get("extracted_name"):
+            profile_fields["extracted_name"] = payload["extracted_name"]
+        upsert_customer_profile(
+            phone_number,
+            profile_fields,
+            increment_messages=True,
+        )
+    return {"received": True, "inserted": inserted, "message_id": message.get("id")}
+
+
+def list_sessions_with_bridge() -> list[dict[str, Any]]:
+    bridge_sessions = list_bridge_sessions()
+    for session in bridge_sessions:
+        session_id = _validate_session_id(str(session.get("session_id") or ""))
+        upsert_session(
+            session_id,
+            str(session.get("status") or "UNKNOWN"),
+            phone_number=session.get("phone_number"),
+            last_error=session.get("last_error"),
+        )
+    return bridge_sessions
+
+
+def start_session(session_id: str) -> dict[str, Any]:
+    session_id = _validate_session_id(session_id)
+    result = start_bridge_session(session_id)
+    upsert_session(
+        session_id,
+        str(result.get("status") or "CONNECTING"),
+        phone_number=result.get("phone_number"),
+        last_error=result.get("last_error"),
+    )
+    return result
+
+
+def session_status(session_id: str) -> dict[str, Any]:
+    session_id = _validate_session_id(session_id)
+    result = get_bridge_session_status(session_id)
+    upsert_session(
+        session_id,
+        str(result.get("status") or "UNKNOWN"),
+        phone_number=result.get("phone_number"),
+        last_error=result.get("last_error"),
+    )
+    return result
+
+
+def logout_session(session_id: str) -> dict[str, Any]:
+    session_id = _validate_session_id(session_id)
+    result = logout_bridge_session(session_id)
+    upsert_session(
+        session_id,
+        str(result.get("status") or "LOGGED_OUT"),
+        phone_number=result.get("phone_number"),
+        last_error=result.get("last_error"),
+    )
+    return result
+
+
+def customers(*, limit: int = 200) -> list[dict[str, Any]]:
+    return list_customer_profiles(limit=limit)
+
+
+def customer_thread(phone_number: str) -> dict[str, Any]:
+    profile = get_customer_profile(phone_number)
+    if profile is None:
+        raise LookupError("Customer was not found.")
+    return {
+        "customer": profile,
+        "messages": list_customer_messages(phone_number),
+        "drafts": list_customer_drafts(phone_number),
+    }
+
+
+def send_message(values: dict[str, Any]) -> dict[str, Any]:
+    _ensure_send_allowed()
+    session_id = _validate_session_id(str(values["session_id"]))
+    phone_number = str(values["phone_number"]).strip()
+    if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
+        raise ValueError("Phone number must contain 7 to 15 digits.")
+    phone_number = phone_number.lstrip("+")
+    text = str(values["text"]).strip()
+    result = send_bridge_message(session_id, phone_number, text)
+    message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    message, inserted = insert_message({
+        "channel_type": "whatsapp_web",
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "conversation_id": f"{phone_number.lstrip('+')}@s.whatsapp.net",
+        "external_message_id": result.get("message_id"),
+        "direction": "OUTBOUND",
+        "text": text,
+        "message_timestamp": message_timestamp,
+    })
+    if inserted:
+        upsert_customer_profile(
+            phone_number,
+            {
+                "last_channel_type": "whatsapp_web",
+                "last_session_id": session_id,
+                "last_message_at": message_timestamp,
+            },
+            increment_messages=True,
+        )
+    return {"status": "sent", "message_id": result.get("message_id"), "stored": bool(message)}
+
+
+def approve_draft(draft_id: int, edited_text: str | None = None) -> dict[str, Any]:
+    draft = get_reply_draft(draft_id)
+    if draft is None:
+        raise LookupError("Reply draft was not found.")
+    if draft.get("status") not in {"PENDING_APPROVAL", "EDITED"}:
+        raise ValueError("Reply draft is no longer awaiting approval.")
+
+    text = edited_text if edited_text is not None else (
+        draft.get("edited_draft") or draft["original_draft"]
+    )
+    _ensure_send_allowed()
+    if edited_text is not None:
+        update_reply_draft(
+            draft_id,
+            status="EDITED",
+            edited_draft=edited_text,
+        )
+
+    session_id = _validate_session_id(str(draft["session_id"]))
+    phone_number = str(draft["phone_number"])
+    result = send_bridge_message(session_id, phone_number, text)
+    message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    trigger_message_id = draft.get("trigger_message_id")
+    message, inserted = insert_message({
+        "channel_type": str(draft.get("channel_type") or "whatsapp_web"),
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "conversation_id": f"{phone_number.lstrip('+')}@s.whatsapp.net",
+        "external_message_id": result.get("message_id"),
+        "direction": "OUTBOUND",
+        "text": text,
+        "message_timestamp": message_timestamp,
+    })
+    if inserted:
+        upsert_customer_profile(
+            phone_number,
+            {
+                "last_channel_type": str(draft.get("channel_type") or "whatsapp_web"),
+                "last_session_id": session_id,
+                "last_message_at": message_timestamp,
+            },
+            increment_messages=True,
+        )
+    updated = update_reply_draft(
+        draft_id,
+        status="APPROVED_SENT",
+        edited_draft=edited_text,
+        final_sent=text,
+    )
+    return {
+        "draft": updated,
+        "message_id": message.get("id"),
+        "external_message_id": result.get("message_id"),
+        "trigger_message_id": trigger_message_id,
+    }
+
+
+def discard_draft(draft_id: int) -> dict[str, Any]:
+    draft = get_reply_draft(draft_id)
+    if draft is None:
+        raise LookupError("Reply draft was not found.")
+    if draft.get("status") not in {"PENDING_APPROVAL", "EDITED"}:
+        raise ValueError("Reply draft is no longer awaiting approval.")
+    updated = update_reply_draft(draft_id, status="DISCARDED")
+    return {"draft": updated}

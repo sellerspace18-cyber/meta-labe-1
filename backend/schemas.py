@@ -159,6 +159,67 @@ class MessagingSendRequest(BaseModel):
     channel_id: int | None = Field(default=None, ge=1)
 
 
+class WhatsAppWebWebhookRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    event_type: Literal["session_status", "inbound_message"]
+    session_id: str = Field(min_length=2, max_length=40)
+    status: str | None = Field(default=None, max_length=32)
+    phone_number: str | None = Field(default=None, max_length=32)
+    last_error: str | None = Field(default=None, max_length=2000)
+    message_id: str | None = Field(default=None, max_length=128)
+    conversation_id: str | None = Field(default=None, max_length=128)
+    text: str | None = Field(default=None, max_length=10000)
+    timestamp: int | None = Field(default=None, ge=0)
+    extracted_name: str | None = Field(default=None, max_length=255)
+    extracted_product: str | None = Field(default=None, max_length=255)
+    extracted_intent: str | None = Field(default=None, max_length=255)
+    extracted_tone: str | None = Field(default=None, max_length=64)
+    anomaly_flag: bool | None = None
+    anomaly_reason: str | None = Field(default=None, max_length=2000)
+
+
+class WhatsAppWebSendRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=2, max_length=40)
+    phone_number: str = Field(min_length=7, max_length=16)
+    text: str = Field(min_length=1, max_length=2000)
+
+    @field_validator("phone_number")
+    @classmethod
+    def phone_number_must_be_valid(cls, value: str) -> str:
+        cleaned = value.strip()
+        digits = cleaned[1:] if cleaned.startswith("+") else cleaned
+        if not digits.isdigit() or len(digits) not in range(7, 16):
+            raise ValueError("Phone number must contain 7 to 15 digits.")
+        return cleaned
+
+    @field_validator("text")
+    @classmethod
+    def text_must_not_be_blank(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Message text must not be empty.")
+        return cleaned
+
+
+class WhatsAppWebDraftApproveRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    edited_text: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("edited_text")
+    @classmethod
+    def edited_text_must_not_be_blank(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Edited draft must not be empty.")
+        return cleaned
+
+
 class SyncProgressResponse(BaseModel):
     in_progress: bool
     step: int = Field(ge=0, le=5)

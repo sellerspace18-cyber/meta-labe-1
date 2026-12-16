@@ -460,6 +460,110 @@ TABLES: dict[str, dict[str, Any]] = {
         ),
         "primary_key": ("id",),
     },
+    "wa_web_sessions": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_web_sessions (
+                session_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                status VARCHAR(32) NOT NULL,
+                phone_number VARCHAR(32) NULL,
+                last_error TEXT NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "session_id", "status", "phone_number", "last_error", "updated_at",
+        ),
+        "primary_key": ("session_id",),
+    },
+    "wa_customer_profiles": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_customer_profiles (
+                phone_number VARCHAR(32) NOT NULL PRIMARY KEY,
+                extracted_name VARCHAR(255) NULL,
+                last_channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
+                last_session_id VARCHAR(64) NULL,
+                last_product VARCHAR(255) NULL,
+                last_intent VARCHAR(255) NULL,
+                last_tone VARCHAR(64) NULL,
+                anomaly_flag BOOLEAN NOT NULL DEFAULT FALSE,
+                anomaly_reason TEXT NULL,
+                total_messages INT NOT NULL DEFAULT 0,
+                last_message_at DATETIME NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_customer_profiles_updated (updated_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "phone_number", "extracted_name", "last_channel_type",
+            "last_session_id", "last_product", "last_intent", "last_tone",
+            "anomaly_flag", "anomaly_reason", "total_messages",
+            "last_message_at", "created_at", "updated_at",
+        ),
+        "primary_key": ("phone_number",),
+    },
+    "wa_messages": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_messages (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
+                session_id VARCHAR(64) NOT NULL,
+                phone_number VARCHAR(32) NOT NULL,
+                conversation_id VARCHAR(128) NOT NULL,
+                external_message_id VARCHAR(128) NULL,
+                direction ENUM('INBOUND', 'OUTBOUND') NOT NULL,
+                text TEXT NOT NULL,
+                extracted_product VARCHAR(255) NULL,
+                extracted_intent VARCHAR(255) NULL,
+                extracted_tone VARCHAR(64) NULL,
+                anomaly_flag BOOLEAN NOT NULL DEFAULT FALSE,
+                anomaly_reason TEXT NULL,
+                message_timestamp DATETIME NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_wa_messages_session_external
+                    (session_id, external_message_id),
+                INDEX idx_wa_messages_phone_timestamp
+                    (phone_number, message_timestamp)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "channel_type", "session_id", "phone_number",
+            "conversation_id", "external_message_id", "direction", "text",
+            "extracted_product", "extracted_intent", "extracted_tone",
+            "anomaly_flag", "anomaly_reason", "message_timestamp", "created_at",
+        ),
+        "primary_key": ("id",),
+    },
+    "wa_reply_drafts": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_reply_drafts (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
+                session_id VARCHAR(64) NOT NULL,
+                phone_number VARCHAR(32) NOT NULL,
+                trigger_message_id BIGINT UNSIGNED NULL,
+                original_draft TEXT NOT NULL,
+                edited_draft TEXT NULL,
+                final_sent TEXT NULL,
+                status ENUM(
+                    'PENDING_APPROVAL', 'EDITED', 'APPROVED_SENT', 'DISCARDED'
+                ) NOT NULL DEFAULT 'PENDING_APPROVAL',
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_reply_drafts_customer_status
+                    (phone_number, status, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "channel_type", "session_id", "phone_number",
+            "trigger_message_id", "original_draft", "edited_draft",
+            "final_sent", "status", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+    },
     "meta_page_posts": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS meta_page_posts (
