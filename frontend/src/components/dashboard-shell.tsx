@@ -7,22 +7,12 @@ import { useEffect, useState, type ReactNode } from "react";
 import { NotificationBell } from "@/features/notifications";
 import { useAuth } from "@/features/auth/AuthProvider";
 import { baseRequest } from "@/services/api";
+import { navigation } from "@/config/navigation";
 
 interface SafetyStatus {
   emergency_stop: boolean;
   database: { connected: boolean | null };
 }
-
-const navigation = [
-  { href: "/ads", label: "Ads & Compare" },
-  { href: "/ads-configuration", label: "Noyau / Connections" },
-  { href: "/messaging", label: "Messaging" },
-  { href: "/whatsapp-web", label: "WhatsApp Web" },
-  { href: "/pages", label: "Pages" },
-  { href: "/sandbox", label: "Sandbox Ads" },
-  { href: "/ai-agent", label: "AI Agent" },
-  { href: "/settings", label: "Settings" },
-];
 
 export function DashboardShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -129,7 +119,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <aside className="sidebar">
           <p className="nav-heading">WORKSPACE</p>
           <nav aria-label="Main navigation">
-            {navigation.map((item) => <Link key={item.href} className={`nav-link ${pathname === item.href ? "active" : ""}`} href={item.href}><span className="nav-mark" />{item.label}</Link>)}
+            {navigation.filter((item) => item.enabled).map((item) => <Link key={item.href} className={`nav-link ${pathname === item.href ? "active" : ""}`} href={item.href}><span className="nav-mark" />{item.label}</Link>)}
           </nav>
           <div className="sidebar-foot"><span className="safe-mark">✓</span><div><strong>Protected by default</strong><small>Meta writes remain guarded</small></div></div>
         </aside>

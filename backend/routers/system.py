@@ -19,6 +19,13 @@ from providers.whatsapp_web import check_bridge_health
 router = APIRouter(prefix="/system", tags=["system"])
 
 
+@router.get("/modules")
+def system_modules() -> dict[str, Any]:
+    from backend.modules_registry import list_registered_modules
+
+    return {"modules": list_registered_modules()}
+
+
 @router.get("/health")
 def system_health() -> dict[str, Any]:
     try:

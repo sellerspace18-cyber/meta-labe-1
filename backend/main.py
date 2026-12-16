@@ -13,25 +13,7 @@ from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 import config
-from backend.routers import (
-    ads,
-    ai_agent,
-    ai_connections,
-    auth,
-    connections,
-    gateway,
-    health,
-    info,
-    messaging,
-    pages,
-    providers_registry,
-    sandbox,
-    settings,
-    snapshots,
-    system,
-    vault,
-    whatsapp_web,
-)
+from backend.modules_registry import get_enabled_modules
 from backend.schemas import ErrorResponse
 from backend.services.auth import require_auth
 from backend.services.scheduler import auto_sync_loop
@@ -107,31 +89,9 @@ async def request_id_middleware(request: Request, call_next):
         request_id_context.reset(token)
 
 
-app.include_router(health.router, prefix="/api")
-app.include_router(auth.router, prefix="/api")
-app.include_router(gateway.router, prefix="/api")
-app.include_router(ads.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(pages.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(messaging.router, prefix="/api")
-app.include_router(whatsapp_web.router, prefix="/api")
-app.include_router(settings.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(snapshots.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(sandbox.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(info.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(ai_agent.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(connections.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(ai_connections.router, prefix="/api")
-app.include_router(vault.router, prefix="/api", dependencies=[Depends(require_auth)])
-app.include_router(
-    providers_registry.router,
-    prefix="/api",
-    dependencies=[Depends(require_auth)],
-)
-app.include_router(
-    system.router,
-    prefix="/api",
-    dependencies=[Depends(require_auth)],
-)
+for module in get_enabled_modules():
+    dependencies = [Depends(require_auth)] if module.requires_auth else []
+    app.include_router(module.router, prefix="/api", dependencies=dependencies)
 
 
 def _error_response(

@@ -9,3 +9,5 @@
 - `open.bat` / `close.bat` manage local service windows; backup and restore scripts use `.env` and `backups/`.
 - `SAFETY_MODE=READ_ONLY` is the default. Keep `NOTES.md` for current state only; future ideas belong in `IDEAS_BACKLOG.md`.
 - Verify with the Python compile/test commands and frontend lint/build commands in `README.md`.
+- Phase D modularizes database schemas, provider repositories, Pydantic schemas, frontend features, and service manifests.
+- Backend modules are declared in `backend/modules_registry.py`; frontend navigation is declared in `frontend/src/config/navigation.ts`.

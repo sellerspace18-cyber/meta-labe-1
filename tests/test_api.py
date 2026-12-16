@@ -7,14 +7,13 @@ from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
-from mysql.connector import Error as MySQLError
-
 from backend.main import app
 from backend.services import sync_service
 from database import DatabaseError
 from database.database import _import_accounts_json_once
 from logger import ErrorCode
 from providers.meta.client import MetaAPIError, MetaAuthError, meta_get
+from database.database import MySQLError
 
 
 @pytest.fixture

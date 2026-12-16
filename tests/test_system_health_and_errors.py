@@ -4,7 +4,7 @@ from unittest.mock import Mock
 
 from fastapi import Request
 from fastapi.testclient import TestClient
-from mysql.connector import Error as MySQLError
+
 
 from backend import main as main_module
 from backend.main import app
@@ -13,6 +13,7 @@ from backend.services import error_tracker, whatsapp_web
 from database import database as database_module
 from database import schema
 from database import whatsapp_web_repo
+from database.database import MySQLError
 
 
 def test_error_tracker_redacts_tokens_and_secrets(monkeypatch) -> None:

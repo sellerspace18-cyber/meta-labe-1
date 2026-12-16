@@ -53,3 +53,11 @@ AI agents must NOT modify any of the following files without explicit user permi
 - `providers/meta/client.py`
 - `frontend/src/services/api.ts`
 - `backend/services/whatsapp_events.py`
+
+## Adding a New Service Module
+
+1. Add the router and declare it in `backend/modules_registry.py` with a unique key and explicit `requires_auth`.
+2. Add domain tables or additive migrations under `database/schema_modules/` and let `database/schema.py` merge them in order.
+3. Add Pydantic contracts under `backend/schemas/` and re-export them from `backend/schemas/__init__.py`.
+4. Add an enabled frontend item to `frontend/src/config/navigation.ts` when the service needs navigation.
+5. Keep one-way layer dependencies and run compile, pytest, lint/build, and `git diff --check`.
