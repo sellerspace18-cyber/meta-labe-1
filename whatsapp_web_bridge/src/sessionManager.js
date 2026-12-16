@@ -4,7 +4,7 @@ import makeWASocket, {
   DisconnectReason,
   fetchLatestBaileysVersion,
   useMultiFileAuthState
-} from '@whiskeysockets/baileys';
+} from 'baileys';
 import pino from 'pino';
 import qrcode from 'qrcode-terminal';
 import { config } from './config.js';
@@ -50,7 +50,11 @@ async function notifyBackend(payload) {
       signal: AbortSignal.timeout(5000)
     });
     if (!response.ok) {
-      logger.warn({ status: response.status }, 'Backend webhook returned a non-success status');
+      const body = await response.text().catch(() => '');
+      logger.warn(
+        { status: response.status, body },
+        'Backend webhook returned a non-success status'
+      );
     }
   } catch {
     logger.warn('Backend webhook is unavailable');
@@ -102,7 +106,9 @@ async function connectSession(sessionId) {
       version,
       auth: state,
       browser: ['MetaLab', 'Chrome', '1.0.0'],
-      logger: pino({ level: 'silent' })
+      logger: pino({ level: 'warn' }),
+      syncFullHistory: false,
+      markOnlineOnConnect: true
     });
     session.socket = socket;
 
@@ -151,7 +157,8 @@ async function connectSession(sessionId) {
     });
 
     socket.ev.on('messages.upsert', ({ type, messages }) => {
-      if (type !== 'notify') {
+      logger.info({ session_id: sessionId, type, count: messages.length }, 'messages.upsert received');
+      if (type !== 'notify' && type !== 'append') {
         return;
       }
       for (const message of messages) {
@@ -170,7 +177,19 @@ async function connectSession(sessionId) {
 }
 
 function extractText(message) {
-  const content = message.message;
+  let content = message.message;
+  while (content) {
+    const wrappedContent = content.ephemeralMessage?.message
+      || content.viewOnceMessage?.message
+      || content.viewOnceMessageV2?.message
+      || content.documentWithCaptionMessage?.message
+      || content.editedMessage?.message?.protocolMessage?.editedMessage;
+    if (!wrappedContent) {
+      break;
+    }
+    content = wrappedContent;
+  }
+
   return content?.conversation
     || content?.extendedTextMessage?.text
     || content?.imageMessage?.caption
@@ -181,6 +200,18 @@ function extractText(message) {
 async function forwardInboundMessage(sessionId, message) {
   const key = message.key || {};
   const conversationId = key.remoteJid;
+  const text = extractText(message);
+  logger.info(
+    {
+      session_id: sessionId,
+      remoteJid: conversationId,
+      fromMe: Boolean(key.fromMe),
+      hasText: Boolean(text),
+      messageKeys: Object.keys(message.message || {})
+    },
+    'Processing inbound WhatsApp message'
+  );
+
   if (
     key.fromMe
     || !conversationId
@@ -190,12 +221,22 @@ async function forwardInboundMessage(sessionId, message) {
     return;
   }
 
-  const text = extractText(message);
   if (!text) {
     return;
   }
 
-  const phoneJid = key.remoteJidAlt || conversationId;
+  let phoneJid = key.remoteJidAlt;
+  if (!phoneJid && conversationId.endsWith('@lid')) {
+    try {
+      phoneJid = await sessions.get(sessionId)?.socket?.signalRepository?.lidMapping?.getPNForLID?.(conversationId);
+    } catch (error) {
+      logger.warn(
+        { session_id: sessionId, error: error.message },
+        'Unable to resolve WhatsApp LID to phone JID'
+      );
+    }
+  }
+  phoneJid = phoneJid || conversationId;
   const rawTimestamp = message.messageTimestamp;
   const numericTimestamp = Number(rawTimestamp?.toString?.() ?? rawTimestamp);
   await notifyBackend({
@@ -203,7 +244,7 @@ async function forwardInboundMessage(sessionId, message) {
     session_id: sessionId,
     message_id: key.id || '',
     conversation_id: conversationId,
-    phone_number: phoneJid.split('@')[0],
+    phone_number: phoneJid.split('@')[0].split(':')[0],
     text,
     timestamp: Number.isFinite(numericTimestamp) ? numericTimestamp : Math.floor(Date.now() / 1000)
   });
@@ -212,6 +253,32 @@ async function forwardInboundMessage(sessionId, message) {
 export async function startSession(sessionId) {
   assertSessionId(sessionId);
   return connectSession(sessionId);
+}
+
+export async function autoStartSavedSessions() {
+  let directoryEntries;
+  try {
+    directoryEntries = await readdir(config.sessionsDir, { withFileTypes: true });
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      return;
+    }
+    throw error;
+  }
+
+  const sessionDirectories = directoryEntries.filter(
+    (entry) => entry.isDirectory() && sessionIdPattern.test(entry.name)
+  );
+  await Promise.all(sessionDirectories.map(async (entry) => {
+    try {
+      await connectSession(entry.name);
+    } catch (error) {
+      logger.error(
+        { session_id: entry.name, error: error.message },
+        'Unable to automatically start saved WhatsApp session'
+      );
+    }
+  }));
 }
 
 export async function sendMessage(sessionId, phoneNumber, text) {

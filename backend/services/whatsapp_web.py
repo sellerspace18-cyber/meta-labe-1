@@ -30,7 +30,7 @@ from providers.whatsapp_web import (
 
 
 _SESSION_ID_PATTERN = re.compile(r"^[a-zA-Z0-9_-]{2,40}$")
-_PHONE_NUMBER_PATTERN = re.compile(r"^\+?[0-9]{7,15}$")
+_PHONE_NUMBER_PATTERN = re.compile(r"^\+?[0-9]{6,20}$")
 
 
 def _validate_session_id(session_id: str) -> str:
@@ -112,7 +112,11 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             "last_channel_type": "whatsapp_web",
             "last_session_id": session_id,
             "last_message_at": message_timestamp,
-            **extracted_fields,
+            "last_product": extracted_fields["extracted_product"],
+            "last_intent": extracted_fields["extracted_intent"],
+            "last_tone": extracted_fields["extracted_tone"],
+            "anomaly_flag": extracted_fields["anomaly_flag"],
+            "anomaly_reason": extracted_fields["anomaly_reason"],
         }
         if payload.get("extracted_name"):
             profile_fields["extracted_name"] = payload["extracted_name"]

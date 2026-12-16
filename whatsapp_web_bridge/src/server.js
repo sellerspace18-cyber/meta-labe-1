@@ -2,6 +2,7 @@ import express from 'express';
 import pino from 'pino';
 import { config } from './config.js';
 import {
+  autoStartSavedSessions,
   getSessionStatus,
   listSessions,
   logoutSession,
@@ -84,4 +85,7 @@ app.use((error, _request, response, _next) => {
 
 app.listen(config.port, () => {
   logger.info({ port: config.port }, 'WhatsApp Web bridge listening');
+  void autoStartSavedSessions().catch((error) => {
+    logger.error({ error: error.message }, 'Unable to automatically start saved WhatsApp sessions');
+  });
 });

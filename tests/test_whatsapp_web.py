@@ -50,8 +50,8 @@ def test_inbound_webhook_deduplicates_before_profile_upsert(monkeypatch) -> None
         "event_type": "inbound_message",
         "session_id": "primary",
         "message_id": "message-123",
-        "conversation_id": "15551234567@s.whatsapp.net",
-        "phone_number": "15551234567",
+        "conversation_id": "12345678901234567890@lid",
+        "phone_number": "12345678901234567890",
         "text": "Hello",
         "timestamp": 1765843200,
     }
@@ -65,7 +65,53 @@ def test_inbound_webhook_deduplicates_before_profile_upsert(monkeypatch) -> None
     assert duplicate.json()["inserted"] is False
     assert len(profile_updates) == 1
     assert profile_updates[0]["increment_messages"] is True
-    assert profile_updates[0]["phone"] == "15551234567"
+    assert profile_updates[0]["phone"] == "12345678901234567890"
+
+
+def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypatch) -> None:
+    statements: list[tuple[str, tuple]] = []
+
+    def run_query(sql: str, params=None, fetch=True, **_kwargs):
+        statements.append((sql, tuple(params or ())))
+        if "SELECT * FROM wa_customer_profiles" in sql:
+            return [{"phone_number": "15551234567"}]
+        return []
+
+    monkeypatch.setattr(whatsapp_web_repo, "run_query", run_query)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 17, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "analyze_inbound_message", lambda *_args, **_kwargs: None)
+
+    response = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "message_id": "message-profile-fields",
+        "conversation_id": "15551234567@s.whatsapp.net",
+        "phone_number": "15551234567",
+        "text": "Hello",
+        "timestamp": 1765843200,
+        "extracted_name": "Sara",
+        "extracted_product": "dress",
+        "extracted_intent": "price_inquiry",
+        "extracted_tone": "neutral",
+        "anomaly_flag": True,
+        "anomaly_reason": "unusual request",
+    })
+
+    insert_sql, insert_params = statements[0]
+    assert response["inserted"] is True
+    assert "`last_product`" in insert_sql
+    assert "`last_intent`" in insert_sql
+    assert "`last_tone`" in insert_sql
+    assert "`extracted_product`" not in insert_sql
+    assert "`extracted_intent`" not in insert_sql
+    assert "`extracted_tone`" not in insert_sql
+    assert "dress" in insert_params
+    assert "price_inquiry" in insert_params
+    assert "neutral" in insert_params
 
 
 def test_send_route_returns_423_when_emergency_stop_is_active(monkeypatch) -> None:
