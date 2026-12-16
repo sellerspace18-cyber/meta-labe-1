@@ -20,15 +20,19 @@ export interface WhatsAppSessionRequest {
   session_id: string;
 }
 
-export interface WhatsAppCustomer {
+export interface WhatsAppCustomerProfile {
   phone_number: string;
   extracted_name: string | null;
   last_product: string | null;
   last_intent: string | null;
   last_tone: string | null;
   anomaly_flag: boolean;
+  anomaly_reason: string | null;
   total_messages: number;
+  pending_drafts_count: number | null;
 }
+
+export type WhatsAppCustomer = WhatsAppCustomerProfile;
 
 export type WhatsAppCustomersResponse = WhatsAppCustomer[];
 
@@ -66,6 +70,15 @@ export interface WhatsAppApproveDraftRequest {
 export interface WhatsAppSendMessageRequest {
   phone_number: string;
   message: string;
+}
+
+export interface WhatsAppUpdateCustomerProfileRequest {
+  extracted_name?: string | null;
+  last_product?: string | null;
+  last_intent?: string | null;
+  last_tone?: string | null;
+  anomaly_flag?: boolean;
+  anomaly_reason?: string | null;
 }
 
 export interface WhatsAppActionResponse {

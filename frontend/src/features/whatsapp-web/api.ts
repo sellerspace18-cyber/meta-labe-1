@@ -3,12 +3,14 @@ import type {
   WhatsAppActionResponse,
   WhatsAppAnalyzeRequest,
   WhatsAppApproveDraftRequest,
+  WhatsAppCustomerProfile,
   WhatsAppCustomersResponse,
   WhatsAppSendMessageRequest,
   WhatsAppSession,
   WhatsAppSessionRequest,
   WhatsAppSessionsResponse,
   WhatsAppThreadResponse,
+  WhatsAppUpdateCustomerProfileRequest,
 } from "./types";
 
 export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
@@ -43,6 +45,8 @@ export function fetchWhatsAppCustomers(): Promise<WhatsAppCustomersResponse> {
   );
 }
 
+export const listCustomers = fetchWhatsAppCustomers;
+
 export function fetchWhatsAppThread(phoneNumber: string): Promise<WhatsAppThreadResponse> {
   return baseRequest<WhatsAppThreadResponse>(
     `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/thread`,
@@ -51,6 +55,35 @@ export function fetchWhatsAppThread(phoneNumber: string): Promise<WhatsAppThread
     messages: Array.isArray(value.messages) ? value.messages : [],
     drafts: Array.isArray(value.drafts) ? value.drafts : [],
   }));
+}
+
+export const getCustomerThread = fetchWhatsAppThread;
+
+export function updateCustomerProfile(
+  phoneNumber: string,
+  payload: WhatsAppUpdateCustomerProfileRequest,
+): Promise<WhatsAppCustomerProfile> {
+  return baseRequest<WhatsAppCustomerProfile>(
+    `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteCustomerThread(phoneNumber: string): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function deleteMessage(messageId: number | string): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/messages/${encodeURIComponent(String(messageId))}`,
+    { method: "DELETE" },
+  );
 }
 
 export function analyzeWhatsAppCustomer(payload: WhatsAppAnalyzeRequest): Promise<WhatsAppActionResponse> {

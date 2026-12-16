@@ -2,13 +2,15 @@
 
 import QRCode from "qrcode";
 import Image from "next/image";
-import { useEffect, useMemo, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
 import { ApiError } from "@/services/api";
 import {
   analyzeWhatsAppCustomer,
   approveWhatsAppDraft,
+  deleteCustomerThread,
+  deleteMessage,
   discardWhatsAppDraft,
   fetchWhatsAppCustomers,
   fetchWhatsAppSessionStatus,
@@ -17,6 +19,7 @@ import {
   logoutWhatsAppSession,
   sendWhatsAppMessage,
   startWhatsAppSession,
+  updateCustomerProfile,
 } from "./api";
 import styles from "./WhatsAppWebFeature.module.css";
 import type {
@@ -24,6 +27,7 @@ import type {
   WhatsAppMessage,
   WhatsAppSession,
   WhatsAppThreadResponse,
+  WhatsAppUpdateCustomerProfileRequest,
 } from "./types";
 
 function missingValue(value: string | null | undefined) {
@@ -64,6 +68,13 @@ export function WhatsAppWebFeature() {
   const [logoutConfirmation, setLogoutConfirmation] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [livePolling, setLivePolling] = useState(true);
+  const [liveNotice, setLiveNotice] = useState("");
+  const [editingProfile, setEditingProfile] = useState(false);
+  const [profileDraft, setProfileDraft] = useState<WhatsAppUpdateCustomerProfileRequest>({});
+  const [deleteThreadConfirmation, setDeleteThreadConfirmation] = useState(false);
+  const [deleteMessageConfirmation, setDeleteMessageConfirmation] = useState<number | string | null>(null);
+  const previousMessageCounts = useRef<Map<string, number>>(new Map());
 
   const safeSessions = Array.isArray(sessions) ? sessions : [];
   const safeCustomers = Array.isArray(customers) ? customers : [];
@@ -93,7 +104,11 @@ export function WhatsAppWebFeature() {
         }
 
         if (customerResult.status === "fulfilled") {
-          setCustomers(Array.isArray(customerResult.value) ? customerResult.value : []);
+          const rows = Array.isArray(customerResult.value) ? customerResult.value : [];
+          setCustomers(rows);
+          previousMessageCounts.current = new Map(
+            rows.map((customer) => [customer.phone_number, customer.total_messages]),
+          );
         } else {
           setError((current) => [
             current,
@@ -108,6 +123,55 @@ export function WhatsAppWebFeature() {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    if (!livePolling) return;
+    let active = true;
+
+    const poll = async () => {
+      const customerResult = await Promise.allSettled([
+        fetchWhatsAppCustomers(),
+        selectedPhone ? fetchWhatsAppThread(selectedPhone) : Promise.resolve(null),
+      ]);
+
+      if (!active) return;
+
+      if (customerResult[0].status === "fulfilled") {
+        const rows = Array.isArray(customerResult[0].value) ? customerResult[0].value : [];
+        const nextCounts = new Map(rows.map((customer) => [
+          customer.phone_number,
+          customer.total_messages,
+        ]));
+
+        for (const customer of rows) {
+          const previousCount = previousMessageCounts.current.get(customer.phone_number);
+          if (previousCount !== undefined && customer.total_messages > previousCount) {
+            setLiveNotice(
+              `New message from ${missingValue(customer.extracted_name) === "—"
+                ? customer.phone_number
+                : customer.extracted_name}`,
+            );
+          }
+        }
+
+        previousMessageCounts.current = nextCounts;
+        setCustomers(rows);
+      }
+
+      if (selectedPhone && customerResult[1].status === "fulfilled" && customerResult[1].value) {
+        setThread(customerResult[1].value);
+      }
+    };
+
+    const intervalId = window.setInterval(() => {
+      void poll();
+    }, 5000);
+
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+    };
+  }, [livePolling, selectedPhone]);
 
   useEffect(() => {
     const qr = session?.status === "QR_READY" ? session.qr : null;
@@ -134,6 +198,9 @@ export function WhatsAppWebFeature() {
     setThreadLoading(true);
     setThread(null);
     setDraftText("");
+    setEditingProfile(false);
+    setDeleteThreadConfirmation(false);
+    setDeleteMessageConfirmation(null);
     setError("");
     try {
       const value = await fetchWhatsAppThread(phoneNumber);
@@ -146,6 +213,88 @@ export function WhatsAppWebFeature() {
         : "The selected customer's conversation could not be loaded.");
     } finally {
       setThreadLoading(false);
+    }
+  }
+
+  function startEditingProfile() {
+    if (!selectedCustomer) return;
+    setProfileDraft({
+      extracted_name: selectedCustomer.extracted_name ?? "",
+      last_product: selectedCustomer.last_product ?? "",
+      last_intent: selectedCustomer.last_intent ?? "",
+      last_tone: selectedCustomer.last_tone ?? "",
+      anomaly_flag: Boolean(selectedCustomer.anomaly_flag),
+      anomaly_reason: selectedCustomer.anomaly_reason ?? "",
+    });
+    setEditingProfile(true);
+  }
+
+  async function saveProfile() {
+    if (!selectedPhone) return;
+    setWorking("profile");
+    setError("");
+    setNotice("");
+    try {
+      const payload: WhatsAppUpdateCustomerProfileRequest = {
+        extracted_name: profileDraft.extracted_name?.toString().trim() || null,
+        last_product: profileDraft.last_product?.toString().trim() || null,
+        last_intent: profileDraft.last_intent?.toString().trim() || null,
+        last_tone: profileDraft.last_tone?.toString().trim() || null,
+        anomaly_flag: Boolean(profileDraft.anomaly_flag),
+        anomaly_reason: profileDraft.anomaly_reason?.toString().trim() || null,
+      };
+      await updateCustomerProfile(selectedPhone, payload);
+      setEditingProfile(false);
+      await refreshCustomers();
+      setNotice("Customer profile updated.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The customer profile could not be updated.");
+    } finally {
+      setWorking("");
+    }
+  }
+
+  async function deleteThread() {
+    if (!selectedPhone) return;
+    if (!deleteThreadConfirmation) {
+      setDeleteThreadConfirmation(true);
+      return;
+    }
+    setWorking("delete-thread");
+    setDeleteThreadConfirmation(false);
+    setError("");
+    setNotice("");
+    try {
+      await deleteCustomerThread(selectedPhone);
+      setSelectedPhone("");
+      setThread(null);
+      setEditingProfile(false);
+      await refreshCustomers();
+      setNotice("Customer thread deleted.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The customer thread could not be deleted.");
+    } finally {
+      setWorking("");
+    }
+  }
+
+  async function removeMessage(messageId: number | string) {
+    if (deleteMessageConfirmation !== messageId) {
+      setDeleteMessageConfirmation(messageId);
+      return;
+    }
+    setWorking(`delete-message-${messageId}`);
+    setDeleteMessageConfirmation(null);
+    setError("");
+    setNotice("");
+    try {
+      await deleteMessage(messageId);
+      await Promise.all([refreshThread(), refreshCustomers()]);
+      setNotice("Message deleted.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "The message could not be deleted.");
+    } finally {
+      setWorking("");
     }
   }
 
@@ -319,6 +468,15 @@ export function WhatsAppWebFeature() {
         description="Manage isolated WhatsApp Web sessions and review stored customer conversations. Starting, analyzing, approving, and sending require an explicit action."
       />
 
+      {liveNotice && (
+        <div className={styles.liveNotice} role="status">
+          <span>{liveNotice}</span>
+          <button type="button" onClick={() => setLiveNotice("")} aria-label="Dismiss notification">
+            ×
+          </button>
+        </div>
+      )}
+
       <Panel title="Session & backup bar" action={<span className="panel-kicker">BAILEYS SESSION</span>}>
         {error && <ErrorMessage>{error}</ErrorMessage>}
         {notice && <p className="success-message" role="status">{notice}</p>}
@@ -371,9 +529,21 @@ export function WhatsAppWebFeature() {
       <div className={styles.inbox}>
         <Panel
           title="Customer profiles"
-          action={<button className="button button-secondary" type="button" disabled={working === "customers"} onClick={() => void refreshCustomers()}>
-            {working === "customers" ? "Refreshing…" : "Refresh"}
-          </button>}
+          action={
+            <div className={styles.liveActions}>
+              <button
+                className={`button ${livePolling ? "button-primary" : "button-secondary"}`}
+                type="button"
+                aria-pressed={livePolling}
+                onClick={() => setLivePolling((current) => !current)}
+              >
+                Live Monitor (5s): {livePolling ? "ON" : "PAUSED"}
+              </button>
+              <button className="button button-secondary" type="button" disabled={working === "customers"} onClick={() => void refreshCustomers()}>
+                {working === "customers" ? "Refreshing…" : "Refresh"}
+              </button>
+            </div>
+          }
         >
           {loading ? (
             <EmptyState>Loading stored customer profiles…</EmptyState>
@@ -398,6 +568,9 @@ export function WhatsAppWebFeature() {
                     <span>Intent: {missingValue(customer.last_intent)}</span>
                     <span>Tone: {missingValue(customer.last_tone)}</span>
                     <span>{customer.total_messages} messages</span>
+                    <span className={styles.pendingBadge}>
+                      Pending Draft: {typeof customer.pending_drafts_count === "number" ? customer.pending_drafts_count : 0}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -418,13 +591,88 @@ export function WhatsAppWebFeature() {
                     <span>Product: {missingValue(selectedCustomer.last_product)}</span>
                     <span>Intent: {missingValue(selectedCustomer.last_intent)}</span>
                     <span>Tone: {missingValue(selectedCustomer.last_tone)}</span>
+                    <span>Anomaly reason: {missingValue(selectedCustomer.anomaly_reason)}</span>
                     {selectedCustomer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
                   </div>
                 </div>
-                <button className="button button-secondary" type="button" disabled={Boolean(working) || threadLoading} onClick={() => void analyzeCustomer()}>
-                  {working === "analyze" ? "Analyzing…" : "Re-analyze with DeepSeek"}
-                </button>
+                <div className={styles.headerActions}>
+                  <button className="button button-secondary" type="button" disabled={Boolean(working) || threadLoading} onClick={() => startEditingProfile()}>
+                    Edit Profile
+                  </button>
+                  <button className="button button-secondary" type="button" disabled={Boolean(working) || threadLoading} onClick={() => void analyzeCustomer()}>
+                    {working === "analyze" ? "Analyzing…" : "Re-analyze with DeepSeek"}
+                  </button>
+                  <button className="button button-danger" type="button" disabled={Boolean(working) || threadLoading} onClick={() => void deleteThread()}>
+                    {working === "delete-thread"
+                      ? "Deleting…"
+                      : deleteThreadConfirmation
+                        ? "Confirm Delete"
+                        : "Delete Thread"}
+                  </button>
+                  {deleteThreadConfirmation && (
+                    <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => setDeleteThreadConfirmation(false)}>
+                      Cancel
+                    </button>
+                  )}
+                </div>
               </div>
+              {editingProfile && (
+                <form
+                  className={styles.profileForm}
+                  onSubmit={(event) => {
+                    event.preventDefault();
+                    void saveProfile();
+                  }}
+                >
+                  <label className="field">
+                    <span>Extracted name</span>
+                    <input
+                      value={profileDraft.extracted_name?.toString() ?? ""}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, extracted_name: event.target.value }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Last product</span>
+                    <input
+                      value={profileDraft.last_product?.toString() ?? ""}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, last_product: event.target.value }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Last intent</span>
+                    <input
+                      value={profileDraft.last_intent?.toString() ?? ""}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, last_intent: event.target.value }))}
+                    />
+                  </label>
+                  <label className="field">
+                    <span>Last tone</span>
+                    <input
+                      value={profileDraft.last_tone?.toString() ?? ""}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, last_tone: event.target.value }))}
+                    />
+                  </label>
+                  <label className={styles.checkboxField}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(profileDraft.anomaly_flag)}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, anomaly_flag: event.target.checked }))}
+                    />
+                    <span>Anomaly flag</span>
+                  </label>
+                  <label className="field">
+                    <span>Anomaly reason</span>
+                    <input
+                      value={profileDraft.anomaly_reason?.toString() ?? ""}
+                      onChange={(event) => setProfileDraft((current) => ({ ...current, anomaly_reason: event.target.value }))}
+                    />
+                  </label>
+                  <div className={styles.profileActions}>
+                    <button className="button button-primary" type="submit" disabled={Boolean(working)}>Save</button>
+                    <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => setEditingProfile(false)}>Cancel</button>
+                  </div>
+                </form>
+              )}
               {error && <ErrorMessage>{error}</ErrorMessage>}
               {threadLoading ? (
                 <EmptyState>Loading conversation…</EmptyState>
@@ -446,6 +694,28 @@ export function WhatsAppWebFeature() {
                             {analysisTags(message).map((tag) => <span className={styles.tag} key={tag}>{tag}</span>)}
                           </div>
                         )}
+                        <div className={styles.messageActions}>
+                          <button
+                            className="button button-danger"
+                            type="button"
+                            disabled={Boolean(working)}
+                            onClick={() => void removeMessage(message.id)}
+                          >
+                            {deleteMessageConfirmation === message.id
+                              ? "Confirm Delete"
+                              : "Delete"}
+                          </button>
+                          {deleteMessageConfirmation === message.id && (
+                            <button
+                              className="button button-secondary"
+                              type="button"
+                              disabled={Boolean(working)}
+                              onClick={() => setDeleteMessageConfirmation(null)}
+                            >
+                              Cancel
+                            </button>
+                          )}
+                        </div>
                       </article>
                     ))}
                     {thread && messages.length === 0 && <EmptyState>No stored messages in this conversation.</EmptyState>}
