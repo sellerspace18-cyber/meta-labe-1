@@ -5,6 +5,9 @@ from fastapi.testclient import TestClient
 from backend.main import app
 from backend.routers import whatsapp_web as whatsapp_web_router
 from backend.services import whatsapp_web as whatsapp_web_service
+from backend.services import whatsapp_analyzer
+from database import whatsapp_web_repo
+from providers.deepseek.client import DeepSeekAPIError
 
 
 def test_webhook_rejects_mismatched_bridge_secret(monkeypatch) -> None:
@@ -142,3 +145,159 @@ def test_draft_approval_sends_edited_text_and_persists_outbound(monkeypatch) -> 
     assert messages[0]["text"] == "Edited response"
     assert updates[-1]["status"] == "APPROVED_SENT"
     assert updates[-1]["final_sent"] == "Edited response"
+
+
+def test_deepseek_analysis_creates_pending_draft(monkeypatch) -> None:
+    updates: list[tuple] = []
+    draft_rows: list[dict] = []
+
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "get_provider_runtime_config",
+        lambda _slug: {
+            "enabled": True,
+            "status": "ACTIVE",
+            "DEEPSEEK_MODEL": "deepseek-flash",
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "get_customer_profile",
+        lambda _phone: {"phone_number": "15551234567", "extracted_name": "Sara"},
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "list_customer_messages",
+        lambda _phone, limit=15: [{"id": 9, "direction": "INBOUND", "text": "Salam"}],
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "list_recent_style_examples",
+        lambda limit=5: [{"original_draft": "Hello!", "final_sent": "Salaam, kif dayr?"}],
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "send_chat_completion",
+        lambda *_args, **_kwargs: {
+            "reply": '{"extracted_name":"Sara","product":"dress","intent":"price_inquiry","tone":"darija_casual","anomaly_flag":false,"anomaly_reason":null,"suggested_reply":"Bghiti chi produit?","model":"deepseek-flash"}'
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "update_message_analysis",
+        lambda *args: updates.append(("message", *args)),
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "update_customer_analysis",
+        lambda *args: updates.append(("customer", *args)),
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "create_reply_draft",
+        lambda draft: draft_rows.append(dict(draft)) or {"id": 31, **draft},
+    )
+
+    draft = whatsapp_analyzer.analyze_inbound_message(
+        "15551234567",
+        "primary",
+        9,
+    )
+
+    assert draft is not None
+    assert draft["status"] == "PENDING_APPROVAL"
+    assert draft["original_draft"] == "Bghiti chi produit?"
+    assert draft_rows[0]["status"] == "PENDING_APPROVAL"
+    assert updates[0][1:] == (9, "dress", "price_inquiry", "darija_casual", False, None)
+
+
+def test_deepseek_prompt_includes_style_examples(monkeypatch) -> None:
+    calls: list[list[dict[str, str]]] = []
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "get_provider_runtime_config",
+        lambda _slug: {"enabled": True, "status": "ACTIVE", "DEEPSEEK_MODEL": "deepseek-flash"},
+    )
+    monkeypatch.setattr(whatsapp_analyzer, "get_customer_profile", lambda _phone: {})
+    monkeypatch.setattr(whatsapp_analyzer, "list_customer_messages", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "list_recent_style_examples",
+        lambda limit=5: [{"original_draft": "Old draft", "final_sent": "My preferred reply"}],
+    )
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "send_chat_completion",
+        lambda messages, **_kwargs: calls.append(messages) or {
+            "reply": '{"extracted_name":null,"product":null,"intent":"greeting","tone":"neutral","anomaly_flag":false,"anomaly_reason":null,"suggested_reply":"Hello"}'
+        },
+    )
+    monkeypatch.setattr(whatsapp_analyzer, "update_message_analysis", lambda *_args: None)
+    monkeypatch.setattr(whatsapp_analyzer, "update_customer_analysis", lambda *_args: None)
+    monkeypatch.setattr(
+        whatsapp_analyzer,
+        "create_reply_draft",
+        lambda draft: {"id": 1, **draft},
+    )
+
+    whatsapp_analyzer.analyze_inbound_message("15551234567", "primary", 1)
+
+    assert "My preferred reply" in calls[0][1]["content"]
+
+
+def test_customer_name_is_not_cleared_by_empty_analysis(monkeypatch) -> None:
+    statements: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(
+        whatsapp_web_repo,
+        "run_query",
+        lambda sql, params=None, fetch=True, **_kwargs: (
+            statements.append((sql, tuple(params or ())))
+            or ([{"phone_number": "15551234567", "extracted_name": "Sara"}] if "SELECT" in sql else [])
+        ),
+    )
+
+    result = whatsapp_web_repo.update_customer_analysis(
+        "15551234567",
+        None,
+        "dress",
+        "price_inquiry",
+        "neutral",
+        False,
+        None,
+    )
+
+    update_sql = statements[0][0]
+    assert "CASE" in update_sql
+    assert result["extracted_name"] == "Sara"
+
+
+def test_deepseek_failure_does_not_drop_inbound(monkeypatch) -> None:
+    monkeypatch.setattr(whatsapp_web_router.config, "reload_config", lambda: None)
+    monkeypatch.setattr(whatsapp_web_router.config, "WA_BRIDGE_SECRET", "")
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 44, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "analyze_inbound_message",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(DeepSeekAPIError("failure")),
+    )
+
+    response = TestClient(app).post(
+        "/api/whatsapp-web/webhook",
+        json={
+            "event_type": "inbound_message",
+            "session_id": "primary",
+            "message_id": "message-failure",
+            "conversation_id": "15551234567@s.whatsapp.net",
+            "phone_number": "15551234567",
+            "text": "I need help",
+            "timestamp": 1765843200,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json()["inserted"] is True

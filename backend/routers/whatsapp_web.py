@@ -65,6 +65,16 @@ def get_customer_thread(phone_number: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Customer was not found.") from None
 
 
+@router.post("/customers/{phone_number}/analyze", dependencies=[Depends(require_auth)])
+def analyze_customer(phone_number: str) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.analyze_customer(phone_number)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Latest inbound message was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
 @router.post(
     "/drafts/{draft_id}/approve",
     dependencies=[Depends(require_auth)],

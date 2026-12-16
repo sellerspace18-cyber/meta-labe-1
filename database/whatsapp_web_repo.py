@@ -212,15 +212,140 @@ def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
 
 
 def list_customer_messages(phone_number: str, *, limit: int = 500) -> list[dict[str, Any]]:
-    return run_query(
+    rows = run_query(
         """
         SELECT * FROM wa_messages
         WHERE phone_number = %s
-        ORDER BY message_timestamp ASC, id ASC
+        ORDER BY message_timestamp DESC, id DESC
         LIMIT %s
         """,
         (phone_number, max(1, min(int(limit), 2000))),
     )
+    return list(reversed(rows))
+
+
+def get_latest_inbound_message(phone_number: str) -> dict[str, Any] | None:
+    rows = run_query(
+        """
+        SELECT * FROM wa_messages
+        WHERE phone_number = %s AND direction = 'INBOUND'
+        ORDER BY message_timestamp DESC, id DESC
+        LIMIT 1
+        """,
+        (phone_number,),
+    )
+    return rows[0] if rows else None
+
+
+def update_message_analysis(
+    message_id: int,
+    product: str | None,
+    intent: str | None,
+    tone: str | None,
+    anomaly_flag: bool,
+    anomaly_reason: str | None,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_messages
+        SET extracted_product = %s,
+            extracted_intent = %s,
+            extracted_tone = %s,
+            anomaly_flag = %s,
+            anomaly_reason = %s
+        WHERE id = %s
+        """,
+        (
+            product,
+            intent,
+            tone,
+            bool(anomaly_flag),
+            anomaly_reason,
+            message_id,
+        ),
+        fetch=False,
+    )
+    rows = run_query(
+        "SELECT * FROM wa_messages WHERE id = %s LIMIT 1",
+        (message_id,),
+    )
+    return rows[0] if rows else None
+
+
+def update_customer_analysis(
+    phone_number: str,
+    extracted_name: str | None,
+    product: str | None,
+    intent: str | None,
+    tone: str | None,
+    anomaly_flag: bool,
+    anomaly_reason: str | None,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_customer_profiles
+        SET extracted_name = CASE
+                WHEN %s IS NOT NULL AND TRIM(%s) <> '' THEN %s
+                ELSE extracted_name
+            END,
+            last_product = %s,
+            last_intent = %s,
+            last_tone = %s,
+            anomaly_flag = %s,
+            anomaly_reason = %s,
+            updated_at = %s
+        WHERE phone_number = %s
+        """,
+        (
+            extracted_name,
+            extracted_name,
+            extracted_name,
+            product,
+            intent,
+            tone,
+            bool(anomaly_flag),
+            anomaly_reason,
+            _now(),
+            phone_number,
+        ),
+        fetch=False,
+    )
+    if get_customer_profile(phone_number) is None:
+        upsert_customer_profile(
+            phone_number,
+            {
+                "extracted_name": extracted_name,
+                "last_product": product,
+                "last_intent": intent,
+                "last_tone": tone,
+                "anomaly_flag": bool(anomaly_flag),
+                "anomaly_reason": anomaly_reason,
+            },
+        )
+    return get_customer_profile(phone_number)
+
+
+def list_recent_style_examples(limit: int = 5) -> list[dict[str, Any]]:
+    rows = run_query(
+        """
+        SELECT original_draft, final_sent
+        FROM wa_reply_drafts
+        WHERE status = 'APPROVED_SENT'
+          AND final_sent IS NOT NULL
+        ORDER BY CASE WHEN edited_draft IS NOT NULL THEN 0 ELSE 1 END,
+                 created_at DESC,
+                 id DESC
+        LIMIT %s
+        """,
+        (max(1, min(int(limit), 20)),),
+    )
+    return [
+        {
+            "original_draft": row.get("original_draft"),
+            "final_sent": row.get("final_sent"),
+        }
+        for row in rows
+    ]
 
 
 def create_reply_draft(draft: dict[str, Any]) -> dict[str, Any]:

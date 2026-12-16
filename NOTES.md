@@ -10,4 +10,4 @@
 - Step 2: Channel-agnostic conversation storage and backend bridge integration implemented.
 
 ## Next active
-- Connect DeepSeek understanding to inbound conversations and populate extracted profile fields and reply drafts.
+- Implement Step 3: DeepSeek understanding and human-approved draft replies.

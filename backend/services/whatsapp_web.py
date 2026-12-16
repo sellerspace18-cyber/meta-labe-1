@@ -9,6 +9,7 @@ from backend.services.sync_service import EmergencyStopError
 from database.repo import get_system_state
 from database.whatsapp_web_repo import (
     get_customer_profile,
+    get_latest_inbound_message,
     get_reply_draft,
     insert_message,
     list_customer_drafts,
@@ -18,6 +19,7 @@ from database.whatsapp_web_repo import (
     upsert_customer_profile,
     upsert_session,
 )
+from backend.services.whatsapp_analyzer import analyze_inbound_message
 from providers.whatsapp_web import (
     get_bridge_session_status,
     list_bridge_sessions,
@@ -119,7 +121,34 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             profile_fields,
             increment_messages=True,
         )
+        try:
+            analyze_inbound_message(
+                phone_number,
+                session_id,
+                int(message["id"]),
+                channel_type="whatsapp_web",
+            )
+        except Exception:
+            pass
     return {"received": True, "inserted": inserted, "message_id": message.get("id")}
+
+
+def analyze_customer(phone_number: str) -> dict[str, Any]:
+    phone_number = str(phone_number).strip().lstrip("+")
+    if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
+        raise ValueError("Phone number must contain 7 to 15 digits.")
+    message = get_latest_inbound_message(phone_number)
+    if message is None:
+        raise LookupError("Latest inbound message was not found.")
+    draft = analyze_inbound_message(
+        phone_number,
+        str(message["session_id"]),
+        int(message["id"]),
+        channel_type=str(message.get("channel_type") or "whatsapp_web"),
+    )
+    if draft is None:
+        return {"analyzed": False, "draft": None, "message_id": int(message["id"])}
+    return {"analyzed": True, "draft": draft, "message_id": int(message["id"])}
 
 
 def list_sessions_with_bridge() -> list[dict[str, Any]]:
