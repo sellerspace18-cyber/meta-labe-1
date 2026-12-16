@@ -1,4 +1,4 @@
-import { baseRequest } from "@/services/api";
+import { API_BASE, baseRequest } from "@/services/api";
 import type {
   WhatsAppActionResponse,
   WhatsAppAnalyzeRequest,
@@ -18,6 +18,7 @@ export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
     Array.isArray(value) ? value as WhatsAppSessionsResponse : [],
   );
 }
+export const listSessions = fetchWhatsAppSessions;
 
 export function startWhatsAppSession(payload: WhatsAppSessionRequest): Promise<WhatsAppSession> {
   return baseRequest<WhatsAppSession>(
@@ -59,6 +60,28 @@ export function fetchWhatsAppThread(phoneNumber: string): Promise<WhatsAppThread
 
 export const getCustomerThread = fetchWhatsAppThread;
 
+export function sendWhatsAppMedia(
+  sessionId: string,
+  phoneNumber: string,
+  file: File,
+  caption?: string,
+): Promise<WhatsAppActionResponse> {
+  const form = new FormData();
+  form.set("session_id", sessionId);
+  form.set("phone_number", phoneNumber);
+  form.set("media_type", file.type.startsWith("audio/") ? "audio" : "image");
+  if (caption) form.set("caption", caption);
+  form.set("file", file);
+  return baseRequest<WhatsAppActionResponse>(
+    "/api/whatsapp-web/messages/send-media",
+    { method: "POST", body: form },
+  );
+}
+
+export function whatsappMediaUrl(filename: string): string {
+  return `${API_BASE}/api/whatsapp-web/media/${encodeURIComponent(filename)}`;
+}
+
 export function updateCustomerProfile(
   phoneNumber: string,
   payload: WhatsAppUpdateCustomerProfileRequest,
@@ -96,12 +119,13 @@ export function analyzeWhatsAppCustomer(payload: WhatsAppAnalyzeRequest): Promis
 export function approveWhatsAppDraft(
   draftId: number | string,
   payload: WhatsAppApproveDraftRequest,
+  sessionId?: string,
 ): Promise<WhatsAppActionResponse> {
   return baseRequest<WhatsAppActionResponse>(
     `/api/whatsapp-web/drafts/${encodeURIComponent(String(draftId))}/approve`,
     {
       method: "POST",
-      body: JSON.stringify({ edited_text: payload.draft }),
+      body: JSON.stringify({ edited_text: payload.draft, ...(sessionId ? { session_id: sessionId } : {}) }),
     },
   );
 }

@@ -515,6 +515,9 @@ TABLES: dict[str, dict[str, Any]] = {
                 external_message_id VARCHAR(128) NULL,
                 direction ENUM('INBOUND', 'OUTBOUND') NOT NULL,
                 text TEXT NOT NULL,
+                message_type VARCHAR(24) NOT NULL DEFAULT 'text',
+                media_filename VARCHAR(255) NULL,
+                media_mime VARCHAR(128) NULL,
                 extracted_product VARCHAR(255) NULL,
                 extracted_intent VARCHAR(255) NULL,
                 extracted_tone VARCHAR(64) NULL,
@@ -531,6 +534,7 @@ TABLES: dict[str, dict[str, Any]] = {
         "columns": (
             "id", "channel_type", "session_id", "phone_number",
             "conversation_id", "external_message_id", "direction", "text",
+            "message_type", "media_filename", "media_mime",
             "extracted_product", "extracted_intent", "extracted_tone",
             "anomaly_flag", "anomaly_reason", "message_timestamp", "created_at",
         ),

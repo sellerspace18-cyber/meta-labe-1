@@ -28,6 +28,7 @@ export interface WhatsAppCustomerProfile {
   last_tone: string | null;
   anomaly_flag: boolean;
   anomaly_reason: string | null;
+  last_session_id?: string | null;
   total_messages: number;
   pending_drafts_count: number | null;
 }
@@ -40,6 +41,9 @@ export interface WhatsAppMessage {
   id: number | string;
   direction: "INBOUND" | "OUTBOUND";
   text: string;
+  message_type?: "text" | "image" | "audio";
+  media_filename?: string | null;
+  media_mime?: string | null;
   message_timestamp: string;
   extracted_product?: string | null;
   extracted_intent?: string | null;

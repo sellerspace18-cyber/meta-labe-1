@@ -23,7 +23,8 @@ _MESSAGE_FIELDS = {
     "channel_type", "session_id", "phone_number", "conversation_id",
     "external_message_id", "direction", "text", "extracted_product",
     "extracted_intent", "extracted_tone", "anomaly_flag", "anomaly_reason",
-    "message_timestamp", "created_at",
+    "message_timestamp", "created_at", "message_type", "media_filename",
+    "media_mime",
 }
 _DRAFT_FIELDS = {
     "channel_type", "session_id", "phone_number", "trigger_message_id",

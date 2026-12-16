@@ -1,7 +1,9 @@
-import { mkdir, readdir, rm } from 'node:fs/promises';
+import { mkdir, readdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { randomUUID } from 'node:crypto';
 import makeWASocket, {
   DisconnectReason,
+  downloadMediaMessage,
   fetchLatestBaileysVersion,
   useMultiFileAuthState
 } from 'baileys';
@@ -13,6 +15,19 @@ const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const sessions = new Map();
 const sessionIdPattern = /^[a-zA-Z0-9_-]{2,40}$/;
 const reconnectDelayMs = 5000;
+const mediaExtensions = {
+  'image/jpeg': 'jpg',
+  'image/png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'audio/ogg': 'ogg',
+  'audio/mpeg': 'mp3',
+  'audio/mp4': 'm4a',
+  'audio/aac': 'aac',
+  'audio/wav': 'wav',
+  'audio/x-wav': 'wav',
+  'audio/opus': 'opus'
+};
 
 function assertSessionId(sessionId) {
   if (typeof sessionId !== 'string' || !sessionIdPattern.test(sessionId)) {
@@ -66,7 +81,12 @@ function updateStatus(sessionId, session, status, qr = session.qr) {
   session.status = status;
   session.qr = qr;
   if (changed) {
-    void notifyBackend({ event_type: 'session_status', session_id: sessionId, status });
+    void notifyBackend({
+      event_type: 'session_status',
+      session_id: sessionId,
+      status,
+      last_error: session.last_error
+    });
   }
 }
 
@@ -82,9 +102,19 @@ function scheduleReconnect(sessionId, session) {
   }, reconnectDelayMs);
 }
 
-async function connectSession(sessionId) {
+async function connectSession(sessionId, forceReconnect = false) {
   const session = getOrCreateSession(sessionId);
-  if (session.status === 'CONNECTING' || session.status === 'CONNECTED') {
+  if (session.status === 'CONNECTED' && forceReconnect && session.socket) {
+    const previousSocket = session.socket;
+    session.socket = null;
+    previousSocket.end(new Error('Manual WhatsApp session reconnect requested'));
+    updateStatus(sessionId, session, 'DISCONNECTED', null);
+  }
+  if (
+    session.status === 'CONNECTING'
+    || session.status === 'CONNECTED'
+    || session.status === 'QR_READY'
+  ) {
     return getSessionStatus(sessionId);
   }
 
@@ -177,12 +207,13 @@ async function connectSession(sessionId) {
   return getSessionStatus(sessionId);
 }
 
-function extractText(message) {
+function unwrapMessage(message) {
   let content = message.message;
   while (content) {
     const wrappedContent = content.ephemeralMessage?.message
       || content.viewOnceMessage?.message
       || content.viewOnceMessageV2?.message
+      || content.viewOnceMessageV2Extension?.message
       || content.documentWithCaptionMessage?.message
       || content.editedMessage?.message?.protocolMessage?.editedMessage;
     if (!wrappedContent) {
@@ -191,6 +222,10 @@ function extractText(message) {
     content = wrappedContent;
   }
 
+  return content;
+}
+
+function extractText(content) {
   return content?.conversation
     || content?.extendedTextMessage?.text
     || content?.imageMessage?.caption
@@ -201,7 +236,18 @@ function extractText(message) {
 async function forwardInboundMessage(sessionId, message) {
   const key = message.key || {};
   const conversationId = key.remoteJid;
-  const text = extractText(message);
+  const content = unwrapMessage(message);
+  const messageType = content?.imageMessage
+    ? 'image'
+    : content?.audioMessage
+      ? 'audio'
+      : 'text';
+  let text = extractText(content);
+  if (!text && messageType !== 'text') {
+    text = `[${messageType === 'image' ? 'Image' : 'Audio'}]`;
+  }
+  let mediaFilename = null;
+  let mediaMime = null;
   logger.info(
     {
       session_id: sessionId,
@@ -226,6 +272,27 @@ async function forwardInboundMessage(sessionId, message) {
     return;
   }
 
+  if (messageType !== 'text') {
+    try {
+      const buffer = await downloadMediaMessage(
+        message,
+        'buffer',
+        {},
+        { logger, reuploadRequest: sessions.get(sessionId)?.socket?.updateMediaMessage }
+      );
+      if (Buffer.isBuffer(buffer)) {
+        mediaMime = content.imageMessage?.mimetype || content.audioMessage?.mimetype || 'application/octet-stream';
+        const extension = mediaExtensions[mediaMime] || (messageType === 'image' ? 'jpg' : 'ogg');
+        const safeMessageId = String(key.id || randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
+        mediaFilename = `${sessionId}_${safeMessageId}.${extension}`;
+        await mkdir(config.mediaDir, { recursive: true });
+        await writeFile(path.join(config.mediaDir, mediaFilename), buffer);
+      }
+    } catch (error) {
+      logger.warn({ session_id: sessionId }, 'Unable to download inbound WhatsApp media');
+    }
+  }
+
   let phoneJid = key.remoteJidAlt || key.participantAlt;
   if (!phoneJid && conversationId.endsWith('@lid')) {
     try {
@@ -247,13 +314,16 @@ async function forwardInboundMessage(sessionId, message) {
     conversation_id: conversationId,
     phone_number: phoneJid.split('@')[0].split(':')[0],
     text,
+    message_type: messageType,
+    media_filename: mediaFilename,
+    media_mime: mediaMime,
     timestamp: Number.isFinite(numericTimestamp) ? numericTimestamp : Math.floor(Date.now() / 1000)
   });
 }
 
 export async function startSession(sessionId) {
   assertSessionId(sessionId);
-  return connectSession(sessionId);
+  return connectSession(sessionId, true);
 }
 
 export async function autoStartSavedSessions() {
@@ -282,12 +352,16 @@ export async function autoStartSavedSessions() {
   }));
 }
 
-export async function sendMessage(sessionId, phoneNumber, text) {
+export async function sendMessage(sessionId, phoneNumber, text, media = {}) {
   assertSessionId(sessionId);
   if (typeof phoneNumber !== 'string' || !/^\+?[0-9]{7,15}$/.test(phoneNumber)) {
     throw new Error('phone_number must contain 7 to 15 digits, optionally prefixed with +');
   }
-  if (typeof text !== 'string' || !text.trim()) {
+  const mediaType = media.mediaType;
+  if (mediaType !== undefined && !['image', 'audio'].includes(mediaType)) {
+    throw new Error('media_type must be image or audio');
+  }
+  if (!mediaType && (typeof text !== 'string' || !text.trim())) {
     throw new Error('text must be a non-empty string');
   }
 
@@ -297,7 +371,30 @@ export async function sendMessage(sessionId, phoneNumber, text) {
   }
 
   const jid = `${phoneNumber.replace(/^\+/, '')}@s.whatsapp.net`;
-  return session.socket.sendMessage(jid, { text: text.trim() });
+  if (!mediaType) {
+    return session.socket.sendMessage(jid, { text: text.trim() });
+  }
+  if (typeof media.mediaBase64 !== 'string' || !media.mediaBase64) {
+    throw new Error('media_base64 must contain encoded media');
+  }
+  const buffer = Buffer.from(media.mediaBase64, 'base64');
+  if (!buffer.length || buffer.toString('base64') !== media.mediaBase64) {
+    throw new Error('media_base64 must contain encoded media');
+  }
+  const mimeType = typeof media.mimeType === 'string' ? media.mimeType : '';
+  if (!mimeType.startsWith(`${mediaType}/`)) {
+    throw new Error('mime_type must match media_type');
+  }
+  const content = mediaType === 'image'
+    ? { image: buffer, caption: String(media.caption || '') }
+    : { audio: buffer, mimetype: mimeType, ptt: true };
+  const result = await session.socket.sendMessage(jid, content);
+  const extension = mediaExtensions[mimeType] || (mediaType === 'image' ? 'jpg' : 'ogg');
+  const safeMessageId = String(result?.key?.id || randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
+  const mediaFilename = `${sessionId}_${safeMessageId}.${extension}`;
+  await mkdir(config.mediaDir, { recursive: true });
+  await writeFile(path.join(config.mediaDir, mediaFilename), buffer);
+  return { ...result, media_filename: mediaFilename };
 }
 
 export async function logoutSession(sessionId) {
@@ -320,7 +417,9 @@ export async function logoutSession(sessionId) {
     throw error;
   }
   updateStatus(sessionId, session, 'LOGGED_OUT', null);
-  return getSessionStatus(sessionId);
+  const result = getSessionStatus(sessionId);
+  sessions.delete(sessionId);
+  return result;
 }
 
 export function getSessionStatus(sessionId) {

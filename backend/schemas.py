@@ -170,6 +170,9 @@ class WhatsAppWebWebhookRequest(BaseModel):
     message_id: str | None = Field(default=None, max_length=128)
     conversation_id: str | None = Field(default=None, max_length=128)
     text: str | None = Field(default=None, max_length=10000)
+    message_type: Literal["text", "image", "audio"] = "text"
+    media_filename: str | None = Field(default=None, max_length=255)
+    media_mime: str | None = Field(default=None, max_length=128)
     timestamp: int | None = Field(default=None, ge=0)
     extracted_name: str | None = Field(default=None, max_length=255)
     extracted_product: str | None = Field(default=None, max_length=255)
@@ -227,6 +230,7 @@ class WhatsAppWebDraftApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     edited_text: str | None = Field(default=None, max_length=2000)
+    session_id: str | None = Field(default=None, min_length=2, max_length=40)
 
     @field_validator("edited_text")
     @classmethod

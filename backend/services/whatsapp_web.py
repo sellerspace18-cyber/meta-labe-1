@@ -1,5 +1,6 @@
 """Conversation storage and approved sending for the WhatsApp Web bridge."""
 
+import base64
 import re
 from datetime import datetime, timezone
 from typing import Any
@@ -23,7 +24,9 @@ from database.whatsapp_web_repo import (
     upsert_session,
 )
 from backend.services.whatsapp_analyzer import analyze_inbound_message
+from backend.services.whatsapp_events import publish_event
 from providers.whatsapp_web import (
+    fetch_bridge_media,
     get_bridge_session_status,
     list_bridge_sessions,
     logout_bridge_session,
@@ -75,6 +78,7 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             phone_number=payload.get("phone_number"),
             last_error=payload.get("last_error"),
         )
+        publish_event("session_status", session)
         return {"received": True, "session": session}
     if event_type != "inbound_message":
         raise ValueError("WhatsApp Web webhook event type is invalid.")
@@ -82,11 +86,15 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     phone_number = str(payload.get("phone_number") or "").strip()
     conversation_id = str(payload.get("conversation_id") or "").strip()
     text = str(payload.get("text") or "").strip()
+    message_type = str(payload.get("message_type") or "text").strip().lower()
+    if message_type not in {"text", "image", "audio"}:
+        raise ValueError("WhatsApp Web message type is invalid.")
+    if not text and message_type == "text":
+        raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
     if (
         not phone_number
         or not _PHONE_NUMBER_PATTERN.fullmatch(phone_number)
         or not conversation_id
-        or not text
     ):
         raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
     phone_number = phone_number.lstrip("+")
@@ -107,6 +115,9 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         "external_message_id": payload.get("message_id"),
         "direction": "INBOUND",
         "text": text,
+        "message_type": message_type,
+        "media_filename": payload.get("media_filename"),
+        "media_mime": payload.get("media_mime"),
         **extracted_fields,
         "message_timestamp": message_timestamp,
     })
@@ -128,13 +139,28 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             profile_fields,
             increment_messages=True,
         )
+        publish_event("inbound_message", {
+            "session_id": session_id,
+            "phone_number": phone_number,
+            "message_id": message.get("id"),
+            "external_message_id": payload.get("message_id"),
+            "message_type": message_type,
+            "text": text,
+        })
         try:
-            analyze_inbound_message(
+            draft = analyze_inbound_message(
                 phone_number,
                 session_id,
                 int(message["id"]),
                 channel_type="whatsapp_web",
             )
+            if draft is not None:
+                publish_event("draft_update", {
+                    "session_id": session_id,
+                    "phone_number": phone_number,
+                    "message_id": message.get("id"),
+                    "draft_id": draft.get("id"),
+                })
         except Exception:
             pass
     return {"received": True, "inserted": inserted, "message_id": message.get("id")}
@@ -258,6 +284,7 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
         "external_message_id": result.get("message_id"),
         "direction": "OUTBOUND",
         "text": text,
+        "message_type": "text",
         "message_timestamp": message_timestamp,
     })
     if inserted:
@@ -273,7 +300,76 @@ def send_message(values: dict[str, Any]) -> dict[str, Any]:
     return {"status": "sent", "message_id": result.get("message_id"), "stored": bool(message)}
 
 
-def approve_draft(draft_id: int, edited_text: str | None = None) -> dict[str, Any]:
+def send_media_message(
+    session_id: str,
+    phone_number: str,
+    media_type: str,
+    media_bytes: bytes,
+    mime_type: str,
+    caption: str | None = None,
+) -> dict[str, Any]:
+    _ensure_send_allowed()
+    session_id = _validate_session_id(session_id)
+    phone_number = str(phone_number).strip()
+    if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
+        raise ValueError("Phone number must contain 7 to 15 digits.")
+    phone_number = phone_number.lstrip("+")
+    if media_type not in {"image", "audio"}:
+        raise ValueError("Media type must be image or audio.")
+    if not mime_type.startswith(f"{media_type}/"):
+        raise ValueError("Media MIME type does not match media type.")
+    if not media_bytes:
+        raise ValueError("Media file must not be empty.")
+    result = send_bridge_message(
+        session_id,
+        phone_number,
+        caption or "",
+        media_type=media_type,
+        media_base64=base64.b64encode(media_bytes).decode("ascii"),
+        mime_type=mime_type,
+        caption=caption or "",
+    )
+    message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
+    text = (caption or "").strip() or f"[{media_type.title()}]"
+    message, inserted = insert_message({
+        "channel_type": "whatsapp_web",
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "conversation_id": f"{phone_number}@s.whatsapp.net",
+        "external_message_id": result.get("message_id"),
+        "direction": "OUTBOUND",
+        "text": text,
+        "message_type": media_type,
+        "media_filename": result.get("media_filename"),
+        "media_mime": mime_type,
+        "message_timestamp": message_timestamp,
+    })
+    if inserted:
+        upsert_customer_profile(
+            phone_number,
+            {
+                "last_channel_type": "whatsapp_web",
+                "last_session_id": session_id,
+                "last_message_at": message_timestamp,
+            },
+            increment_messages=True,
+        )
+    return {
+        "status": "sent",
+        "message_id": result.get("message_id"),
+        "stored": bool(message),
+    }
+
+
+def media(filename: str) -> tuple[bytes, str]:
+    return fetch_bridge_media(filename)
+
+
+def approve_draft(
+    draft_id: int,
+    edited_text: str | None = None,
+    session_id_override: str | None = None,
+) -> dict[str, Any]:
     draft = get_reply_draft(draft_id)
     if draft is None:
         raise LookupError("Reply draft was not found.")
@@ -291,7 +387,9 @@ def approve_draft(draft_id: int, edited_text: str | None = None) -> dict[str, An
             edited_draft=edited_text,
         )
 
-    session_id = _validate_session_id(str(draft["session_id"]))
+    session_id = _validate_session_id(
+        str(session_id_override or draft["session_id"])
+    )
     phone_number = str(draft["phone_number"])
     result = send_bridge_message(session_id, phone_number, text)
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)

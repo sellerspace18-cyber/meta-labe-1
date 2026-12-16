@@ -5,21 +5,23 @@ import Image from "next/image";
 import { useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
 import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
-import { ApiError } from "@/services/api";
+import { API_BASE, ApiError } from "@/services/api";
 import {
   analyzeWhatsAppCustomer,
   approveWhatsAppDraft,
   deleteCustomerThread,
   deleteMessage,
   discardWhatsAppDraft,
-  fetchWhatsAppCustomers,
+  getCustomerThread,
+  listCustomers,
+  listSessions,
   fetchWhatsAppSessionStatus,
-  fetchWhatsAppSessions,
-  fetchWhatsAppThread,
   logoutWhatsAppSession,
+  sendWhatsAppMedia,
   sendWhatsAppMessage,
   startWhatsAppSession,
   updateCustomerProfile,
+  whatsappMediaUrl,
 } from "./api";
 import styles from "./WhatsAppWebFeature.module.css";
 import type {
@@ -52,31 +54,51 @@ function analysisTags(message: WhatsAppMessage) {
   return [...new Set(tags)];
 }
 
+function linkedText(text: string) {
+  return text.split(/(https?:\/\/[^\s<]+)/g).map((part, index) => {
+    if (/^https?:\/\//i.test(part)) {
+      return (
+        <a href={part} key={`${index}-${part}`} target="_blank" rel="noopener noreferrer">
+          {part}
+        </a>
+      );
+    }
+    return part;
+  });
+}
+
 export function WhatsAppWebFeature() {
   const [sessions, setSessions] = useState<WhatsAppSession[]>([]);
-  const [sessionId, setSessionId] = useState("wa_main");
-  const [session, setSession] = useState<WhatsAppSession | null>(null);
+  const [addSessionId, setAddSessionId] = useState("wa_backup_1");
+  const [sendSessionId, setSendSessionId] = useState("");
   const [customers, setCustomers] = useState<WhatsAppCustomer[]>([]);
   const [selectedPhone, setSelectedPhone] = useState("");
   const [thread, setThread] = useState<WhatsAppThreadResponse | null>(null);
   const [draftText, setDraftText] = useState("");
   const [replyText, setReplyText] = useState("");
-  const [qrImage, setQrImage] = useState<{ qr: string; dataUrl: string } | null>(null);
+  const [qrImages, setQrImages] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [threadLoading, setThreadLoading] = useState(false);
   const [working, setWorking] = useState("");
-  const [logoutConfirmation, setLogoutConfirmation] = useState(false);
+  const [logoutConfirmation, setLogoutConfirmation] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [livePolling, setLivePolling] = useState(true);
+  const [liveStream, setLiveStream] = useState(true);
   const [liveNotice, setLiveNotice] = useState("");
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileDraft, setProfileDraft] = useState<WhatsAppUpdateCustomerProfileRequest>({});
   const [deleteThreadConfirmation, setDeleteThreadConfirmation] = useState(false);
   const [deleteMessageConfirmation, setDeleteMessageConfirmation] = useState<number | string | null>(null);
-  const previousMessageCounts = useRef<Map<string, number>>(new Map());
+  const mediaFileInput = useRef<HTMLInputElement>(null);
+  const [mediaFile, setMediaFile] = useState<File | null>(null);
+  const previousSendCustomer = useRef("");
+  const previousPreferredSession = useRef<string | null | undefined>(undefined);
 
-  const safeSessions = Array.isArray(sessions) ? sessions : [];
+  const safeSessions = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
+  const connectedSessions = useMemo(
+    () => safeSessions.filter((item) => item.status === "CONNECTED"),
+    [safeSessions],
+  );
   const safeCustomers = Array.isArray(customers) ? customers : [];
   const messages = Array.isArray(thread?.messages) ? thread.messages : [];
   const drafts = Array.isArray(thread?.drafts) ? thread.drafts : [];
@@ -90,13 +112,12 @@ export function WhatsAppWebFeature() {
 
   useEffect(() => {
     let active = true;
-    Promise.allSettled([fetchWhatsAppSessions(), fetchWhatsAppCustomers()])
+    Promise.allSettled([listSessions(), listCustomers()])
       .then(([sessionResult, customerResult]) => {
         if (!active) return;
         if (sessionResult.status === "fulfilled") {
           const rows = Array.isArray(sessionResult.value) ? sessionResult.value : [];
           setSessions(rows);
-          setSession(rows.find((item) => item.session_id === "wa_main") ?? null);
         } else {
           setError(sessionResult.reason instanceof Error
             ? sessionResult.reason.message
@@ -106,9 +127,6 @@ export function WhatsAppWebFeature() {
         if (customerResult.status === "fulfilled") {
           const rows = Array.isArray(customerResult.value) ? customerResult.value : [];
           setCustomers(rows);
-          previousMessageCounts.current = new Map(
-            rows.map((customer) => [customer.phone_number, customer.total_messages]),
-          );
         } else {
           setError((current) => [
             current,
@@ -125,73 +143,87 @@ export function WhatsAppWebFeature() {
   }, []);
 
   useEffect(() => {
-    if (!livePolling) return;
     let active = true;
-
-    const poll = async () => {
-      const customerResult = await Promise.allSettled([
-        fetchWhatsAppCustomers(),
-        selectedPhone ? fetchWhatsAppThread(selectedPhone) : Promise.resolve(null),
-      ]);
-
-      if (!active) return;
-
-      if (customerResult[0].status === "fulfilled") {
-        const rows = Array.isArray(customerResult[0].value) ? customerResult[0].value : [];
-        const nextCounts = new Map(rows.map((customer) => [
-          customer.phone_number,
-          customer.total_messages,
-        ]));
-
-        for (const customer of rows) {
-          const previousCount = previousMessageCounts.current.get(customer.phone_number);
-          if (previousCount !== undefined && customer.total_messages > previousCount) {
-            setLiveNotice(
-              `New message from ${missingValue(customer.extracted_name) === "—"
-                ? customer.phone_number
-                : customer.extracted_name}`,
-            );
-          }
-        }
-
-        previousMessageCounts.current = nextCounts;
-        setCustomers(rows);
-      }
-
-      if (selectedPhone && customerResult[1].status === "fulfilled" && customerResult[1].value) {
-        setThread(customerResult[1].value);
-      }
-    };
-
-    const intervalId = window.setInterval(() => {
-      void poll();
-    }, 5000);
-
-    return () => {
-      active = false;
-      window.clearInterval(intervalId);
-    };
-  }, [livePolling, selectedPhone]);
-
-  useEffect(() => {
-    const qr = session?.status === "QR_READY" ? session.qr : null;
-    if (!qr) {
-      return;
-    }
-    let active = true;
-    QRCode.toDataURL(qr, { width: 320, margin: 2 })
-      .then((dataUrl) => {
-        if (active) setQrImage({ qr, dataUrl });
+    const qrSessions = safeSessions.filter((item) => item.status === "QR_READY" && item.qr);
+    Promise.all(qrSessions.map(async (item) => [
+      item.session_id,
+      await QRCode.toDataURL(item.qr as string, { width: 320, margin: 2 }),
+    ] as const))
+      .then((entries) => {
+        if (active) setQrImages(Object.fromEntries(entries));
       })
       .catch((qrError: unknown) => {
-        if (active) {
-          setError(qrError instanceof Error ? qrError.message : "The session QR code could not be rendered.");
-        }
+        if (active) setError(qrError instanceof Error ? qrError.message : "A session QR code could not be rendered.");
       });
     return () => {
       active = false;
     };
-  }, [session]);
+  }, [safeSessions]);
+
+  useEffect(() => {
+    if (!liveStream) return;
+    const source = new EventSource(`${API_BASE}/api/whatsapp-web/events`, { withCredentials: true });
+    let active = true;
+    const handleEvent = (event: MessageEvent<string>, type: string) => {
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(event.data) as Record<string, unknown>;
+      } catch {
+        setError("The live WhatsApp event could not be read.");
+      }
+      if (type === "inbound_message") {
+        const phone = typeof data.phone_number === "string" ? data.phone_number : "a customer";
+        const message = typeof data.text === "string" ? data.text : "New message";
+        setLiveNotice(`${phone}: ${message}`);
+      }
+      void Promise.allSettled([
+        listSessions(),
+        listCustomers(),
+        selectedPhone ? getCustomerThread(selectedPhone) : Promise.resolve(null),
+      ]).then(([sessionResult, customerResult, threadResult]) => {
+        if (!active) return;
+        if (sessionResult.status === "fulfilled") setSessions(sessionResult.value);
+        if (customerResult.status === "fulfilled") setCustomers(customerResult.value);
+        if (threadResult.status === "fulfilled" && threadResult.value) {
+          setThread(threadResult.value);
+          setDraftText(
+            threadResult.value.drafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "",
+          );
+        }
+      });
+    };
+    const onStatus = (event: Event) => handleEvent(event as MessageEvent<string>, "session_status");
+    const onInbound = (event: Event) => handleEvent(event as MessageEvent<string>, "inbound_message");
+    const onDraft = (event: Event) => handleEvent(event as MessageEvent<string>, "draft_update");
+    source.addEventListener("session_status", onStatus);
+    source.addEventListener("inbound_message", onInbound);
+    source.addEventListener("draft_update", onDraft);
+    source.onerror = () => {
+      if (active) setError("Live WhatsApp stream disconnected; reconnecting automatically.");
+    };
+    return () => {
+      active = false;
+      source.close();
+    };
+  }, [liveStream, selectedPhone]);
+
+  useEffect(() => {
+    const preferred = selectedCustomer?.last_session_id;
+    const customerChanged = previousSendCustomer.current !== selectedPhone;
+    const preferenceChanged = previousPreferredSession.current !== preferred;
+    previousSendCustomer.current = selectedPhone;
+    previousPreferredSession.current = preferred;
+    if (
+      !customerChanged
+      && !preferenceChanged
+      && connectedSessions.some((item) => item.session_id === sendSessionId)
+    ) return;
+    setSendSessionId(
+      connectedSessions.find((item) => item.session_id === preferred)?.session_id
+        ?? connectedSessions[0]?.session_id
+        ?? "",
+    );
+  }, [selectedPhone, selectedCustomer?.last_session_id, connectedSessions, sendSessionId]);
 
   async function loadThread(phoneNumber: string) {
     setSelectedPhone(phoneNumber);
@@ -203,7 +235,7 @@ export function WhatsAppWebFeature() {
     setDeleteMessageConfirmation(null);
     setError("");
     try {
-      const value = await fetchWhatsAppThread(phoneNumber);
+      const value = await getCustomerThread(phoneNumber);
       setThread(value);
       const threadDrafts = Array.isArray(value.drafts) ? value.drafts : [];
       setDraftText(threadDrafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "");
@@ -298,17 +330,19 @@ export function WhatsAppWebFeature() {
     }
   }
 
-  async function refreshStatus() {
-    setWorking("status");
+  function upsertSession(value: WhatsAppSession) {
+    setSessions((current) => [
+      ...current.filter((item) => item.session_id !== value.session_id),
+      value,
+    ]);
+  }
+
+  async function refreshStatus(targetSessionId: string) {
+    setWorking(`status-${targetSessionId}`);
     setError("");
     try {
-      const value = await fetchWhatsAppSessionStatus(sessionId.trim());
-      setSession(value);
-      setSessions((current) => [
-        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
-        value,
-      ]);
-      setNotice("Session status refreshed.");
+      upsertSession(await fetchWhatsAppSessionStatus(targetSessionId));
+      setNotice(`${targetSessionId} status refreshed.`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Session status could not be refreshed.");
     } finally {
@@ -316,17 +350,12 @@ export function WhatsAppWebFeature() {
     }
   }
 
-  async function startSession() {
-    setWorking("start");
+  async function startSession(targetSessionId: string) {
+    setWorking(`start-${targetSessionId}`);
     setError("");
     setNotice("");
     try {
-      const value = await startWhatsAppSession({ session_id: sessionId.trim() });
-      setSession(value);
-      setSessions((current) => [
-        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
-        value,
-      ]);
+      upsertSession(await startWhatsAppSession({ session_id: targetSessionId.trim() }));
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.");
     } finally {
@@ -334,22 +363,19 @@ export function WhatsAppWebFeature() {
     }
   }
 
-  async function logoutSession() {
-    if (!logoutConfirmation) {
-      setLogoutConfirmation(true);
+  async function logoutSession(targetSessionId: string) {
+    if (logoutConfirmation !== targetSessionId) {
+      setLogoutConfirmation(targetSessionId);
       return;
     }
-    setWorking("logout");
-    setLogoutConfirmation(false);
+    setWorking(`logout-${targetSessionId}`);
     setError("");
     setNotice("");
     try {
-      const value = await logoutWhatsAppSession({ session_id: sessionId.trim() });
-      setSession(value);
-      setSessions((current) => [
-        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
-        value,
-      ]);
+      await logoutWhatsAppSession({ session_id: targetSessionId });
+      setSessions((current) => current.filter((item) => item.session_id !== targetSessionId));
+      setLogoutConfirmation("");
+      setNotice(`${targetSessionId} logged out and removed.`);
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be logged out.");
     } finally {
@@ -361,7 +387,7 @@ export function WhatsAppWebFeature() {
     setWorking("customers");
     setError("");
     try {
-      const value = await fetchWhatsAppCustomers();
+      const value = await listCustomers();
       setCustomers(Array.isArray(value) ? value : []);
       setNotice("Customer profiles refreshed.");
     } catch (requestError) {
@@ -376,7 +402,7 @@ export function WhatsAppWebFeature() {
     setThreadLoading(true);
     setError("");
     try {
-      const value = await fetchWhatsAppThread(selectedPhone);
+      const value = await getCustomerThread(selectedPhone);
       setThread(value);
       const threadDrafts = Array.isArray(value.drafts) ? value.drafts : [];
       setDraftText(threadDrafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "");
@@ -404,12 +430,12 @@ export function WhatsAppWebFeature() {
   }
 
   async function approveDraft() {
-    if (!pendingDraft) return;
+    if (!pendingDraft || !sendSessionId) return;
     setWorking("approve");
     setError("");
     setNotice("");
     try {
-      await approveWhatsAppDraft(pendingDraft.id, { draft: draftText });
+      await approveWhatsAppDraft(pendingDraft.id, { draft: draftText }, sendSessionId);
       setNotice("Draft approved and sent.");
       await Promise.all([refreshThread(), refreshCustomers()]);
     } catch (requestError) {
@@ -437,12 +463,12 @@ export function WhatsAppWebFeature() {
 
   async function sendReply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!selectedPhone || !replyText.trim()) return;
+    if (!selectedPhone || !replyText.trim() || !sendSessionId) return;
     setWorking("send");
     setError("");
     setNotice("");
     try {
-      await sendWhatsAppMessage(sessionId.trim(), {
+      await sendWhatsAppMessage(sendSessionId, {
         phone_number: selectedPhone,
         message: replyText.trim(),
       });
@@ -455,6 +481,52 @@ export function WhatsAppWebFeature() {
       setError(emergencyStopActive || /423|EMERGENCY STOP/i.test(message)
         ? `Emergency Stop is active; the reply was not sent. ${message}`
         : message);
+    } finally {
+      setWorking("");
+    }
+  }
+
+  async function sendMedia() {
+    if (!selectedPhone || !sendSessionId || !mediaFile) return;
+    setWorking("send-media");
+    setError("");
+    setNotice("");
+    try {
+      await sendWhatsAppMedia(sendSessionId, selectedPhone, mediaFile, replyText.trim());
+      setMediaFile(null);
+      setReplyText("");
+      if (mediaFileInput.current) mediaFileInput.current.value = "";
+      setNotice("Media sent.");
+      await Promise.all([refreshThread(), refreshCustomers()]);
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : "The media could not be sent.";
+      const emergencyStopActive = requestError instanceof ApiError && requestError.http_status === 423;
+      setError(emergencyStopActive || /423|EMERGENCY STOP/i.test(message)
+        ? `Emergency Stop is active; the media was not sent. ${message}`
+        : message);
+    } finally {
+      setWorking("");
+    }
+  }
+
+  async function refreshAll() {
+    setWorking("refresh-all");
+    setError("");
+    try {
+      const results = await Promise.all([
+        listSessions(),
+        listCustomers(),
+        selectedPhone ? getCustomerThread(selectedPhone) : Promise.resolve(null),
+      ]);
+      setSessions(results[0]);
+      setCustomers(results[1]);
+      if (results[2]) {
+        setThread(results[2]);
+        setDraftText(results[2].drafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "");
+      }
+      setNotice("WhatsApp data refreshed.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "WhatsApp data could not be refreshed.");
     } finally {
       setWorking("");
     }
@@ -477,52 +549,80 @@ export function WhatsAppWebFeature() {
         </div>
       )}
 
-      <Panel title="Session & backup bar" action={<span className="panel-kicker">BAILEYS SESSION</span>}>
+      <Panel
+        title="Sessions Grid"
+        action={
+          <div className={styles.liveActions}>
+            <button className="button button-secondary" type="button" disabled={working === "refresh-all"} onClick={() => void refreshAll()}>
+              {working === "refresh-all" ? "Refreshing…" : "Refresh"}
+            </button>
+            <span className="panel-kicker">BAILEYS SESSIONS</span>
+          </div>
+        }
+      >
         {error && <ErrorMessage>{error}</ErrorMessage>}
         {notice && <p className="success-message" role="status">{notice}</p>}
-        <div className={styles.sessionBar}>
+        <form
+          className={styles.addSession}
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (addSessionId.trim()) void startSession(addSessionId.trim());
+          }}
+        >
           <label className="field">
-            <span>Session ID</span>
-            <input
-              value={sessionId}
-              onChange={(event) => {
-                setSessionId(event.target.value);
-                setLogoutConfirmation(false);
-                setSession(safeSessions.find((item) => item.session_id === event.target.value) ?? null);
-              }}
-              placeholder="wa_main"
-            />
+            <span>New session ID</span>
+            <input value={addSessionId} onChange={(event) => setAddSessionId(event.target.value)} placeholder="wa_backup_1" />
           </label>
-          <button className="button button-primary" type="button" disabled={!sessionId.trim() || Boolean(working)} onClick={() => void startSession()}>
-            {working === "start" ? "Starting…" : "Start Session"}
+          <button className="button button-primary" type="submit" disabled={!addSessionId.trim() || Boolean(working)}>
+            {working.startsWith("start-") ? "Starting…" : "+ Add Session"}
           </button>
-          <button className="button button-secondary" type="button" disabled={!sessionId.trim() || Boolean(working)} onClick={() => void refreshStatus()}>
-            {working === "status" ? "Refreshing…" : "Refresh Status"}
-          </button>
-          <button className="button button-danger" type="button" disabled={!sessionId.trim() || Boolean(working)} onClick={() => void logoutSession()}>
-            {working === "logout" ? "Logging out…" : logoutConfirmation ? "Confirm Logout" : "Logout Session"}
-          </button>
-          {logoutConfirmation && (
-            <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => setLogoutConfirmation(false)}>
-              Cancel
-            </button>
-          )}
-        </div>
-        <div className={styles.sessionStatus}>
-          <span className={sessionStatusClass(session?.status ?? "")}>
-            {session?.status ?? "—"}
-          </span>
-          {session?.last_error && <p className={styles.lastError} role="alert">{session.last_error}</p>}
-        </div>
-        {session?.status === "QR_READY" && session.qr && qrImage?.qr === session.qr && (
-          <Image
-            className={styles.qrImage}
-            src={qrImage.dataUrl}
-            alt="Scan this QR code to connect the WhatsApp Web session"
-            width={184}
-            height={184}
-            unoptimized
-          />
+        </form>
+        {safeSessions.length === 0 ? (
+          <EmptyState>{loading ? "Loading WhatsApp sessions…" : "No sessions yet. Add a session to connect WhatsApp Web."}</EmptyState>
+        ) : (
+          <div className={styles.sessionsGrid}>
+            {safeSessions.map((item) => (
+              <article className={styles.sessionCard} key={item.session_id}>
+                <div className={styles.sessionCardHeader}>
+                  <strong>{item.session_id}</strong>
+                  <span className={sessionStatusClass(item.status)}>{item.status}</span>
+                </div>
+                {item.last_error && <p className={styles.lastError} role="alert">{item.last_error}</p>}
+                {item.status === "QR_READY" && qrImages[item.session_id] && (
+                  <Image
+                    className={styles.qrImage}
+                    src={qrImages[item.session_id]}
+                    alt={`Scan QR code for ${item.session_id}`}
+                    width={184}
+                    height={184}
+                    unoptimized
+                  />
+                )}
+                <div className={styles.sessionActions}>
+                  <button className="button button-primary" type="button" disabled={Boolean(working)} onClick={() => void startSession(item.session_id)}>
+                    {item.status === "CONNECTED" ? "Reconnect" : "Start"}
+                  </button>
+                  <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => void refreshStatus(item.session_id)}>
+                    {working === `status-${item.session_id}` ? "Refreshing…" : "Refresh Status"}
+                  </button>
+                  {logoutConfirmation === item.session_id ? (
+                    <>
+                      <button className="button button-danger" type="button" disabled={Boolean(working)} onClick={() => void logoutSession(item.session_id)}>
+                        {working === `logout-${item.session_id}` ? "Removing…" : "Confirm Logout / Remove"}
+                      </button>
+                      <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => setLogoutConfirmation("")}>
+                        Cancel
+                      </button>
+                    </>
+                  ) : (
+                    <button className="button button-danger" type="button" disabled={Boolean(working)} onClick={() => void logoutSession(item.session_id)}>
+                      Logout / Remove
+                    </button>
+                  )}
+                </div>
+              </article>
+            ))}
+          </div>
         )}
       </Panel>
 
@@ -532,12 +632,12 @@ export function WhatsAppWebFeature() {
           action={
             <div className={styles.liveActions}>
               <button
-                className={`button ${livePolling ? "button-primary" : "button-secondary"}`}
+                className={`button ${liveStream ? "button-primary" : "button-secondary"}`}
                 type="button"
-                aria-pressed={livePolling}
-                onClick={() => setLivePolling((current) => !current)}
+                aria-pressed={liveStream}
+                onClick={() => setLiveStream((current) => !current)}
               >
-                Live Monitor (5s): {livePolling ? "ON" : "PAUSED"}
+                {liveStream ? "Pause Live Stream" : "Resume Live Stream"}
               </button>
               <button className="button button-secondary" type="button" disabled={working === "customers"} onClick={() => void refreshCustomers()}>
                 {working === "customers" ? "Refreshing…" : "Refresh"}
@@ -688,7 +788,22 @@ export function WhatsAppWebFeature() {
                           <strong>{message.direction}</strong>
                           <time dateTime={message.message_timestamp}>{formatTime(message.message_timestamp)}</time>
                         </div>
-                        <p>{missingValue(message.text)}</p>
+                        <p>{linkedText(missingValue(message.text))}</p>
+                        {message.message_type === "image" && message.media_filename && (
+                          <Image
+                            className={styles.messageMedia}
+                            src={whatsappMediaUrl(message.media_filename)}
+                            alt={message.text || "WhatsApp image"}
+                            width={640}
+                            height={480}
+                            unoptimized
+                          />
+                        )}
+                        {message.message_type === "audio" && message.media_filename && (
+                          <audio className={styles.messageMedia} controls src={whatsappMediaUrl(message.media_filename)}>
+                            Audio playback is not supported by this browser.
+                          </audio>
+                        )}
                         {analysisTags(message).length > 0 && (
                           <div className={styles.tags}>
                             {analysisTags(message).map((tag) => <span className={styles.tag} key={tag}>{tag}</span>)}
@@ -728,8 +843,14 @@ export function WhatsAppWebFeature() {
                         <span>Edit draft before approval</span>
                         <textarea value={draftText} onChange={(event) => setDraftText(event.target.value)} />
                       </label>
+                      <label className={`field ${styles.field}`}>
+                        <span>Send from connected session</span>
+                        <select value={sendSessionId} onChange={(event) => setSendSessionId(event.target.value)} disabled={!connectedSessions.length}>
+                          {connectedSessions.map((item) => <option key={item.session_id} value={item.session_id}>{item.session_id}</option>)}
+                        </select>
+                      </label>
                       <div className={styles.draftActions}>
-                        <button className="button button-primary" type="button" disabled={!draftText.trim() || Boolean(working)} onClick={() => void approveDraft()}>
+                        <button className="button button-primary" type="button" disabled={!draftText.trim() || !sendSessionId || Boolean(working)} onClick={() => void approveDraft()}>
                           {working === "approve" ? "Approving…" : "Approve & Send"}
                         </button>
                         <button className="button button-danger" type="button" disabled={Boolean(working)} onClick={() => void discardDraft()}>
@@ -743,12 +864,39 @@ export function WhatsAppWebFeature() {
                     <h3>Manual Reply</h3>
                     <form onSubmit={(event) => void sendReply(event)}>
                       <label className={`field ${styles.field}`}>
+                        <span>Send from connected session</span>
+                        <select value={sendSessionId} onChange={(event) => setSendSessionId(event.target.value)} disabled={!connectedSessions.length}>
+                          {connectedSessions.map((item) => <option key={item.session_id} value={item.session_id}>{item.session_id}</option>)}
+                        </select>
+                      </label>
+                      <label className={`field ${styles.field}`}>
                         <span>Message</span>
                         <textarea value={replyText} onChange={(event) => setReplyText(event.target.value)} />
                       </label>
+                      <label className={`field ${styles.field}`}>
+                        <span>Image or audio/voice note</span>
+                        <input
+                          ref={mediaFileInput}
+                          type="file"
+                          accept="image/*,audio/*"
+                          onChange={(event) => {
+                            const selectedFile = event.target.files?.[0] ?? null;
+                            if (selectedFile && !/^(image|audio)\//.test(selectedFile.type)) {
+                              setError("Choose an image or audio file.");
+                              setMediaFile(null);
+                              return;
+                            }
+                            setMediaFile(selectedFile);
+                          }}
+                        />
+                      </label>
+                      {mediaFile && <p className={styles.selectedFile}>{mediaFile.name}</p>}
                       <div>
-                        <button className="button button-primary" type="submit" disabled={!replyText.trim() || Boolean(working)}>
+                        <button className="button button-primary" type="submit" disabled={!replyText.trim() || !sendSessionId || Boolean(working)}>
                           {working === "send" ? "Sending…" : "Send"}
+                        </button>
+                        <button className="button button-secondary" type="button" disabled={!mediaFile || !sendSessionId || Boolean(working)} onClick={() => void sendMedia()}>
+                          {working === "send-media" ? "Sending Media…" : "Send Media"}
                         </button>
                       </div>
                     </form>

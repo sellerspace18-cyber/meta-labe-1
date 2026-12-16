@@ -1,16 +1,45 @@
-.sessionBar {
+.addSession {
   display: grid;
-  grid-template-columns: minmax(160px, 1fr) auto auto auto;
+  grid-template-columns: minmax(180px, 1fr) auto;
   align-items: end;
   gap: 9px;
+  margin-bottom: 14px;
 }
 
-.sessionStatus {
+.sessionsGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 11px;
+}
+
+.sessionCard {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(25, 38, 49, .48);
+}
+
+.sessionCardHeader {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  margin-top: 15px;
+  justify-content: space-between;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.sessionActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+  margin-top: 11px;
+}
+
+.sessionActions :global(.button) {
+  min-height: 28px;
+  padding: 6px 8px;
+  font-size: 8px;
 }
 
 .lastError {
@@ -221,6 +250,29 @@
   white-space: pre-wrap;
 }
 
+.message p a {
+  color: #9ed7ca;
+  text-decoration: underline;
+  overflow-wrap: anywhere;
+}
+
+.messageMedia {
+  display: block;
+  width: min(100%, 440px);
+  height: auto;
+  max-height: 360px;
+  margin-top: 9px;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+.selectedFile {
+  margin: 0;
+  color: var(--muted);
+  font-size: 9px;
+  overflow-wrap: anywhere;
+}
+
 .tags {
   display: flex;
   flex-wrap: wrap;
@@ -296,8 +348,8 @@
 }
 
 @media (max-width: 700px) {
-  .sessionBar {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  .addSession {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .profileForm {

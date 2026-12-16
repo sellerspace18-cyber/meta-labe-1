@@ -1,9 +1,12 @@
 """Authenticated WhatsApp Web operations and the bridge webhook."""
 
+import asyncio
 import hmac
+import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Path, Query, UploadFile
+from fastapi.responses import Response, StreamingResponse
 
 import config
 from backend.schemas import (
@@ -13,10 +16,38 @@ from backend.schemas import (
     WhatsAppWebWebhookRequest,
 )
 from backend.services import whatsapp_web as whatsapp_web_service
+from backend.services.whatsapp_events import subscribe, unsubscribe
 from backend.services.auth import require_auth
 
 
 router = APIRouter(prefix="/whatsapp-web", tags=["WhatsApp Web"])
+MAX_MEDIA_BYTES = 20 * 1024 * 1024
+
+
+@router.get("/events")
+async def whatsapp_events(_: dict[str, Any] = Depends(require_auth)) -> StreamingResponse:
+    async def stream():
+        event_queue = subscribe()
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(
+                        event_queue.get(),
+                        timeout=20,
+                    )
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                data = json.dumps(event["data"], default=str, separators=(",", ":"))
+                yield f"event: {event['event_type']}\ndata: {data}\n\n"
+        finally:
+            unsubscribe(event_queue)
+
+    return StreamingResponse(
+        stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/webhook")
@@ -123,6 +154,7 @@ def approve_draft(
         return whatsapp_web_service.approve_draft(
             draft_id,
             request.edited_text if request else None,
+            request.session_id if request else None,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
@@ -148,3 +180,47 @@ def send_message(request: WhatsAppWebSendRequest) -> dict[str, Any]:
     return whatsapp_web_service.send_message(
         request.model_dump(exclude_none=True)
     )
+
+
+@router.get("/media/{filename}", dependencies=[Depends(require_auth)])
+def fetch_media(filename: str) -> Response:
+    try:
+        content, media_type = whatsapp_web_service.media(filename)
+    except ValueError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from None
+    if not media_type.startswith(("image/", "audio/")):
+        raise HTTPException(status_code=502, detail="Bridge returned an unsupported media type.")
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"X-Content-Type-Options": "nosniff"},
+    )
+
+
+@router.post("/messages/send-media", dependencies=[Depends(require_auth)])
+async def send_media(
+    session_id: str = Form(...),
+    phone_number: str = Form(...),
+    media_type: str = Form(...),
+    caption: str | None = Form(default=None),
+    file: UploadFile = File(...),
+) -> dict[str, Any]:
+    if media_type not in {"image", "audio"}:
+        raise HTTPException(status_code=422, detail="Media type must be image or audio.")
+    content = await file.read(MAX_MEDIA_BYTES + 1)
+    if len(content) > MAX_MEDIA_BYTES:
+        raise HTTPException(status_code=413, detail="Media file exceeds the 20 MB limit.")
+    mime_type = file.content_type or "application/octet-stream"
+    if not mime_type.startswith(f"{media_type}/"):
+        raise HTTPException(status_code=422, detail="Uploaded file type does not match media_type.")
+    try:
+        return whatsapp_web_service.send_media_message(
+            session_id,
+            phone_number,
+            media_type,
+            content,
+            mime_type,
+            caption,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None

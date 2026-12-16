@@ -1,3 +1,5 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import express from 'express';
 import pino from 'pino';
 import { config } from './config.js';
@@ -13,7 +15,7 @@ import {
 const app = express();
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 
-app.use(express.json());
+app.use(express.json({ limit: '30mb' }));
 
 app.get('/health', (_request, response) => {
   response.json({ status: 'ok', service: 'whatsapp-web-bridge' });
@@ -64,10 +66,27 @@ app.post('/sessions/:sessionId/logout', async (request, response) => {
 });
 
 app.post('/messages/send', async (request, response) => {
-  const { session_id: sessionId, phone_number: phoneNumber, text } = request.body || {};
+  const {
+    session_id: sessionId,
+    phone_number: phoneNumber,
+    text,
+    media_type: mediaType,
+    media_base64: mediaBase64,
+    mime_type: mimeType,
+    caption
+  } = request.body || {};
   try {
-    const result = await sendMessage(sessionId, phoneNumber, text);
-    response.json({ status: 'sent', message_id: result?.key?.id || null });
+    const result = await sendMessage(sessionId, phoneNumber, text, {
+      mediaType,
+      mediaBase64,
+      mimeType,
+      caption
+    });
+    response.json({
+      status: 'sent',
+      message_id: result?.key?.id || null,
+      media_filename: result?.media_filename || null
+    });
   } catch (error) {
     const invalidInput = /must /.test(error.message);
     const notConnected = error.message === 'WhatsApp session is not connected';
@@ -75,6 +94,34 @@ app.post('/messages/send', async (request, response) => {
       error_code: invalidInput ? 'INVALID_MESSAGE' : notConnected ? 'SESSION_NOT_CONNECTED' : 'MESSAGE_SEND_ERR',
       message: invalidInput || notConnected ? error.message : 'Unable to send message'
     });
+  }
+});
+
+app.get('/media/:filename', async (request, response) => {
+  const filename = request.params.filename;
+  if (
+    typeof filename !== 'string'
+    || path.basename(filename) !== filename
+    || !/^[A-Za-z0-9_-]{2,40}_[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp|gif|ogg|mp3|m4a|wav|aac|opus)$/i.test(filename)
+  ) {
+    response.status(400).json({ error_code: 'INVALID_MEDIA_FILENAME', message: 'Invalid media filename' });
+    return;
+  }
+  const mediaPath = path.resolve(config.mediaDir, filename);
+  if (!mediaPath.startsWith(`${path.resolve(config.mediaDir)}${path.sep}`)) {
+    response.status(400).json({ error_code: 'INVALID_MEDIA_FILENAME', message: 'Invalid media filename' });
+    return;
+  }
+  try {
+    const content = await readFile(mediaPath);
+    response.type(path.extname(filename)).send(content);
+  } catch (error) {
+    if (error.code === 'ENOENT') {
+      response.status(404).json({ error_code: 'MEDIA_NOT_FOUND', message: 'Media file was not found' });
+      return;
+    }
+    logger.error({ error_code: 'MEDIA_READ_ERR' }, 'Unable to read WhatsApp media');
+    response.status(500).json({ error_code: 'MEDIA_READ_ERR', message: 'Unable to read media file' });
   }
 });
 

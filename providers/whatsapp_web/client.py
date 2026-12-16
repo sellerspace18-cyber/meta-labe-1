@@ -1,5 +1,7 @@
 """Thin HTTP client for the standalone Baileys bridge."""
 
+import os
+import re
 from typing import Any
 from urllib.parse import quote, urlsplit
 
@@ -69,6 +71,45 @@ def _request(method: str, path: str, *, payload: dict[str, Any] | None = None) -
     return result
 
 
+def fetch_bridge_media(filename: str) -> tuple[bytes, str]:
+    if (
+        not filename
+        or os.path.basename(filename) != filename
+        or not re.fullmatch(
+            r"[A-Za-z0-9_-]{2,40}_[A-Za-z0-9._-]+\."
+            r"(?:jpg|jpeg|png|webp|gif|ogg|mp3|m4a|wav|aac|opus)",
+            filename,
+            flags=re.IGNORECASE,
+        )
+    ):
+        raise ValueError("Media filename is invalid.")
+    config.reload_config()
+    base_url = config.WA_BRIDGE_URL.strip().rstrip("/")
+    parsed_url = urlsplit(base_url)
+    if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        raise WhatsAppWebBridgeError(
+            "WA_BRIDGE_URL must be a valid HTTP or HTTPS URL.",
+            error_code=ErrorCode.CONFIG_ERR,
+        )
+    headers = {"Accept": "application/octet-stream"}
+    if config.WA_BRIDGE_SECRET:
+        headers["X-Bridge-Secret"] = config.WA_BRIDGE_SECRET
+    try:
+        response = requests.get(
+            f"{base_url}/media/{quote(filename, safe='')}",
+            headers=headers,
+            timeout=REQUEST_TIMEOUT_SEC,
+        )
+    except requests.RequestException:
+        raise WhatsAppWebBridgeError("WhatsApp Web bridge media request failed.") from None
+    if not response.ok:
+        raise WhatsAppWebBridgeError(
+            f"WhatsApp Web bridge returned HTTP {response.status_code}.",
+            status_code=response.status_code,
+        )
+    return response.content, response.headers.get("Content-Type", "application/octet-stream")
+
+
 def list_bridge_sessions() -> list[dict[str, Any]]:
     result = _request("GET", "/sessions")
     sessions = result.get("sessions")
@@ -93,13 +134,26 @@ def send_bridge_message(
     session_id: str,
     phone_number: str,
     text: str,
+    *,
+    media_type: str | None = None,
+    media_base64: str | None = None,
+    mime_type: str | None = None,
+    caption: str | None = None,
 ) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "text": text,
+    }
+    if media_type is not None:
+        payload.update({
+            "media_type": media_type,
+            "media_base64": media_base64,
+            "mime_type": mime_type,
+            "caption": caption,
+        })
     return _request(
         "POST",
         "/messages/send",
-        payload={
-            "session_id": session_id,
-            "phone_number": phone_number,
-            "text": text,
-        },
+        payload=payload,
     )

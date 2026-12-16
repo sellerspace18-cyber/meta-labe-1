@@ -60,6 +60,28 @@ def init_db() -> None:
         _DB_INITIALIZED = True
 
 
+def _migrate_whatsapp_media_columns(cursor: Any) -> None:
+    columns = (
+        ("message_type", "VARCHAR(24) NOT NULL DEFAULT 'text'"),
+        ("media_filename", "VARCHAR(255) NULL"),
+        ("media_mime", "VARCHAR(128) NULL"),
+    )
+    for column, definition in columns:
+        cursor.execute(
+            """
+            SELECT 1 FROM information_schema.columns
+            WHERE table_schema = %s AND table_name = %s
+              AND column_name = %s
+            LIMIT 1
+            """,
+            (config.MYSQL_DATABASE, "wa_messages", column),
+        )
+        if cursor.fetchone() is None:
+            cursor.execute(
+                f"ALTER TABLE `wa_messages` ADD COLUMN `{column}` {definition}"
+            )
+
+
 def _initialize_database() -> None:
     try:
         config.reload_config()
@@ -102,6 +124,8 @@ def _initialize_database() -> None:
         try:
             for table, specification in TABLES.items():
                 cursor.execute(specification["create_sql"])
+                if table == "wa_messages":
+                    _migrate_whatsapp_media_columns(cursor)
                 added_columns = specification.get("add_columns", {})
                 modified_columns = specification.get("modify_columns", {})
                 index_migrations = specification.get("index_migrations", {})

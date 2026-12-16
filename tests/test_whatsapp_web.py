@@ -1,5 +1,7 @@
 """Focused tests for WhatsApp Web webhook, safety, and draft approval."""
 
+import asyncio
+
 from fastapi.testclient import TestClient
 
 from backend.main import app
@@ -7,7 +9,10 @@ from backend.routers import whatsapp_web as whatsapp_web_router
 from backend.services import whatsapp_web as whatsapp_web_service
 from backend.services import whatsapp_analyzer
 from database import whatsapp_web_repo
+from database import database as database_module
 from providers.deepseek.client import DeepSeekAPIError
+from backend.services.whatsapp_events import publish_event, subscribe, unsubscribe
+from backend.services.sync_service import EmergencyStopError
 
 
 def test_webhook_rejects_mismatched_bridge_secret(monkeypatch) -> None:
@@ -401,3 +406,135 @@ def test_deepseek_failure_does_not_drop_inbound(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["inserted"] is True
+
+
+def test_sse_event_publishing_from_sync_thread() -> None:
+    async def verify_event() -> None:
+        event_queue = subscribe()
+        try:
+            await asyncio.to_thread(
+                publish_event,
+                "inbound_message",
+                {"phone_number": "15551234567", "text": "Photo"},
+            )
+            event = await asyncio.wait_for(event_queue.get(), timeout=1)
+            assert event == {
+                "event_type": "inbound_message",
+                "data": {"phone_number": "15551234567", "text": "Photo"},
+            }
+        finally:
+            unsubscribe(event_queue)
+
+    asyncio.run(verify_event())
+
+
+def test_media_webhook_stores_media_metadata_and_publishes(monkeypatch) -> None:
+    saved: list[dict] = []
+    published: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: (saved.append(dict(message)) or {"id": 51, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "analyze_inbound_message", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "publish_event",
+        lambda event_type, data: published.append((event_type, data)),
+    )
+
+    result = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "message_id": "photo-1",
+        "conversation_id": "15551234567@s.whatsapp.net",
+        "phone_number": "15551234567",
+        "text": "Product photo",
+        "message_type": "image",
+        "media_filename": "primary_photo-1.jpg",
+        "media_mime": "image/jpeg",
+        "timestamp": 1765843200,
+    })
+
+    assert result["inserted"] is True
+    assert saved[0]["message_type"] == "image"
+    assert saved[0]["media_filename"] == "primary_photo-1.jpg"
+    assert saved[0]["media_mime"] == "image/jpeg"
+    assert published[0][0] == "inbound_message"
+    assert published[0][1]["message_id"] == 51
+
+
+def test_media_send_stores_outbound_and_emergency_stop_blocks_first(monkeypatch) -> None:
+    sent: list[tuple] = []
+    stored: list[dict] = []
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_send_allowed", lambda: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "send_bridge_message",
+        lambda *args, **kwargs: sent.append((args, kwargs))
+        or {"message_id": "audio-1", "media_filename": "primary_audio-1.ogg"},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: (stored.append(dict(message)) or {"id": 52, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+
+    response = TestClient(app).post(
+        "/api/whatsapp-web/messages/send-media",
+        data={
+            "session_id": "primary",
+            "phone_number": "15551234567",
+            "media_type": "audio",
+            "caption": "Voice note",
+        },
+        files={"file": ("voice.ogg", b"audio-bytes", "audio/ogg")},
+    )
+
+    assert response.status_code == 200
+    assert sent[0][0] == ("primary", "15551234567", "Voice note")
+    assert sent[0][1]["media_type"] == "audio"
+    assert stored[0]["direction"] == "OUTBOUND"
+    assert stored[0]["message_type"] == "audio"
+    assert stored[0]["media_filename"] == "primary_audio-1.ogg"
+    assert stored[0]["media_mime"] == "audio/ogg"
+
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_ensure_send_allowed",
+        lambda: (_ for _ in ()).throw(EmergencyStopError("Emergency stop")),
+    )
+    response = TestClient(app).post(
+        "/api/whatsapp-web/messages/send-media",
+        data={
+            "session_id": "primary",
+            "phone_number": "15551234567",
+            "media_type": "image",
+        },
+        files={"file": ("photo.jpg", b"image-bytes", "image/jpeg")},
+    )
+    assert response.status_code == 423
+    assert len(sent) == 1
+
+
+def test_wa_messages_media_migration_checks_information_schema(monkeypatch) -> None:
+    executed: list[tuple[str, tuple]] = []
+
+    class Cursor:
+        def execute(self, statement: str, params=None) -> None:
+            executed.append((statement, tuple(params or ())))
+
+        def fetchone(self):
+            return None
+
+    monkeypatch.setattr(database_module.config, "MYSQL_DATABASE", "unit_test_db")
+
+    database_module._migrate_whatsapp_media_columns(Cursor())
+
+    checks = [statement for statement, _params in executed if "information_schema.columns" in statement]
+    alters = [statement for statement, _params in executed if statement.startswith("ALTER TABLE")]
+    assert len(checks) == 3
+    assert len(alters) == 3
+    assert all("table_schema = %s" in statement for statement in checks)

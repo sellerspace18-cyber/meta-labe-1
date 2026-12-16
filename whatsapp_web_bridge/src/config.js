@@ -7,6 +7,7 @@ dotenv.config({ path: path.join(bridgeDirectory, '.env') });
 
 const port = Number(process.env.WA_BRIDGE_PORT || 8002);
 const sessionsDir = path.resolve(bridgeDirectory, process.env.WA_SESSIONS_DIR || './sessions');
+const mediaDir = path.resolve(bridgeDirectory, process.env.WA_MEDIA_DIR || './media');
 const backendWebhookUrl = process.env.BACKEND_WEBHOOK_URL || 'http://127.0.0.1:8001/api/whatsapp-web/webhook';
 const bridgeSecret = process.env.WA_BRIDGE_SECRET || '';
 
@@ -26,6 +27,7 @@ try {
 export const config = {
   port,
   sessionsDir,
+  mediaDir,
   backendWebhookUrl,
   bridgeSecret
 };
