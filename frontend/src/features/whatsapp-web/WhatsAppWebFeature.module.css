@@ -1,0 +1,225 @@
+.sessionBar {
+  display: grid;
+  grid-template-columns: minmax(160px, 1fr) auto auto auto;
+  align-items: end;
+  gap: 9px;
+}
+
+.sessionStatus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 15px;
+}
+
+.lastError {
+  flex-basis: 100%;
+  margin: 0;
+  color: #e5aaaa;
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.qrImage {
+  width: 184px;
+  height: 184px;
+  margin-top: 14px;
+  padding: 8px;
+  border-radius: 9px;
+  background: #fff;
+}
+
+.inbox {
+  display: grid;
+  grid-template-columns: minmax(230px, .7fr) minmax(0, 1.6fr);
+  gap: 13px;
+  align-items: start;
+}
+
+.inbox .panel {
+  min-width: 0;
+}
+
+.customerList {
+  display: grid;
+  gap: 8px;
+}
+
+.customerButton {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: rgba(25, 38, 49, .62);
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.customerButton:hover,
+.selectedCustomer {
+  border-color: rgba(133, 214, 195, .4);
+  background: var(--accent-soft);
+}
+
+.customerTop,
+.customerMeta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.customerTop strong {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-size: 10px;
+}
+
+.customerMeta {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.anomalyBadge {
+  padding: 4px 6px;
+  border: 1px solid rgba(226, 187, 119, .25);
+  border-radius: 999px;
+  background: rgba(226, 187, 119, .1);
+  color: #ddc18f;
+  font-size: 7px;
+  font-weight: 800;
+}
+
+.customerHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.customerHeader h2 {
+  margin: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.customerSummary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px 12px;
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 9px;
+}
+
+.messages {
+  display: grid;
+  gap: 9px;
+  margin: 17px 0;
+}
+
+.message {
+  max-width: 88%;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: rgba(25, 38, 49, .72);
+}
+
+.outbound {
+  justify-self: end;
+  border-color: rgba(133, 214, 195, .18);
+  background: rgba(61, 131, 112, .12);
+}
+
+.messageHeader {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.message p {
+  margin: 8px 0 0;
+  color: #d7e0e6;
+  font-size: 10px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.tag {
+  padding: 3px 6px;
+  border-radius: 999px;
+  background: rgba(145, 161, 175, .1);
+  color: #aebcc6;
+  font-size: 7px;
+}
+
+.draftCard {
+  margin-top: 16px;
+  padding: 13px;
+  border: 1px solid rgba(226, 187, 119, .2);
+  border-radius: 10px;
+  background: rgba(226, 187, 119, .05);
+}
+
+.draftCard h3,
+.replyBox h3 {
+  margin: 0 0 9px;
+  font-size: 10px;
+}
+
+.draftActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+.replyBox {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid var(--border-soft);
+}
+
+.replyBox form {
+  display: grid;
+  gap: 9px;
+}
+
+.field {
+  min-width: 0;
+}
+
+.field textarea {
+  min-width: 0;
+  min-height: 94px;
+  resize: vertical;
+}
+
+@media (max-width: 900px) {
+  .inbox {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 700px) {
+  .sessionBar {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+}

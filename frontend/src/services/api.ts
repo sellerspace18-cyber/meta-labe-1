@@ -29,14 +29,16 @@ export class ApiError extends Error {
   layer: string;
   endpoint: string;
   timestamp: string;
+  http_status?: number;
 
-  constructor(body: ApiErrorBody, endpoint: string) {
+  constructor(body: ApiErrorBody, endpoint: string, httpStatus?: number) {
     super(body.message || "The request failed.");
     this.name = "ApiError";
     this.error_code = body.error_code || "INTERNAL_ERR";
     this.layer = body.layer || "frontend";
     this.endpoint = body.endpoint || endpoint;
     this.timestamp = body.timestamp || new Date().toISOString();
+    this.http_status = httpStatus;
   }
 }
 
@@ -90,7 +92,7 @@ export async function baseRequest<T>(
     ) {
       window.location.replace("/login");
     }
-    const error = new ApiError(body, path);
+    const error = new ApiError(body, path, response.status);
     emitTrace({
       status: "error",
       error_code: error.error_code,
