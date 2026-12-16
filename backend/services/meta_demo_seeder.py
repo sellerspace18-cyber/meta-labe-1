@@ -218,12 +218,13 @@ def _insight_rows(
             ("ad", ads[index]),
         ):
             is_zero_case = index == 1
+            is_waste_case = index == 1 and level == "campaign"
             raw = {
                 "account_id": account["ad_account_id"].removeprefix("act_"),
                 "date_start": today,
                 "date_stop": today,
                 "account_currency": account["currency"],
-                "spend": 0 if is_zero_case else 42.5,
+                "spend": 12 if is_waste_case else 0 if is_zero_case else 42.5,
                 "impressions": 0 if is_zero_case else 1500,
                 "reach": 0 if is_zero_case else 1100,
                 "clicks": 0 if is_zero_case else 30,

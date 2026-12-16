@@ -1,13 +1,15 @@
 """Contracts for Meta hierarchy query and demo operations."""
 
+from datetime import date
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 MetaEnvironment = Literal["production", "sandbox", "demo"]
 MetaEntityLevel = Literal["account", "campaign", "adset", "ad"]
+MetaSyncStatus = Literal["synced", "failed", "skipped"]
 
 
 class MetaHierarchySummary(BaseModel):
@@ -26,3 +28,52 @@ class MetaDemoSeedResponse(BaseModel):
 class MetaDemoResetResponse(BaseModel):
     environment: Literal["demo"] = "demo"
     deleted_rows: int
+
+
+class MetaHierarchySyncRequest(BaseModel):
+    environment: MetaEnvironment = "production"
+    business_ids: list[str] | None = None
+    provider_id: int | None = Field(default=None, ge=1)
+    date_preset: str = Field(default="last_7d", min_length=1, max_length=32)
+    levels: list[MetaEntityLevel] | None = None
+
+
+class MetaHierarchySyncBusinessResult(BaseModel):
+    business_id: str | None
+    status: MetaSyncStatus
+    message: str | None = None
+    counts: dict[str, int] = Field(default_factory=dict)
+
+
+class MetaHierarchySyncResponse(BaseModel):
+    environment: MetaEnvironment
+    businesses: list[MetaHierarchySyncBusinessResult]
+    synced: int
+    failed: int
+    skipped: int
+
+
+class MetaPerformanceRow(BaseModel):
+    business_id: str | None
+    ad_account_id: str | None
+    entity_level: MetaEntityLevel
+    entity_id: str
+    currency: str | None
+    date_start: date
+    date_stop: date
+    spend: int | float | None
+    impressions: int | float | None
+    reach: int | float | None
+    clicks: int | float | None
+    messaging_conversations_started: int | float | None
+    purchases: int | float | None
+    link_clicks: int | float | None
+    leads: int | float | None
+    cost_per_message: int | float | None
+    cost_per_purchase: int | float | None
+
+
+class MetaAnalyticsDiagnosticsResponse(BaseModel):
+    environment: MetaEnvironment
+    alerts: list[dict[str, Any]]
+    alert_count: int
