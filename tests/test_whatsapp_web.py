@@ -317,6 +317,60 @@ def test_customer_name_is_not_cleared_by_empty_analysis(monkeypatch) -> None:
     assert result["extracted_name"] == "Sara"
 
 
+def test_update_customer_route_passes_only_provided_fields(monkeypatch) -> None:
+    updates: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "update_customer",
+        lambda phone, fields: updates.append((phone, fields))
+        or {"phone_number": phone, **fields},
+    )
+
+    response = TestClient(app).patch(
+        "/api/whatsapp-web/customers/15551234567",
+        json={"extracted_name": "Sara", "anomaly_flag": False},
+    )
+
+    assert response.status_code == 200
+    assert updates == [(
+        "15551234567",
+        {"extracted_name": "Sara", "anomaly_flag": False},
+    )]
+    assert response.json()["extracted_name"] == "Sara"
+
+
+def test_delete_customer_route_deletes_thread(monkeypatch) -> None:
+    deleted: list[str] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "delete_customer",
+        lambda phone: deleted.append(phone) or True,
+    )
+
+    response = TestClient(app).delete(
+        "/api/whatsapp-web/customers/15551234567",
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True}
+    assert deleted == ["15551234567"]
+
+
+def test_delete_message_route_deletes_single_message(monkeypatch) -> None:
+    deleted: list[int] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "delete_message",
+        lambda message_id: deleted.append(message_id) or True,
+    )
+
+    response = TestClient(app).delete("/api/whatsapp-web/messages/42")
+
+    assert response.status_code == 200
+    assert response.json() == {"deleted": True}
+    assert deleted == [42]
+
+
 def test_deepseek_failure_does_not_drop_inbound(monkeypatch) -> None:
     monkeypatch.setattr(whatsapp_web_router.config, "reload_config", lambda: None)
     monkeypatch.setattr(whatsapp_web_router.config, "WA_BRIDGE_SECRET", "")

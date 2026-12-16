@@ -8,6 +8,8 @@ import config
 from backend.services.sync_service import EmergencyStopError
 from database.repo import get_system_state
 from database.whatsapp_web_repo import (
+    delete_customer_thread as delete_customer_thread_record,
+    delete_message as delete_message_record,
     get_customer_profile,
     get_latest_inbound_message,
     get_reply_draft,
@@ -15,6 +17,7 @@ from database.whatsapp_web_repo import (
     list_customer_drafts,
     list_customer_messages,
     list_customer_profiles,
+    update_customer_profile_manual,
     update_reply_draft,
     upsert_customer_profile,
     upsert_session,
@@ -140,7 +143,7 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
 def analyze_customer(phone_number: str) -> dict[str, Any]:
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
-        raise ValueError("Phone number must contain 7 to 15 digits.")
+        raise ValueError("Phone number must contain 6 to 20 digits.")
     message = get_latest_inbound_message(phone_number)
     if message is None:
         raise LookupError("Latest inbound message was not found.")
@@ -217,6 +220,24 @@ def customer_thread(phone_number: str) -> dict[str, Any]:
         "messages": list_customer_messages(phone_number),
         "drafts": list_customer_drafts(phone_number),
     }
+
+
+def update_customer(phone_number: str, fields: dict[str, Any]) -> dict[str, Any] | None:
+    phone_number = str(phone_number).strip().lstrip("+")
+    if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
+        raise ValueError("Phone number must contain 6 to 20 digits.")
+    return update_customer_profile_manual(phone_number, fields)
+
+
+def delete_customer(phone_number: str) -> bool:
+    phone_number = str(phone_number).strip().lstrip("+")
+    if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
+        raise ValueError("Phone number must contain 7 to 15 digits.")
+    return delete_customer_thread_record(phone_number)
+
+
+def delete_message(message_id: int) -> bool:
+    return delete_message_record(message_id)
 
 
 def send_message(values: dict[str, Any]) -> dict[str, Any]:

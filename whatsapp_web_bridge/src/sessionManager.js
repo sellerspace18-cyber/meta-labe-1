@@ -128,6 +128,7 @@ async function connectSession(sessionId) {
         updateStatus(sessionId, session, 'QR_READY', qr);
       }
       if (connection === 'open') {
+        session.last_error = null;
         updateStatus(sessionId, session, 'CONNECTED', null);
       }
       if (connection === 'close') {
@@ -225,7 +226,7 @@ async function forwardInboundMessage(sessionId, message) {
     return;
   }
 
-  let phoneJid = key.remoteJidAlt;
+  let phoneJid = key.remoteJidAlt || key.participantAlt;
   if (!phoneJid && conversationId.endsWith('@lid')) {
     try {
       phoneJid = await sessions.get(sessionId)?.socket?.signalRepository?.lidMapping?.getPNForLID?.(conversationId);

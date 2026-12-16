@@ -204,6 +204,25 @@ class WhatsAppWebSendRequest(BaseModel):
         return cleaned
 
 
+class WhatsAppWebCustomerUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    extracted_name: str | None = Field(default=None, max_length=255)
+    last_product: str | None = Field(default=None, max_length=255)
+    last_intent: str | None = Field(default=None, max_length=255)
+    last_tone: str | None = Field(default=None, max_length=64)
+    anomaly_flag: bool | None = None
+    anomaly_reason: str | None = Field(default=None, max_length=2000)
+
+    @model_validator(mode="after")
+    def update_must_include_a_field(self) -> "WhatsAppWebCustomerUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one customer field must be provided.")
+        if "anomaly_flag" in self.model_fields_set and self.anomaly_flag is None:
+            raise ValueError("Anomaly flag must be true or false.")
+        return self
+
+
 class WhatsAppWebDraftApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

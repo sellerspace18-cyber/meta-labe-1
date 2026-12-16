@@ -3,10 +3,11 @@
 import hmac
 from typing import Any
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
 
 import config
 from backend.schemas import (
+    WhatsAppWebCustomerUpdate,
     WhatsAppWebDraftApproveRequest,
     WhatsAppWebSendRequest,
     WhatsAppWebWebhookRequest,
@@ -65,6 +66,34 @@ def get_customer_thread(phone_number: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Customer was not found.") from None
 
 
+@router.patch("/customers/{phone_number}", dependencies=[Depends(require_auth)])
+def update_customer(
+    phone_number: str,
+    request: WhatsAppWebCustomerUpdate,
+) -> dict[str, Any]:
+    try:
+        customer = whatsapp_web_service.update_customer(
+            phone_number,
+            request.model_dump(exclude_unset=True),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    if customer is None:
+        raise HTTPException(status_code=404, detail="Customer was not found.")
+    return customer
+
+
+@router.delete("/customers/{phone_number}", dependencies=[Depends(require_auth)])
+def delete_customer(phone_number: str) -> dict[str, bool]:
+    try:
+        deleted = whatsapp_web_service.delete_customer(phone_number)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+    if not deleted:
+        raise HTTPException(status_code=404, detail="Customer was not found.")
+    return {"deleted": True}
+
+
 @router.post("/customers/{phone_number}/analyze", dependencies=[Depends(require_auth)])
 def analyze_customer(phone_number: str) -> dict[str, Any]:
     try:
@@ -73,6 +102,13 @@ def analyze_customer(phone_number: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Latest inbound message was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.delete("/messages/{message_id}", dependencies=[Depends(require_auth)])
+def delete_message(message_id: int = Path(..., ge=1)) -> dict[str, bool]:
+    if not whatsapp_web_service.delete_message(message_id):
+        raise HTTPException(status_code=404, detail="Message was not found.")
+    return {"deleted": True}
 
 
 @router.post(

@@ -141,8 +141,16 @@ def upsert_customer_profile(
 def list_customer_profiles(*, limit: int = 200) -> list[dict[str, Any]]:
     return run_query(
         """
-        SELECT * FROM wa_customer_profiles
-        ORDER BY last_message_at DESC, phone_number ASC
+        SELECT profiles.*,
+               COALESCE(pending.pending_drafts_count, 0) AS pending_drafts_count
+        FROM wa_customer_profiles AS profiles
+        LEFT JOIN (
+            SELECT phone_number, COUNT(*) AS pending_drafts_count
+            FROM wa_reply_drafts
+            WHERE status IN ('PENDING_APPROVAL', 'EDITED')
+            GROUP BY phone_number
+        ) AS pending ON pending.phone_number = profiles.phone_number
+        ORDER BY profiles.last_message_at DESC, profiles.phone_number ASC
         LIMIT %s
         """,
         (max(1, min(int(limit), 1000)),),
@@ -155,6 +163,56 @@ def get_customer_profile(phone_number: str) -> dict[str, Any] | None:
         (phone_number,),
     )
     return rows[0] if rows else None
+
+
+def update_customer_profile_manual(
+    phone_number: str,
+    fields: dict[str, Any],
+) -> dict[str, Any] | None:
+    allowed_fields = {
+        "extracted_name",
+        "last_product",
+        "last_intent",
+        "last_tone",
+        "anomaly_flag",
+        "anomaly_reason",
+    }
+    if not fields or not fields.keys() <= allowed_fields:
+        raise ValueError("Customer profile contains an unsupported field.")
+
+    assignments = ", ".join(f"`{field}` = %s" for field in fields)
+    run_query(
+        f"""
+        UPDATE wa_customer_profiles
+        SET {assignments}, updated_at = %s
+        WHERE phone_number = %s
+        """,
+        (*fields.values(), _now(), phone_number),
+        fetch=False,
+    )
+    return get_customer_profile(phone_number)
+
+
+def delete_customer_thread(phone_number: str) -> bool:
+    def operation(cursor: Any) -> bool:
+        deleted = False
+        for table in ("wa_reply_drafts", "wa_messages", "wa_customer_profiles"):
+            cursor.execute(
+                f"DELETE FROM {table} WHERE phone_number = %s",
+                (phone_number,),
+            )
+            deleted = deleted or cursor.rowcount > 0
+        return deleted
+
+    return run_transaction(operation)
+
+
+def delete_message(message_id: int) -> bool:
+    def operation(cursor: Any) -> bool:
+        cursor.execute("DELETE FROM wa_messages WHERE id = %s", (message_id,))
+        return cursor.rowcount > 0
+
+    return run_transaction(operation)
 
 
 def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
