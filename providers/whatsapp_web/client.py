@@ -11,6 +11,7 @@ import config
 from logger import ErrorCode, log_error
 
 REQUEST_TIMEOUT_SEC = 15
+_HTTP_SESSION = requests.Session()
 
 
 class WhatsAppWebBridgeError(RuntimeError):
@@ -41,7 +42,7 @@ def _request(method: str, path: str, *, payload: dict[str, Any] | None = None) -
     if config.WA_BRIDGE_SECRET:
         headers["X-Bridge-Secret"] = config.WA_BRIDGE_SECRET
     try:
-        response = requests.request(
+        response = _HTTP_SESSION.request(
             method,
             f"{base_url}{path}",
             headers=headers,
@@ -52,8 +53,23 @@ def _request(method: str, path: str, *, payload: dict[str, Any] | None = None) -
         raise WhatsAppWebBridgeError("WhatsApp Web bridge request failed.") from None
 
     if not response.ok:
+        message = f"WhatsApp Web bridge returned HTTP {response.status_code}."
+        error_code = None
+        try:
+            error_response = response.json()
+        except ValueError:
+            error_response = None
+        if isinstance(error_response, dict):
+            error_code = error_response.get("error_code")
+            bridge_message = error_response.get("message")
+            if isinstance(bridge_message, str) and bridge_message.strip():
+                message = bridge_message.strip()
+        if error_code == "SEND_COOLDOWN":
+            message = f"WhatsApp Web send cooldown: {message}"
+        elif error_code == "SESSION_BANNED":
+            message = f"WhatsApp Web session is banned or forbidden: {message}"
         raise WhatsAppWebBridgeError(
-            f"WhatsApp Web bridge returned HTTP {response.status_code}.",
+            message,
             status_code=response.status_code,
         )
     try:
@@ -95,7 +111,7 @@ def fetch_bridge_media(filename: str) -> tuple[bytes, str]:
     if config.WA_BRIDGE_SECRET:
         headers["X-Bridge-Secret"] = config.WA_BRIDGE_SECRET
     try:
-        response = requests.get(
+        response = _HTTP_SESSION.get(
             f"{base_url}/media/{quote(filename, safe='')}",
             headers=headers,
             timeout=REQUEST_TIMEOUT_SEC,
@@ -103,8 +119,17 @@ def fetch_bridge_media(filename: str) -> tuple[bytes, str]:
     except requests.RequestException:
         raise WhatsAppWebBridgeError("WhatsApp Web bridge media request failed.") from None
     if not response.ok:
+        message = f"WhatsApp Web bridge returned HTTP {response.status_code}."
+        try:
+            error_response = response.json()
+        except ValueError:
+            error_response = None
+        if isinstance(error_response, dict):
+            bridge_message = error_response.get("message")
+            if isinstance(bridge_message, str) and bridge_message.strip():
+                message = bridge_message.strip()
         raise WhatsAppWebBridgeError(
-            f"WhatsApp Web bridge returned HTTP {response.status_code}.",
+            message,
             status_code=response.status_code,
         )
     return response.content, response.headers.get("Content-Type", "application/octet-stream")

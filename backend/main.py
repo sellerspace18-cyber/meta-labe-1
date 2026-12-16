@@ -174,7 +174,7 @@ async def whatsapp_web_bridge_error_handler(
     error_code = ErrorCode(error.error_code)
     log_error(error_code, "backend.whatsapp_web", error)
     return JSONResponse(
-        status_code=502,
+        status_code=error.status_code if error.status_code in {409, 429} else 502,
         content=_error_response(
             request,
             error_code,
@@ -250,12 +250,18 @@ async def validation_error_handler(request: Request, __: RequestValidationError)
 async def http_error_handler(request: Request, error: StarletteHTTPException) -> JSONResponse:
     error_code = ErrorCode.CONFIG_ERR if error.status_code < 500 else ErrorCode.INTERNAL_ERR
     log_error(error_code, "backend", "API request failed.")
+    message = (
+        str(error.detail)
+        if error.status_code == 429
+        and request.url.path.startswith("/api/whatsapp-web")
+        else "API request failed."
+    )
     return JSONResponse(
         status_code=error.status_code,
         content=_error_response(
             request,
             error_code,
-            "API request failed.",
+            message,
             _request_layer(request),
         ),
         headers=error.headers,

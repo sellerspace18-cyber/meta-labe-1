@@ -82,6 +82,58 @@ def _migrate_whatsapp_media_columns(cursor: Any) -> None:
             )
 
 
+def _column_exists(cursor: Any, table: str, column: str) -> bool:
+    cursor.execute(
+        """
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = %s AND table_name = %s
+          AND column_name = %s
+        LIMIT 1
+        """,
+        (config.MYSQL_DATABASE, table, column),
+    )
+    return cursor.fetchone() is not None
+
+
+def _migrate_whatsapp_session_columns(cursor: Any) -> None:
+    if not _column_exists(cursor, "wa_web_sessions", "display_name"):
+        cursor.execute(
+            "ALTER TABLE `wa_web_sessions` "
+            "ADD COLUMN `display_name` VARCHAR(100) NULL"
+        )
+
+    if not _column_exists(cursor, "wa_customer_profiles", "session_id"):
+        cursor.execute(
+            "ALTER TABLE `wa_customer_profiles` "
+            "ADD COLUMN `session_id` VARCHAR(64) NOT NULL DEFAULT 'wa_main'"
+        )
+        cursor.execute(
+            """
+            UPDATE wa_customer_profiles
+            SET session_id = COALESCE(NULLIF(last_session_id, ''), 'wa_main')
+            """
+        )
+
+    cursor.execute(
+        """
+        SELECT column_name
+        FROM information_schema.statistics
+        WHERE table_schema = %s AND table_name = %s AND index_name = 'PRIMARY'
+        ORDER BY seq_in_index
+        """,
+        (config.MYSQL_DATABASE, "wa_customer_profiles"),
+    )
+    primary_key = [str(row[0]) for row in cursor.fetchall()]
+    if primary_key == ["phone_number"] or not primary_key:
+        cursor.execute(
+            "ALTER TABLE `wa_customer_profiles` DROP PRIMARY KEY, "
+            "ADD PRIMARY KEY (`session_id`, `phone_number`)"
+            if primary_key
+            else "ALTER TABLE `wa_customer_profiles` "
+                 "ADD PRIMARY KEY (`session_id`, `phone_number`)"
+        )
+
+
 def _initialize_database() -> None:
     try:
         config.reload_config()
@@ -126,6 +178,8 @@ def _initialize_database() -> None:
                 cursor.execute(specification["create_sql"])
                 if table == "wa_messages":
                     _migrate_whatsapp_media_columns(cursor)
+                if table == "wa_customer_profiles":
+                    _migrate_whatsapp_session_columns(cursor)
                 added_columns = specification.get("add_columns", {})
                 modified_columns = specification.get("modify_columns", {})
                 index_migrations = specification.get("index_migrations", {})

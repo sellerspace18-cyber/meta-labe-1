@@ -13,6 +13,7 @@ from backend.schemas import (
     WhatsAppWebCustomerUpdate,
     WhatsAppWebDraftApproveRequest,
     WhatsAppWebSendRequest,
+    WhatsAppWebSessionUpdate,
     WhatsAppWebWebhookRequest,
 )
 from backend.services import whatsapp_web as whatsapp_web_service
@@ -82,17 +83,34 @@ def logout_session(session_id: str) -> dict[str, Any]:
     return whatsapp_web_service.logout_session(session_id)
 
 
+@router.patch("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+def update_session(
+    session_id: str,
+    request: WhatsAppWebSessionUpdate,
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.rename_session(session_id, request.display_name)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
 @router.get("/customers", dependencies=[Depends(require_auth)])
 def list_customers(
+    session_id: str = Query(..., min_length=2, max_length=40),
     limit: int = Query(default=200, ge=1, le=1000),
 ) -> list[dict[str, Any]]:
-    return whatsapp_web_service.customers(limit=limit)
+    return whatsapp_web_service.customers(session_id, limit=limit)
 
 
 @router.get("/customers/{phone_number}/thread", dependencies=[Depends(require_auth)])
-def get_customer_thread(phone_number: str) -> dict[str, Any]:
+def get_customer_thread(
+    phone_number: str,
+    session_id: str = Query(..., min_length=2, max_length=40),
+) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.customer_thread(phone_number)
+        return whatsapp_web_service.customer_thread(session_id, phone_number)
     except LookupError:
         raise HTTPException(status_code=404, detail="Customer was not found.") from None
 
@@ -101,9 +119,11 @@ def get_customer_thread(phone_number: str) -> dict[str, Any]:
 def update_customer(
     phone_number: str,
     request: WhatsAppWebCustomerUpdate,
+    session_id: str = Query(..., min_length=2, max_length=40),
 ) -> dict[str, Any]:
     try:
         customer = whatsapp_web_service.update_customer(
+            session_id,
             phone_number,
             request.model_dump(exclude_unset=True),
         )
@@ -115,9 +135,12 @@ def update_customer(
 
 
 @router.delete("/customers/{phone_number}", dependencies=[Depends(require_auth)])
-def delete_customer(phone_number: str) -> dict[str, bool]:
+def delete_customer(
+    phone_number: str,
+    session_id: str = Query(..., min_length=2, max_length=40),
+) -> dict[str, bool]:
     try:
-        deleted = whatsapp_web_service.delete_customer(phone_number)
+        deleted = whatsapp_web_service.delete_customer(session_id, phone_number)
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     if not deleted:
@@ -126,9 +149,12 @@ def delete_customer(phone_number: str) -> dict[str, bool]:
 
 
 @router.post("/customers/{phone_number}/analyze", dependencies=[Depends(require_auth)])
-def analyze_customer(phone_number: str) -> dict[str, Any]:
+def analyze_customer(
+    phone_number: str,
+    session_id: str = Query(..., min_length=2, max_length=40),
+) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.analyze_customer(phone_number)
+        return whatsapp_web_service.analyze_customer(session_id, phone_number)
     except LookupError:
         raise HTTPException(status_code=404, detail="Latest inbound message was not found.") from None
     except ValueError as error:
@@ -136,8 +162,11 @@ def analyze_customer(phone_number: str) -> dict[str, Any]:
 
 
 @router.delete("/messages/{message_id}", dependencies=[Depends(require_auth)])
-def delete_message(message_id: int = Path(..., ge=1)) -> dict[str, bool]:
-    if not whatsapp_web_service.delete_message(message_id):
+def delete_message(
+    message_id: int = Path(..., ge=1),
+    session_id: str = Query(..., min_length=2, max_length=40),
+) -> dict[str, bool]:
+    if not whatsapp_web_service.delete_message(session_id, message_id):
         raise HTTPException(status_code=404, detail="Message was not found.")
     return {"deleted": True}
 
@@ -148,27 +177,32 @@ def delete_message(message_id: int = Path(..., ge=1)) -> dict[str, bool]:
 )
 def approve_draft(
     draft_id: int,
-    request: WhatsAppWebDraftApproveRequest | None = None,
+    request: WhatsAppWebDraftApproveRequest,
 ) -> dict[str, Any]:
     try:
         return whatsapp_web_service.approve_draft(
             draft_id,
-            request.edited_text if request else None,
-            request.session_id if request else None,
+            request.session_id,
+            request.edited_text,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
+    except whatsapp_web_service.WhatsAppSendRateLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from None
 
 
 @router.post(
     "/drafts/{draft_id}/discard",
     dependencies=[Depends(require_auth)],
 )
-def discard_draft(draft_id: int) -> dict[str, Any]:
+def discard_draft(
+    draft_id: int,
+    session_id: str = Query(..., min_length=2, max_length=40),
+) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.discard_draft(draft_id)
+        return whatsapp_web_service.discard_draft(draft_id, session_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
     except ValueError as error:
@@ -177,9 +211,10 @@ def discard_draft(draft_id: int) -> dict[str, Any]:
 
 @router.post("/messages/send", dependencies=[Depends(require_auth)])
 def send_message(request: WhatsAppWebSendRequest) -> dict[str, Any]:
-    return whatsapp_web_service.send_message(
-        request.model_dump(exclude_none=True)
-    )
+    try:
+        return whatsapp_web_service.send_message(request.model_dump(exclude_none=True))
+    except whatsapp_web_service.WhatsAppSendRateLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from None
 
 
 @router.get("/media/{filename}", dependencies=[Depends(require_auth)])
@@ -224,3 +259,5 @@ async def send_media(
         )
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
+    except whatsapp_web_service.WhatsAppSendRateLimitError as error:
+        raise HTTPException(status_code=429, detail=str(error)) from None

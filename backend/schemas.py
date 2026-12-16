@@ -226,11 +226,17 @@ class WhatsAppWebCustomerUpdate(BaseModel):
         return self
 
 
+class WhatsAppWebSessionUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    display_name: str | None = Field(default=None, max_length=100)
+
+
 class WhatsAppWebDraftApproveRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     edited_text: str | None = Field(default=None, max_length=2000)
-    session_id: str | None = Field(default=None, min_length=2, max_length=40)
+    session_id: str = Field(min_length=2, max_length=40)
 
     @field_validator("edited_text")
     @classmethod

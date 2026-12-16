@@ -75,9 +75,9 @@ def analyze_inbound_message(
             )
             return None
 
-        profile = get_customer_profile(phone_number)
-        thread = list_customer_messages(phone_number, limit=15)
-        style_examples = list_recent_style_examples(limit=5)
+        profile = get_customer_profile(session_id, phone_number)
+        thread = list_customer_messages(session_id, phone_number, limit=15)
+        style_examples = list_recent_style_examples(session_id, limit=5)
 
         system_prompt = (
             "You are a concise WhatsApp conversation analyst. Return ONLY strict JSON "
@@ -111,6 +111,7 @@ def analyze_inbound_message(
         result = _parse_result(content)
 
         update_message_analysis(
+            session_id,
             inbound_message_id,
             result["product"],
             result["intent"],
@@ -119,6 +120,7 @@ def analyze_inbound_message(
             result["anomaly_reason"],
         )
         update_customer_analysis(
+            session_id,
             phone_number,
             result["extracted_name"],
             result["product"],

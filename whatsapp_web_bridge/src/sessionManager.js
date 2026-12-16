@@ -14,7 +14,9 @@ import { config } from './config.js';
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const sessions = new Map();
 const sessionIdPattern = /^[a-zA-Z0-9_-]{2,40}$/;
-const reconnectDelayMs = 5000;
+const reconnectDelaysMs = [5000, 15000, 30000, 60000];
+const maxReconnectAttempts = 5;
+const sendCooldownMs = 2000;
 const mediaExtensions = {
   'image/jpeg': 'jpg',
   'image/png': 'png',
@@ -45,7 +47,10 @@ function getOrCreateSession(sessionId) {
       socket: null,
       reconnectTimer: null,
       generation: 0,
-      loggingOut: false
+      loggingOut: false,
+      reconnectAttempts: 0,
+      phone_number: null,
+      lastSendAt: 0
     });
   }
   return sessions.get(sessionId);
@@ -85,25 +90,35 @@ function updateStatus(sessionId, session, status, qr = session.qr) {
       event_type: 'session_status',
       session_id: sessionId,
       status,
-      last_error: session.last_error
+      last_error: session.last_error,
+      phone_number: session.phone_number
     });
   }
 }
 
 function scheduleReconnect(sessionId, session) {
-  if (session.reconnectTimer || session.loggingOut) {
+  if (session.reconnectTimer || session.loggingOut || session.reconnectAttempts >= maxReconnectAttempts) {
     return;
   }
+  const attempt = ++session.reconnectAttempts;
+  const delay = reconnectDelaysMs[Math.min(attempt - 1, reconnectDelaysMs.length - 1)];
   session.reconnectTimer = setTimeout(() => {
     session.reconnectTimer = null;
     connectSession(sessionId).catch(() => {
       logger.error({ session_id: sessionId }, 'WhatsApp session reconnect failed');
     });
-  }, reconnectDelayMs);
+  }, delay);
 }
 
 async function connectSession(sessionId, forceReconnect = false) {
   const session = getOrCreateSession(sessionId);
+  if (forceReconnect) {
+    session.reconnectAttempts = 0;
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+    }
+  }
   if (session.status === 'CONNECTED' && forceReconnect && session.socket) {
     const previousSocket = session.socket;
     session.socket = null;
@@ -158,7 +173,9 @@ async function connectSession(sessionId, forceReconnect = false) {
         updateStatus(sessionId, session, 'QR_READY', qr);
       }
       if (connection === 'open') {
+        session.phone_number = socket.user?.id?.split(':')[0]?.split('@')[0] || null;
         session.last_error = null;
+        session.reconnectAttempts = 0;
         updateStatus(sessionId, session, 'CONNECTED', null);
       }
       if (connection === 'close') {
@@ -166,15 +183,16 @@ async function connectSession(sessionId, forceReconnect = false) {
         const statusCode = lastDisconnect?.error?.output?.statusCode;
         const errorMessage = lastDisconnect?.error?.message || 'Unknown disconnect';
         session.last_error = errorMessage;
-        logger.warn(
-          { session_id: sessionId, statusCode, error: errorMessage },
-          'WhatsApp session closed'
-        );
         if (session.loggingOut) {
           return;
         }
 
         if (statusCode === DisconnectReason.loggedOut) {
+          logger.warn(
+            { session_id: sessionId, statusCode, error: errorMessage },
+            'WhatsApp session logged out; automatic reconnect stopped'
+          );
+          session.last_error = errorMessage;
           updateStatus(sessionId, session, 'LOGGED_OUT', null);
           void rm(path.join(config.sessionsDir, sessionId), { recursive: true, force: true }).catch(() => {
             logger.error({ session_id: sessionId }, 'Unable to clear logged-out WhatsApp credentials');
@@ -182,6 +200,39 @@ async function connectSession(sessionId, forceReconnect = false) {
           return;
         }
 
+        if (statusCode === 403) {
+          logger.warn(
+            { session_id: sessionId, statusCode, error: errorMessage },
+            'WhatsApp session is banned or forbidden; automatic reconnect stopped'
+          );
+          session.last_error = errorMessage;
+          updateStatus(sessionId, session, 'BANNED', null);
+          return;
+        }
+
+        if (statusCode === DisconnectReason.connectionReplaced || statusCode === 440) {
+          logger.warn(
+            { session_id: sessionId, statusCode, error: errorMessage },
+            'WhatsApp session was replaced; automatic reconnect stopped'
+          );
+          session.last_error = errorMessage;
+          updateStatus(sessionId, session, 'REPLACED', null);
+          return;
+        }
+
+        logger.warn(
+          { session_id: sessionId, statusCode, error: errorMessage },
+          'WhatsApp session closed'
+        );
+        session.last_error = errorMessage;
+        if (session.reconnectAttempts >= maxReconnectAttempts) {
+          updateStatus(sessionId, session, 'DISCONNECTED', null);
+          logger.warn(
+            { session_id: sessionId, attempts: session.reconnectAttempts },
+            'WhatsApp reconnect limit reached; automatic reconnect stopped'
+          );
+          return;
+        }
         updateStatus(sessionId, session, 'DISCONNECTED', null);
         scheduleReconnect(sessionId, session);
       }
@@ -200,7 +251,11 @@ async function connectSession(sessionId, forceReconnect = false) {
     if (session.socket === socket) {
       session.socket = null;
     }
+    session.last_error = error instanceof Error ? error.message : 'Unable to connect WhatsApp session';
     updateStatus(sessionId, session, 'DISCONNECTED', null);
+    if (!session.loggingOut) {
+      scheduleReconnect(sessionId, session);
+    }
     throw error;
   }
 
@@ -367,28 +422,63 @@ export async function sendMessage(sessionId, phoneNumber, text, media = {}) {
 
   const session = getOrCreateSession(sessionId);
   if (session.status !== 'CONNECTED' || !session.socket) {
-    throw new Error('WhatsApp session is not connected');
+    const error = new Error(
+      session.status === 'BANNED'
+        ? 'WhatsApp session is banned or forbidden'
+        : 'WhatsApp session is not connected'
+    );
+    error.code = session.status === 'BANNED' ? 'SESSION_BANNED' : 'SESSION_NOT_CONNECTED';
+    throw error;
   }
+  let content;
+  let buffer;
+  let mimeType = '';
+  if (!mediaType) {
+    content = { text: text.trim() };
+  } else {
+    if (typeof media.mediaBase64 !== 'string' || !media.mediaBase64) {
+      throw new Error('media_base64 must contain encoded media');
+    }
+    buffer = Buffer.from(media.mediaBase64, 'base64');
+    if (!buffer.length || buffer.toString('base64') !== media.mediaBase64) {
+      throw new Error('media_base64 must contain encoded media');
+    }
+    mimeType = typeof media.mimeType === 'string' ? media.mimeType : '';
+    if (!mimeType.startsWith(`${mediaType}/`)) {
+      throw new Error('mime_type must match media_type');
+    }
+    content = mediaType === 'image'
+      ? { image: buffer, caption: String(media.caption || '') }
+      : { audio: buffer, mimetype: mimeType, ptt: true };
+  }
+  const now = Date.now();
+  if (now - session.lastSendAt < sendCooldownMs) {
+    const error = new Error('WhatsApp send cooldown: wait at least 2 seconds between sends.');
+    error.code = 'SEND_COOLDOWN';
+    throw error;
+  }
+  session.lastSendAt = now;
 
   const jid = `${phoneNumber.replace(/^\+/, '')}@s.whatsapp.net`;
+  try {
+    await session.socket.sendPresenceUpdate('composing', jid);
+  } catch {
+    logger.debug({ session_id: sessionId }, 'Unable to send WhatsApp composing presence');
+  }
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  let result;
+  try {
+    result = await session.socket.sendMessage(jid, content);
+  } finally {
+    try {
+      await session.socket.sendPresenceUpdate('paused', jid);
+    } catch {
+      logger.debug({ session_id: sessionId }, 'Unable to send WhatsApp paused presence');
+    }
+  }
   if (!mediaType) {
-    return session.socket.sendMessage(jid, { text: text.trim() });
+    return result;
   }
-  if (typeof media.mediaBase64 !== 'string' || !media.mediaBase64) {
-    throw new Error('media_base64 must contain encoded media');
-  }
-  const buffer = Buffer.from(media.mediaBase64, 'base64');
-  if (!buffer.length || buffer.toString('base64') !== media.mediaBase64) {
-    throw new Error('media_base64 must contain encoded media');
-  }
-  const mimeType = typeof media.mimeType === 'string' ? media.mimeType : '';
-  if (!mimeType.startsWith(`${mediaType}/`)) {
-    throw new Error('mime_type must match media_type');
-  }
-  const content = mediaType === 'image'
-    ? { image: buffer, caption: String(media.caption || '') }
-    : { audio: buffer, mimetype: mimeType, ptt: true };
-  const result = await session.socket.sendMessage(jid, content);
   const extension = mediaExtensions[mimeType] || (mediaType === 'image' ? 'jpg' : 'ogg');
   const safeMessageId = String(result?.key?.id || randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
   const mediaFilename = `${sessionId}_${safeMessageId}.${extension}`;
@@ -418,7 +508,6 @@ export async function logoutSession(sessionId) {
   }
   updateStatus(sessionId, session, 'LOGGED_OUT', null);
   const result = getSessionStatus(sessionId);
-  sessions.delete(sessionId);
   return result;
 }
 
@@ -428,7 +517,8 @@ export function getSessionStatus(sessionId) {
     session_id: sessionId,
     status: session.status,
     qr: session.qr,
-    last_error: session.last_error
+    last_error: session.last_error,
+    phone_number: session.phone_number
   };
 }
 

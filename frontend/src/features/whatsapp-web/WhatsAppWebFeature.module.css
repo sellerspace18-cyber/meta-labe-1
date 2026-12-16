@@ -1,6 +1,6 @@
 .addSession {
   display: grid;
-  grid-template-columns: minmax(180px, 1fr) auto;
+  grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) auto;
   align-items: end;
   gap: 9px;
   margin-bottom: 14px;
@@ -18,6 +18,12 @@
   border: 1px solid var(--border-soft);
   border-radius: 10px;
   background: rgba(25, 38, 49, .48);
+  cursor: pointer;
+}
+
+.activeSession {
+  border-color: rgba(133, 214, 195, .55);
+  background: var(--accent-soft);
 }
 
 .sessionCardHeader {
@@ -27,6 +33,53 @@
   justify-content: space-between;
   gap: 8px;
   overflow-wrap: anywhere;
+}
+
+.sessionIdentity {
+  display: grid;
+  min-width: 0;
+  gap: 5px;
+  overflow-wrap: anywhere;
+}
+
+.sessionId {
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.renameForm {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.renameForm input {
+  min-width: 100px;
+  max-width: 150px;
+}
+
+.renameForm :global(.button),
+.renameButton {
+  min-height: 24px;
+  padding: 4px 7px;
+  font-size: 8px;
+}
+
+.renameButton {
+  width: fit-content;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.unreadDot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e5bf76;
+  box-shadow: 0 0 0 3px rgba(229, 191, 118, .14);
 }
 
 .sessionActions {
@@ -329,6 +382,13 @@
 .replyBox form {
   display: grid;
   gap: 9px;
+}
+
+.replyActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
 }
 
 .field {

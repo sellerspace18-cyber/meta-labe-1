@@ -2,6 +2,8 @@ export type WhatsAppSessionStatus =
   | "CONNECTED"
   | "DISCONNECTED"
   | "LOGGED_OUT"
+  | "BANNED"
+  | "REPLACED"
   | "QR_READY"
   | "STARTING"
   | "ERROR"
@@ -12,6 +14,8 @@ export interface WhatsAppSession {
   status: WhatsAppSessionStatus;
   qr: string | null;
   last_error: string | null;
+  phone_number: string | null;
+  display_name: string | null;
 }
 
 export type WhatsAppSessionsResponse = WhatsAppSession[];
@@ -21,6 +25,7 @@ export interface WhatsAppSessionRequest {
 }
 
 export interface WhatsAppCustomerProfile {
+  session_id: string;
   phone_number: string;
   extracted_name: string | null;
   last_product: string | null;
@@ -64,6 +69,7 @@ export interface WhatsAppThreadResponse {
 }
 
 export interface WhatsAppAnalyzeRequest {
+  session_id: string;
   phone_number: string;
 }
 

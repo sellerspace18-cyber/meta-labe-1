@@ -89,10 +89,19 @@ app.post('/messages/send', async (request, response) => {
     });
   } catch (error) {
     const invalidInput = /must /.test(error.message);
-    const notConnected = error.message === 'WhatsApp session is not connected';
-    response.status(invalidInput ? 400 : notConnected ? 409 : 500).json({
-      error_code: invalidInput ? 'INVALID_MESSAGE' : notConnected ? 'SESSION_NOT_CONNECTED' : 'MESSAGE_SEND_ERR',
-      message: invalidInput || notConnected ? error.message : 'Unable to send message'
+    const cooldown = error.code === 'SEND_COOLDOWN';
+    const sessionState = error.code === 'SESSION_BANNED' || error.code === 'SESSION_NOT_CONNECTED';
+    response.status(cooldown ? 429 : invalidInput ? 400 : sessionState ? 409 : 500).json({
+      error_code: cooldown
+        ? 'SEND_COOLDOWN'
+        : error.code === 'SESSION_BANNED'
+          ? 'SESSION_BANNED'
+          : invalidInput
+            ? 'INVALID_MESSAGE'
+            : sessionState
+              ? 'SESSION_NOT_CONNECTED'
+              : 'MESSAGE_SEND_ERR',
+      message: cooldown || invalidInput || sessionState ? error.message : 'Unable to send message'
     });
   }
 });

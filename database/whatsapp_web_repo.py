@@ -1,6 +1,6 @@
 """MySQL repository for channel-agnostic WhatsApp Web conversations."""
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from database.database import run_query, run_transaction
@@ -9,7 +9,7 @@ from logger import ErrorCode, log_error
 
 
 _PROFILE_FIELDS = {
-    "extracted_name",
+    "session_id", "extracted_name",
     "last_channel_type",
     "last_session_id",
     "last_product",
@@ -42,21 +42,23 @@ def upsert_session(
     status: str,
     *,
     phone_number: str | None = None,
+    display_name: str | None = None,
     last_error: str | None = None,
 ) -> dict[str, Any]:
     updated_at = _now()
     run_query(
         """
         INSERT INTO wa_web_sessions
-            (session_id, status, phone_number, last_error, updated_at)
-        VALUES (%s, %s, %s, %s, %s)
+            (session_id, status, phone_number, display_name, last_error, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE
             status = VALUES(status),
             phone_number = COALESCE(VALUES(phone_number), phone_number),
+            display_name = COALESCE(VALUES(display_name), display_name),
             last_error = VALUES(last_error),
             updated_at = VALUES(updated_at)
         """,
-        (session_id, status, phone_number, last_error, updated_at),
+        (session_id, status, phone_number, display_name, last_error, updated_at),
         fetch=False,
     )
     rows = run_query(
@@ -67,6 +69,7 @@ def upsert_session(
         "session_id": session_id,
         "status": status,
         "phone_number": phone_number,
+        "display_name": display_name,
         "last_error": last_error,
         "updated_at": updated_at,
     }
@@ -86,7 +89,24 @@ def get_session(session_id: str) -> dict[str, Any] | None:
     return rows[0] if rows else None
 
 
+def update_session_display_name(
+    session_id: str,
+    display_name: str | None,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_web_sessions
+        SET display_name = %s, updated_at = %s
+        WHERE session_id = %s
+        """,
+        (display_name, _now(), session_id),
+        fetch=False,
+    )
+    return get_session(session_id)
+
+
 def upsert_customer_profile(
+    session_id: str,
     phone_number: str,
     values: dict[str, Any] | None = None,
     *,
@@ -98,6 +118,7 @@ def upsert_customer_profile(
         raise ValueError("Customer profile contains an unsupported field.")
 
     fields = {
+        "session_id": session_id,
         "phone_number": phone_number,
         "last_channel_type": supplied.get("last_channel_type", "whatsapp_web"),
         "total_messages": 1 if increment_messages else 0,
@@ -105,6 +126,8 @@ def upsert_customer_profile(
         "updated_at": _now(),
     }
     fields.update(supplied)
+    fields["session_id"] = session_id
+    fields["phone_number"] = phone_number
     columns = list(fields)
     placeholders = ", ".join(["%s"] * len(columns))
     column_sql = ", ".join(f"`{column}`" for column in columns)
@@ -113,7 +136,7 @@ def upsert_customer_profile(
         "`updated_at` = VALUES(`updated_at`)",
     ]
     for column in columns:
-        if column in {"phone_number", "created_at", "total_messages"}:
+        if column in {"session_id", "phone_number", "created_at", "total_messages"}:
             continue
         if column in {"last_message_at", "last_session_id", "extracted_name",
                       "last_product", "last_intent", "last_tone", "anomaly_reason"}:
@@ -133,40 +156,57 @@ def upsert_customer_profile(
         fetch=False,
     )
     rows = run_query(
-        "SELECT * FROM wa_customer_profiles WHERE phone_number = %s LIMIT 1",
-        (phone_number,),
+        """
+        SELECT * FROM wa_customer_profiles
+        WHERE session_id = %s AND phone_number = %s LIMIT 1
+        """,
+        (session_id, phone_number),
     )
     return rows[0] if rows else None
 
 
-def list_customer_profiles(*, limit: int = 200) -> list[dict[str, Any]]:
+def list_customer_profiles(
+    session_id: str | None = None,
+    *,
+    limit: int = 200,
+) -> list[dict[str, Any]]:
+    session_filter = "WHERE profiles.session_id = %s" if session_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, max(1, min(int(limit), 1000))) if session_id is not None else (
+        max(1, min(int(limit), 1000)),
+    )
     return run_query(
-        """
+        f"""
         SELECT profiles.*,
                COALESCE(pending.pending_drafts_count, 0) AS pending_drafts_count
         FROM wa_customer_profiles AS profiles
         LEFT JOIN (
-            SELECT phone_number, COUNT(*) AS pending_drafts_count
+            SELECT session_id, phone_number, COUNT(*) AS pending_drafts_count
             FROM wa_reply_drafts
             WHERE status IN ('PENDING_APPROVAL', 'EDITED')
-            GROUP BY phone_number
-        ) AS pending ON pending.phone_number = profiles.phone_number
+            GROUP BY session_id, phone_number
+        ) AS pending ON pending.session_id = profiles.session_id
+                    AND pending.phone_number = profiles.phone_number
+        {session_filter}
         ORDER BY profiles.last_message_at DESC, profiles.phone_number ASC
         LIMIT %s
         """,
-        (max(1, min(int(limit), 1000)),),
+        parameters,
     )
 
 
-def get_customer_profile(phone_number: str) -> dict[str, Any] | None:
+def get_customer_profile(session_id: str, phone_number: str) -> dict[str, Any] | None:
     rows = run_query(
-        "SELECT * FROM wa_customer_profiles WHERE phone_number = %s LIMIT 1",
-        (phone_number,),
+        """
+        SELECT * FROM wa_customer_profiles
+        WHERE session_id = %s AND phone_number = %s LIMIT 1
+        """,
+        (session_id, phone_number),
     )
     return rows[0] if rows else None
 
 
 def update_customer_profile_manual(
+    session_id: str,
     phone_number: str,
     fields: dict[str, Any],
 ) -> dict[str, Any] | None:
@@ -186,21 +226,21 @@ def update_customer_profile_manual(
         f"""
         UPDATE wa_customer_profiles
         SET {assignments}, updated_at = %s
-        WHERE phone_number = %s
+        WHERE session_id = %s AND phone_number = %s
         """,
-        (*fields.values(), _now(), phone_number),
+        (*fields.values(), _now(), session_id, phone_number),
         fetch=False,
     )
-    return get_customer_profile(phone_number)
+    return get_customer_profile(session_id, phone_number)
 
 
-def delete_customer_thread(phone_number: str) -> bool:
+def delete_customer_thread(session_id: str, phone_number: str) -> bool:
     def operation(cursor: Any) -> bool:
         deleted = False
         for table in ("wa_reply_drafts", "wa_messages", "wa_customer_profiles"):
             cursor.execute(
-                f"DELETE FROM {table} WHERE phone_number = %s",
-                (phone_number,),
+                f"DELETE FROM {table} WHERE session_id = %s AND phone_number = %s",
+                (session_id, phone_number),
             )
             deleted = deleted or cursor.rowcount > 0
         return deleted
@@ -208,9 +248,12 @@ def delete_customer_thread(phone_number: str) -> bool:
     return run_transaction(operation)
 
 
-def delete_message(message_id: int) -> bool:
+def delete_message(session_id: str, message_id: int) -> bool:
     def operation(cursor: Any) -> bool:
-        cursor.execute("DELETE FROM wa_messages WHERE id = %s", (message_id,))
+        cursor.execute(
+            "DELETE FROM wa_messages WHERE session_id = %s AND id = %s",
+            (session_id, message_id),
+        )
         return cursor.rowcount > 0
 
     return run_transaction(operation)
@@ -270,33 +313,42 @@ def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     return run_transaction(operation)
 
 
-def list_customer_messages(phone_number: str, *, limit: int = 500) -> list[dict[str, Any]]:
+def list_customer_messages(
+    session_id: str,
+    phone_number: str,
+    *,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
     rows = run_query(
         """
         SELECT * FROM wa_messages
-        WHERE phone_number = %s
+        WHERE session_id = %s AND phone_number = %s
         ORDER BY message_timestamp DESC, id DESC
         LIMIT %s
         """,
-        (phone_number, max(1, min(int(limit), 2000))),
+        (session_id, phone_number, max(1, min(int(limit), 2000))),
     )
     return list(reversed(rows))
 
 
-def get_latest_inbound_message(phone_number: str) -> dict[str, Any] | None:
+def get_latest_inbound_message(
+    session_id: str,
+    phone_number: str,
+) -> dict[str, Any] | None:
     rows = run_query(
         """
         SELECT * FROM wa_messages
-        WHERE phone_number = %s AND direction = 'INBOUND'
+        WHERE session_id = %s AND phone_number = %s AND direction = 'INBOUND'
         ORDER BY message_timestamp DESC, id DESC
         LIMIT 1
         """,
-        (phone_number,),
+        (session_id, phone_number),
     )
     return rows[0] if rows else None
 
 
 def update_message_analysis(
+    session_id: str,
     message_id: int,
     product: str | None,
     intent: str | None,
@@ -312,7 +364,7 @@ def update_message_analysis(
             extracted_tone = %s,
             anomaly_flag = %s,
             anomaly_reason = %s
-        WHERE id = %s
+        WHERE session_id = %s AND id = %s
         """,
         (
             product,
@@ -320,18 +372,20 @@ def update_message_analysis(
             tone,
             bool(anomaly_flag),
             anomaly_reason,
+            session_id,
             message_id,
         ),
         fetch=False,
     )
     rows = run_query(
-        "SELECT * FROM wa_messages WHERE id = %s LIMIT 1",
-        (message_id,),
+        "SELECT * FROM wa_messages WHERE session_id = %s AND id = %s LIMIT 1",
+        (session_id, message_id),
     )
     return rows[0] if rows else None
 
 
 def update_customer_analysis(
+    session_id: str,
     phone_number: str,
     extracted_name: str | None,
     product: str | None,
@@ -353,7 +407,7 @@ def update_customer_analysis(
             anomaly_flag = %s,
             anomaly_reason = %s,
             updated_at = %s
-        WHERE phone_number = %s
+        WHERE session_id = %s AND phone_number = %s
         """,
         (
             extracted_name,
@@ -365,12 +419,14 @@ def update_customer_analysis(
             bool(anomaly_flag),
             anomaly_reason,
             _now(),
+            session_id,
             phone_number,
         ),
         fetch=False,
     )
-    if get_customer_profile(phone_number) is None:
+    if get_customer_profile(session_id, phone_number) is None:
         upsert_customer_profile(
+            session_id,
             phone_number,
             {
                 "extracted_name": extracted_name,
@@ -381,22 +437,25 @@ def update_customer_analysis(
                 "anomaly_reason": anomaly_reason,
             },
         )
-    return get_customer_profile(phone_number)
+    return get_customer_profile(session_id, phone_number)
 
 
-def list_recent_style_examples(limit: int = 5) -> list[dict[str, Any]]:
+def list_recent_style_examples(
+    session_id: str,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
     rows = run_query(
         """
         SELECT original_draft, final_sent
         FROM wa_reply_drafts
-        WHERE status = 'APPROVED_SENT'
+        WHERE session_id = %s AND status = 'APPROVED_SENT'
           AND final_sent IS NOT NULL
         ORDER BY CASE WHEN edited_draft IS NOT NULL THEN 0 ELSE 1 END,
                  created_at DESC,
                  id DESC
         LIMIT %s
         """,
-        (max(1, min(int(limit), 20)),),
+        (session_id, max(1, min(int(limit), 20))),
     )
     return [
         {
@@ -431,16 +490,17 @@ def create_reply_draft(draft: dict[str, Any]) -> dict[str, Any]:
     return run_transaction(operation)
 
 
-def get_reply_draft(draft_id: int) -> dict[str, Any] | None:
+def get_reply_draft(draft_id: int, session_id: str) -> dict[str, Any] | None:
     rows = run_query(
-        "SELECT * FROM wa_reply_drafts WHERE id = %s LIMIT 1",
-        (draft_id,),
+        "SELECT * FROM wa_reply_drafts WHERE session_id = %s AND id = %s LIMIT 1",
+        (session_id, draft_id),
     )
     return rows[0] if rows else None
 
 
 def update_reply_draft(
     draft_id: int,
+    session_id: str,
     *,
     status: str,
     edited_draft: str | None = None,
@@ -453,21 +513,40 @@ def update_reply_draft(
             edited_draft = COALESCE(%s, edited_draft),
             final_sent = COALESCE(%s, final_sent),
             updated_at = %s
-        WHERE id = %s
+        WHERE session_id = %s AND id = %s
         """,
-        (status, edited_draft, final_sent, _now(), draft_id),
+        (status, edited_draft, final_sent, _now(), session_id, draft_id),
         fetch=False,
     )
-    return get_reply_draft(draft_id)
+    return get_reply_draft(draft_id, session_id)
 
 
-def list_customer_drafts(phone_number: str, *, limit: int = 100) -> list[dict[str, Any]]:
+def list_customer_drafts(
+    session_id: str,
+    phone_number: str,
+    *,
+    limit: int = 100,
+) -> list[dict[str, Any]]:
     return run_query(
         """
         SELECT * FROM wa_reply_drafts
-        WHERE phone_number = %s
+        WHERE session_id = %s AND phone_number = %s
         ORDER BY created_at DESC, id DESC
         LIMIT %s
         """,
-        (phone_number, max(1, min(int(limit), 500))),
+        (session_id, phone_number, max(1, min(int(limit), 500))),
     )
+
+
+def count_recent_outbound_messages(session_id: str, minutes: int = 60) -> int:
+    since = _now() - timedelta(minutes=max(1, int(minutes)))
+    rows = run_query(
+        """
+        SELECT COUNT(*) AS message_count
+        FROM wa_messages
+        WHERE session_id = %s AND direction = 'OUTBOUND'
+          AND message_timestamp >= %s
+        """,
+        (session_id, since),
+    )
+    return int(rows[0]["message_count"]) if rows else 0

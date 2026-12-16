@@ -466,20 +466,23 @@ TABLES: dict[str, dict[str, Any]] = {
                 session_id VARCHAR(64) NOT NULL PRIMARY KEY,
                 status VARCHAR(32) NOT NULL,
                 phone_number VARCHAR(32) NULL,
+                display_name VARCHAR(100) NULL,
                 last_error TEXT NULL,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     ON UPDATE CURRENT_TIMESTAMP
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "session_id", "status", "phone_number", "last_error", "updated_at",
+            "session_id", "status", "phone_number", "display_name",
+            "last_error", "updated_at",
         ),
         "primary_key": ("session_id",),
     },
     "wa_customer_profiles": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_customer_profiles (
-                phone_number VARCHAR(32) NOT NULL PRIMARY KEY,
+                session_id VARCHAR(64) NOT NULL,
+                phone_number VARCHAR(32) NOT NULL,
                 extracted_name VARCHAR(255) NULL,
                 last_channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
                 last_session_id VARCHAR(64) NULL,
@@ -493,16 +496,17 @@ TABLES: dict[str, dict[str, Any]] = {
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (session_id, phone_number),
                 INDEX idx_wa_customer_profiles_updated (updated_at)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "phone_number", "extracted_name", "last_channel_type",
+            "session_id", "phone_number", "extracted_name", "last_channel_type",
             "last_session_id", "last_product", "last_intent", "last_tone",
             "anomaly_flag", "anomaly_reason", "total_messages",
             "last_message_at", "created_at", "updated_at",
         ),
-        "primary_key": ("phone_number",),
+        "primary_key": ("session_id", "phone_number"),
     },
     "wa_messages": {
         "create_sql": """
