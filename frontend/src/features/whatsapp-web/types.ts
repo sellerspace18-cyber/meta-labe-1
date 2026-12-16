@@ -14,9 +14,7 @@ export interface WhatsAppSession {
   last_error: string | null;
 }
 
-export interface WhatsAppSessionsResponse {
-  sessions: WhatsAppSession[];
-}
+export type WhatsAppSessionsResponse = WhatsAppSession[];
 
 export interface WhatsAppSessionRequest {
   session_id: string;
@@ -32,30 +30,29 @@ export interface WhatsAppCustomer {
   total_messages: number;
 }
 
-export interface WhatsAppCustomersResponse {
-  customers: WhatsAppCustomer[];
-}
+export type WhatsAppCustomersResponse = WhatsAppCustomer[];
 
 export interface WhatsAppMessage {
   id: number | string;
   direction: "INBOUND" | "OUTBOUND";
-  body: string | null;
-  created_at: string;
-  analysis_tags?: string[] | null;
-  last_product?: string | null;
-  last_intent?: string | null;
-  last_tone?: string | null;
+  text: string;
+  message_timestamp: string;
+  extracted_product?: string | null;
+  extracted_intent?: string | null;
+  extracted_tone?: string | null;
 }
 
 export interface WhatsAppDraft {
   id: number | string;
   original_draft: string | null;
+  edited_draft?: string | null;
+  status: string;
 }
 
 export interface WhatsAppThreadResponse {
   customer: WhatsAppCustomer;
   messages: WhatsAppMessage[];
-  pending_draft: WhatsAppDraft | null;
+  drafts: WhatsAppDraft[];
 }
 
 export interface WhatsAppAnalyzeRequest {

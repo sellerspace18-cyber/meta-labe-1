@@ -16,7 +16,9 @@ function sessionQuery(sessionId: string) {
 }
 
 export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
-  return baseRequest<WhatsAppSessionsResponse>("/api/whatsapp-web/sessions");
+  return baseRequest<unknown>("/api/whatsapp-web/sessions").then((value) =>
+    Array.isArray(value) ? value as WhatsAppSessionsResponse : [],
+  );
 }
 
 export function startWhatsAppSession(payload: WhatsAppSessionRequest): Promise<WhatsAppSession> {
@@ -38,13 +40,19 @@ export function logoutWhatsAppSession(payload: WhatsAppSessionRequest): Promise<
 }
 
 export function fetchWhatsAppCustomers(): Promise<WhatsAppCustomersResponse> {
-  return baseRequest<WhatsAppCustomersResponse>("/api/whatsapp-web/customers");
+  return baseRequest<unknown>("/api/whatsapp-web/customers").then((value) =>
+    Array.isArray(value) ? value as WhatsAppCustomersResponse : [],
+  );
 }
 
 export function fetchWhatsAppThread(phoneNumber: string): Promise<WhatsAppThreadResponse> {
   return baseRequest<WhatsAppThreadResponse>(
-    `/api/whatsapp-web/thread?phone_number=${encodeURIComponent(phoneNumber)}`,
-  );
+    `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/thread`,
+  ).then((value) => ({
+    ...value,
+    messages: Array.isArray(value.messages) ? value.messages : [],
+    drafts: Array.isArray(value.drafts) ? value.drafts : [],
+  }));
 }
 
 export function analyzeWhatsAppCustomer(payload: WhatsAppAnalyzeRequest): Promise<WhatsAppActionResponse> {

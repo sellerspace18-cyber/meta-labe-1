@@ -41,10 +41,9 @@ function sessionStatusClass(status: string) {
 
 function analysisTags(message: WhatsAppMessage) {
   const tags = [
-    ...(message.analysis_tags ?? []),
-    message.last_product ? `Product: ${message.last_product}` : "",
-    message.last_intent ? `Intent: ${message.last_intent}` : "",
-    message.last_tone ? `Tone: ${message.last_tone}` : "",
+    message.extracted_product ? `Product: ${message.extracted_product}` : "",
+    message.extracted_intent ? `Intent: ${message.extracted_intent}` : "",
+    message.extracted_tone ? `Tone: ${message.extracted_tone}` : "",
   ].filter(Boolean);
   return [...new Set(tags)];
 }
@@ -66,8 +65,15 @@ export function WhatsAppWebFeature() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
 
+  const safeSessions = Array.isArray(sessions) ? sessions : [];
+  const safeCustomers = Array.isArray(customers) ? customers : [];
+  const messages = Array.isArray(thread?.messages) ? thread.messages : [];
+  const drafts = Array.isArray(thread?.drafts) ? thread.drafts : [];
+  const pendingDraft = drafts.find((draft) => draft.status === "PENDING_APPROVAL") ?? null;
+
   const selectedCustomer = useMemo(
-    () => customers.find((customer) => customer.phone_number === selectedPhone) ?? null,
+    () => (Array.isArray(customers) ? customers : [])
+      .find((customer) => customer.phone_number === selectedPhone) ?? null,
     [customers, selectedPhone],
   );
 
@@ -77,7 +83,7 @@ export function WhatsAppWebFeature() {
       .then(([sessionResult, customerResult]) => {
         if (!active) return;
         if (sessionResult.status === "fulfilled") {
-          const rows = sessionResult.value.sessions;
+          const rows = Array.isArray(sessionResult.value) ? sessionResult.value : [];
           setSessions(rows);
           setSession(rows.find((item) => item.session_id === "wa_main") ?? null);
         } else {
@@ -87,7 +93,7 @@ export function WhatsAppWebFeature() {
         }
 
         if (customerResult.status === "fulfilled") {
-          setCustomers(customerResult.value.customers);
+          setCustomers(Array.isArray(customerResult.value) ? customerResult.value : []);
         } else {
           setError((current) => [
             current,
@@ -132,7 +138,8 @@ export function WhatsAppWebFeature() {
     try {
       const value = await fetchWhatsAppThread(phoneNumber);
       setThread(value);
-      setDraftText(value.pending_draft?.original_draft ?? "");
+      const threadDrafts = Array.isArray(value.drafts) ? value.drafts : [];
+      setDraftText(threadDrafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "");
     } catch (requestError) {
       setError(requestError instanceof Error
         ? requestError.message
@@ -149,7 +156,7 @@ export function WhatsAppWebFeature() {
       const value = await fetchWhatsAppSessionStatus(sessionId.trim());
       setSession(value);
       setSessions((current) => [
-        ...current.filter((item) => item.session_id !== value.session_id),
+        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
         value,
       ]);
       setNotice("Session status refreshed.");
@@ -168,7 +175,7 @@ export function WhatsAppWebFeature() {
       const value = await startWhatsAppSession({ session_id: sessionId.trim() });
       setSession(value);
       setSessions((current) => [
-        ...current.filter((item) => item.session_id !== value.session_id),
+        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
         value,
       ]);
     } catch (requestError) {
@@ -191,7 +198,7 @@ export function WhatsAppWebFeature() {
       const value = await logoutWhatsAppSession({ session_id: sessionId.trim() });
       setSession(value);
       setSessions((current) => [
-        ...current.filter((item) => item.session_id !== value.session_id),
+        ...(Array.isArray(current) ? current : []).filter((item) => item.session_id !== value.session_id),
         value,
       ]);
     } catch (requestError) {
@@ -206,7 +213,7 @@ export function WhatsAppWebFeature() {
     setError("");
     try {
       const value = await fetchWhatsAppCustomers();
-      setCustomers(value.customers);
+      setCustomers(Array.isArray(value) ? value : []);
       setNotice("Customer profiles refreshed.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Customer profiles could not be refreshed.");
@@ -222,7 +229,8 @@ export function WhatsAppWebFeature() {
     try {
       const value = await fetchWhatsAppThread(selectedPhone);
       setThread(value);
-      setDraftText(value.pending_draft?.original_draft ?? "");
+      const threadDrafts = Array.isArray(value.drafts) ? value.drafts : [];
+      setDraftText(threadDrafts.find((draft) => draft.status === "PENDING_APPROVAL")?.original_draft ?? "");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "The conversation could not be refreshed.");
     } finally {
@@ -247,12 +255,12 @@ export function WhatsAppWebFeature() {
   }
 
   async function approveDraft() {
-    if (!thread?.pending_draft) return;
+    if (!pendingDraft) return;
     setWorking("approve");
     setError("");
     setNotice("");
     try {
-      await approveWhatsAppDraft(thread.pending_draft.id, { draft: draftText });
+      await approveWhatsAppDraft(pendingDraft.id, { draft: draftText });
       setNotice("Draft approved and sent.");
       await Promise.all([refreshThread(), refreshCustomers()]);
     } catch (requestError) {
@@ -263,12 +271,12 @@ export function WhatsAppWebFeature() {
   }
 
   async function discardDraft() {
-    if (!thread?.pending_draft) return;
+    if (!pendingDraft) return;
     setWorking("discard");
     setError("");
     setNotice("");
     try {
-      await discardWhatsAppDraft(thread.pending_draft.id);
+      await discardWhatsAppDraft(pendingDraft.id);
       setNotice("Draft discarded.");
       await refreshThread();
     } catch (requestError) {
@@ -319,7 +327,7 @@ export function WhatsAppWebFeature() {
               onChange={(event) => {
                 setSessionId(event.target.value);
                 setLogoutConfirmation(false);
-                setSession(sessions.find((item) => item.session_id === event.target.value) ?? null);
+                setSession(safeSessions.find((item) => item.session_id === event.target.value) ?? null);
               }}
               placeholder="wa_main"
             />
@@ -366,11 +374,11 @@ export function WhatsAppWebFeature() {
         >
           {loading ? (
             <EmptyState>Loading stored customer profiles…</EmptyState>
-          ) : customers.length === 0 ? (
+          ) : safeCustomers.length === 0 ? (
             <EmptyState>No stored customer profiles.</EmptyState>
           ) : (
             <div className={styles.customerList}>
-              {customers.map((customer) => (
+              {safeCustomers.map((customer) => (
                 <button
                   className={`${styles.customerButton} ${selectedPhone === customer.phone_number ? styles.selectedCustomer : ""}`}
                   key={customer.phone_number}
@@ -420,16 +428,16 @@ export function WhatsAppWebFeature() {
               ) : (
                 <>
                   <div className={styles.messages} aria-live="polite">
-                    {(thread?.messages ?? []).map((message) => (
+                    {messages.map((message) => (
                       <article
                         key={message.id}
                         className={`${styles.message} ${message.direction === "OUTBOUND" ? styles.outbound : ""}`}
                       >
                         <div className={styles.messageHeader}>
                           <strong>{message.direction}</strong>
-                          <time dateTime={message.created_at}>{formatTime(message.created_at)}</time>
+                          <time dateTime={message.message_timestamp}>{formatTime(message.message_timestamp)}</time>
                         </div>
-                        <p>{missingValue(message.body)}</p>
+                        <p>{missingValue(message.text)}</p>
                         {analysisTags(message).length > 0 && (
                           <div className={styles.tags}>
                             {analysisTags(message).map((tag) => <span className={styles.tag} key={tag}>{tag}</span>)}
@@ -437,10 +445,10 @@ export function WhatsAppWebFeature() {
                         )}
                       </article>
                     ))}
-                    {thread && thread.messages.length === 0 && <EmptyState>No stored messages in this conversation.</EmptyState>}
+                    {thread && messages.length === 0 && <EmptyState>No stored messages in this conversation.</EmptyState>}
                   </div>
 
-                  {thread?.pending_draft && (
+                  {pendingDraft && (
                     <section className={styles.draftCard} aria-label="Pending draft approval">
                       <h3>Pending Draft Approval</h3>
                       <label className={`field ${styles.field}`}>
