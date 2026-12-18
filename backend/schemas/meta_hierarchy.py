@@ -10,6 +10,11 @@ from pydantic import BaseModel, Field
 MetaEnvironment = Literal["production", "sandbox", "demo"]
 MetaEntityLevel = Literal["account", "campaign", "adset", "ad"]
 MetaSyncStatus = Literal["synced", "failed", "skipped"]
+MetaNodeType = Literal[
+    "profile", "business", "ad_account", "page",
+    "campaign", "adset", "ad", "creative",
+]
+MetaExtractionStatus = Literal["ok", "partial", "blocked", "failed"]
 
 
 class MetaHierarchySummary(BaseModel):
@@ -51,6 +56,24 @@ class MetaHierarchySyncResponse(BaseModel):
     synced: int
     failed: int
     skipped: int
+
+
+class MetaTreeExtractRequest(BaseModel):
+    node_type: MetaNodeType
+    target_id: str | int | None = None
+    provider_id: int | None = Field(default=None, ge=1)
+    environment: MetaEnvironment = "production"
+    include_children: bool = False
+    include_insights: bool = False
+    date_preset: str = Field(default="last_7d", min_length=1, max_length=32)
+
+
+class MetaTreeExtractionResponse(BaseModel):
+    status: MetaExtractionStatus
+    counts: dict[str, int]
+    data: dict[str, Any] | None = None
+    extracted_node: dict[str, Any] | None = None
+    errors: list[dict[str, Any]]
 
 
 class MetaPerformanceRow(BaseModel):

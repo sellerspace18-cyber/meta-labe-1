@@ -1,5 +1,6 @@
 """Focused tests for Meta hierarchy synchronization and analytics."""
 
+import json
 from typing import Any
 
 import pytest
@@ -196,6 +197,65 @@ def test_seeded_performance_separates_currency_and_entity_levels(
     assert len(seeded_demo["meta_insights_daily"]) == 16
 
 
+def test_performance_never_sums_reach_and_preserves_computable_values(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_10",
+            "entity_level": "campaign",
+            "entity_id": "campaign-one",
+            "currency": "USD",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "reach": 10,
+        },
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_10",
+            "entity_level": "campaign",
+            "entity_id": "campaign-one",
+            "currency": "USD",
+            "date_start": "2026-12-01",
+            "date_stop": "2026-12-01",
+            "reach": 12,
+        },
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_10",
+            "entity_level": "campaign",
+            "entity_id": "campaign-one",
+            "currency": "USD",
+            "date_start": "2026-12-02",
+            "date_stop": "2026-12-02",
+            "reach": 0,
+        },
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_10",
+            "entity_level": "campaign",
+            "entity_id": "campaign-one",
+            "currency": "USD",
+            "date_start": "2026-12-03",
+            "date_stop": "2026-12-03",
+            "reach": None,
+        },
+    ]
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_insights",
+        lambda *_args, **_kwargs: rows,
+    )
+
+    result = meta_analytics.get_performance_breakdown(
+        "demo",
+        entity_level="campaign",
+    )
+
+    assert [row["reach"] for row in result] == [None, 0, None]
+
+
 def test_seeded_diagnostics_detect_waste_rollup_and_currency_issues(
     seeded_demo: dict[str, list[dict[str, Any]]],
 ) -> None:
@@ -258,8 +318,57 @@ def test_hierarchy_reader_routes_each_paginated_request_through_gateway(
 
     assert [row["id"] for row in businesses] == ["business-one", "business-two"]
     assert len(gateway_calls) == len(http_calls) == 2
+    assert http_calls[0]["url"].endswith("/v26.0/me/businesses")
     assert all(call["provider_key"] == "meta_ads" for call in gateway_calls)
     assert http_calls[1]["params"]["after"] == "cursor-two"
+
+
+def test_v26_defaults_provider_override_and_includes_archived_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    default_credentials = meta_hierarchy_sync._credentials_from_registry({
+        "variables": {"META_ADS_TOKEN": "test-token"},
+    })
+    override_credentials = meta_hierarchy_sync._credentials_from_registry({
+        "variables": {
+            "META_ADS_TOKEN": "test-token",
+            "META_API_VERSION": "v25.0",
+        },
+    })
+    assert default_credentials["api_version"] == "v26.0"
+    assert override_credentials["api_version"] == "v25.0"
+
+    requests_seen: list[dict[str, Any]] = []
+
+    class Response:
+        status_code = 200
+        ok = True
+
+        def json(self) -> dict[str, Any]:
+            return {"data": []}
+
+    def fake_get(url: str, **kwargs: Any) -> Response:
+        requests_seen.append({"url": url, **kwargs})
+        return Response()
+
+    monkeypatch.setattr(hierarchy_client.requests, "get", fake_get)
+    graph = hierarchy_client.MetaHierarchyGraphClient("test-token", lambda **kw: kw["fn"]())
+    graph.fetch_campaigns("act_10")
+    graph.fetch_adsets("act_10")
+    graph.fetch_ads("act_10")
+
+    assert all("/v26.0/" in request["url"] for request in requests_seen)
+    assert [request["url"].split("/v26.0/")[-1] for request in requests_seen] == [
+        "act_10/campaigns",
+        "act_10/adsets",
+        "act_10/ads",
+    ]
+    for request in requests_seen:
+        filters = json.loads(request["params"]["filtering"])
+        statuses = filters[0]["value"]
+        assert "ARCHIVED" in statuses
+        assert "DELETED" in statuses
+        assert "effective_status" in request["params"]["fields"]
 
 
 def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
@@ -293,8 +402,8 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
                     "id": "act_10",
                     "name": "Account",
                     "account_status": 1,
-                    "amount_spent": 0,
-                    "balance": None,
+                    "amount_spent": 1234,
+                    "balance": 500,
                     "currency": "USD",
                 }],
             })
@@ -303,7 +412,7 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
                 "data": [{
                     "id": "campaign-one",
                     "name": "Campaign One",
-                    "daily_budget": 0,
+                    "daily_budget": 2500,
                     "status": "ACTIVE",
                 }],
             })
@@ -312,7 +421,8 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
                 "data": [{
                     "id": "adset-one",
                     "name": "Ad Set One",
-                    "daily_budget": 0,
+                    "daily_budget": 3000,
+                    "campaign_id": "campaign-one",
                     "targeting": {},
                 }],
             })
@@ -334,7 +444,7 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
                 "date_start": "2026-12-01",
                 "date_stop": "2026-12-01",
                 "account_currency": "USD",
-                "spend": "0",
+                "spend": "12.34",
                 "impressions": "0",
                 "reach": "0",
                 "clicks": "0",
@@ -385,15 +495,116 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
         "insights": 4,
     }
     account = stored["meta_ad_accounts"][0]
-    assert account["amount_spent"] == 0
-    assert account["balance"] is None
+    assert account["amount_spent"] == 12.34
+    assert account["balance"] == 5
     assert account["raw_json"]["id"] == "act_10"
-    assert stored["meta_campaigns"][0]["daily_budget"] == 0
+    assert account["raw_json"]["amount_spent"] == 1234
+    assert stored["meta_campaigns"][0]["daily_budget"] == 25
+    assert stored["meta_campaigns"][0]["raw_json"]["daily_budget"] == 2500
+    assert stored["meta_adsets"][0]["daily_budget"] == 30
     assert stored["meta_ads"][0]["raw_json"]["creative"]["id"] == "creative-one"
     insight = stored["meta_insights_daily"][0]
-    assert insight["spend"] == "0"
+    assert insight["spend"] == "12.34"
     assert insight["actions_json"] == []
     assert insight["raw_json"]["cost_per_action_type"] == []
+
+
+def test_sync_fetches_each_account_edge_once_and_keeps_insights_on_lookup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: dict[str, list[dict[str, Any]]] = {}
+    _capture_upserts(monkeypatch, stored)
+    calls: dict[str, dict[str, int]] = {}
+    errors: list[str] = []
+
+    class FakeClient:
+        def _called(self, method: str, account_id: str) -> None:
+            per_account = calls.setdefault(account_id, {})
+            per_account[method] = per_account.get(method, 0) + 1
+
+        def fetch_business(self, business_id: str) -> dict[str, Any]:
+            return {"id": business_id, "name": business_id}
+
+        def fetch_pages(self, _business_id: str) -> list[dict[str, Any]]:
+            return []
+
+        def fetch_ad_accounts(self, _business_id: str) -> list[dict[str, Any]]:
+            return [
+                {"id": "act_10", "currency": "USD"},
+                {"id": "act_20", "currency": "USD"},
+            ]
+
+        def fetch_campaigns(self, account_id: str) -> list[dict[str, Any]]:
+            self._called("campaigns", account_id)
+            if account_id == "act_10":
+                raise RuntimeError("campaign edge unavailable")
+            return [{"id": "campaign-20", "account_id": "act_20"}]
+
+        def fetch_adsets(self, account_id: str) -> list[dict[str, Any]]:
+            self._called("adsets", account_id)
+            return [{
+                "id": f"adset-{account_id}",
+                "campaign_id": "campaign-20" if account_id == "act_20" else "campaign-10",
+                "account_id": account_id,
+            }]
+
+        def fetch_ads(self, account_id: str) -> list[dict[str, Any]]:
+            self._called("ads", account_id)
+            return []
+
+        def fetch_insights(
+            self,
+            account_id: str,
+            _level: str,
+            _date_preset: str,
+        ) -> list[dict[str, Any]]:
+            return [{
+                "ad_id": f"missing-{account_id}",
+                "account_id": account_id.removeprefix("act_"),
+                "account_currency": "USD",
+                "date_start": "2026-12-01",
+                "date_stop": "2026-12-01",
+                "spend": "0",
+                "reach": "0",
+            }]
+
+        def fetch_ad(self, ad_id: str, _account_id: str) -> dict[str, Any]:
+            raise RuntimeError(f"unknown ad {ad_id}")
+
+    fake_client = FakeClient()
+    monkeypatch.setattr(meta_hierarchy_repo, "list_businesses", lambda _env: [])
+    monkeypatch.setattr(
+        meta_hierarchy_sync,
+        "_resolve_credentials",
+        lambda *_args: {
+            "provider_id": 8,
+            "access_token": "placeholder",
+            "api_version": "v26.0",
+            "app_id": "",
+        },
+    )
+    monkeypatch.setattr(meta_hierarchy_sync, "_graph_client", lambda _credentials: fake_client)
+    monkeypatch.setattr(
+        meta_hierarchy_sync,
+        "record_service_error",
+        lambda _service, operation, error: errors.append(f"{operation}: {error}"),
+    )
+
+    result = meta_hierarchy_sync.sync_meta_hierarchy(
+        business_ids=["business-one"],
+        levels=["ad"],
+    )
+
+    assert result["status"] == "partial"
+    assert result["partial"] == 1
+    assert calls == {
+        "act_10": {"campaigns": 1, "adsets": 1, "ads": 1},
+        "act_20": {"campaigns": 1, "adsets": 1, "ads": 1},
+    }
+    assert len(stored["meta_insights_daily"]) == 2
+    assert {row["reach"] for row in stored["meta_insights_daily"]} == {"0"}
+    assert any("fetch_unknown_ad" in error for error in errors)
+    assert any("fetch_campaigns" in error for error in errors)
 
 
 def test_sync_isolates_business_failures_and_records_them(
@@ -437,10 +648,10 @@ def test_sync_isolates_business_failures_and_records_them(
         business_ids=["business-bad", "business-good"],
     )
 
-    assert [row["status"] for row in result["businesses"]] == ["failed", "synced"]
-    assert result["failed"] == result["synced"] == 1
+    assert [row["status"] for row in result["businesses"]] == ["partial", "synced"]
+    assert result["partial"] == result["synced"] == 1
     assert errors == [
-        ("meta_hierarchy", "sync_business:business-bad", "simulated 429 rate limit")
+        ("meta_hierarchy", "fetch_pages:business-bad", "simulated 429 rate limit")
     ]
 
 

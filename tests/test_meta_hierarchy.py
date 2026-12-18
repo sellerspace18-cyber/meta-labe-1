@@ -58,6 +58,137 @@ def test_insight_parser_and_repository_keep_zero_distinct_from_missing(
     assert account["balance"] is None
 
 
+def test_minor_unit_conversion_uses_currency_exponents_and_preserves_nulls() -> None:
+    assert meta_hierarchy_repo.minor_to_major("1234", "USD") == 12.34
+    assert meta_hierarchy_repo.minor_to_major("1234", "MAD") == 12.34
+    assert meta_hierarchy_repo.minor_to_major("1234", "JPY") == 1234
+    assert meta_hierarchy_repo.minor_to_major("1234", "KWD") == 1.234
+    assert meta_hierarchy_repo.minor_to_major(0, "USD") == 0
+    assert meta_hierarchy_repo.minor_to_major(None, "USD") is None
+    assert meta_hierarchy_repo.minor_to_major("1234", None) is None
+
+
+def test_money_rebuild_is_dry_run_first_idempotent_and_preserves_raw_json(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = {
+        "meta_ad_accounts": [{
+            "environment": "production",
+            "ad_account_id": "act_10",
+            "business_id": "business-one",
+            "currency": "KWD",
+            "amount_spent": 99,
+            "balance": None,
+            "raw_json": {
+                "id": "act_10",
+                "currency": "KWD",
+                "amount_spent": "12345",
+                "balance": "0",
+            },
+        }],
+        "meta_campaigns": [{
+            "environment": "production",
+            "campaign_id": "campaign-one",
+            "ad_account_id": "act_10",
+            "business_id": "business-one",
+            "daily_budget": 99,
+            "lifetime_budget": None,
+            "raw_json": {
+                "id": "campaign-one",
+                "daily_budget": "1234",
+                "lifetime_budget": None,
+            },
+        }],
+        "meta_adsets": [{
+            "environment": "production",
+            "adset_id": "adset-one",
+            "campaign_id": "campaign-one",
+            "ad_account_id": "act_10",
+            "business_id": "business-one",
+            "daily_budget": None,
+            "lifetime_budget": 99,
+            "raw_json": {
+                "id": "adset-one",
+                "daily_budget": None,
+                "lifetime_budget": "1000",
+            },
+        }],
+    }
+    original_raw = {
+        table: [dict(row["raw_json"]) for row in table_rows]
+        for table, table_rows in rows.items()
+    }
+    writes: list[tuple[str, list[dict[str, Any]]]] = []
+
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_ad_accounts",
+        lambda environment: [
+            dict(row) for row in rows["meta_ad_accounts"]
+            if row["environment"] == environment
+        ],
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_campaigns",
+        lambda environment: [
+            dict(row) for row in rows["meta_campaigns"]
+            if row["environment"] == environment
+        ],
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_adsets",
+        lambda environment: [
+            dict(row) for row in rows["meta_adsets"]
+            if row["environment"] == environment
+        ],
+    )
+
+    def save(table: str, values: list[dict[str, Any]]) -> int:
+        writes.append((table, values))
+        rows[table] = [dict(value) for value in values]
+        return len(values)
+
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "upsert_ad_accounts",
+        lambda values: save("meta_ad_accounts", values),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "upsert_campaigns",
+        lambda values: save("meta_campaigns", values),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "upsert_adsets",
+        lambda values: save("meta_adsets", values),
+    )
+
+    preview = meta_hierarchy_repo.rebuild_money_fields(dry_run=True)
+    assert preview["dry_run"] is True
+    assert preview["updated"] == 3
+    assert writes == []
+
+    rebuilt = meta_hierarchy_repo.rebuild_money_fields(dry_run=False)
+    assert rebuilt["updated"] == 3
+    assert writes
+    assert rows["meta_ad_accounts"][0]["amount_spent"] == 12.345
+    assert rows["meta_ad_accounts"][0]["balance"] == 0
+    assert rows["meta_campaigns"][0]["daily_budget"] == 1.234
+    assert rows["meta_campaigns"][0]["lifetime_budget"] is None
+    assert rows["meta_adsets"][0]["daily_budget"] is None
+    assert rows["meta_adsets"][0]["lifetime_budget"] == 1
+    assert {
+        table: [row["raw_json"] for row in table_rows]
+        for table, table_rows in rows.items()
+    } == original_raw
+
+    repeated = meta_hierarchy_repo.rebuild_money_fields(dry_run=False)
+    assert repeated["updated"] == 0
+
+
 def test_natural_key_upserts_are_idempotent(monkeypatch: pytest.MonkeyPatch) -> None:
     table_rows: dict[str, dict[tuple[Any, ...], dict[str, Any]]] = {}
 

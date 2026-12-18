@@ -38,7 +38,7 @@ def _credentials_from_registry(registry: dict[str, Any]) -> dict[str, Any]:
     return {
         "provider_id": int(provider_value) if provider_value is not None else None,
         "access_token": token,
-        "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
+        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
         "app_id": str(variables.get("META_APP_ID") or ""),
     }
 
@@ -69,7 +69,7 @@ def _resolve_credentials(provider_id: int | None, environment: str) -> dict[str,
     return {
         "provider_id": provider_id,
         "access_token": token,
-        "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
+        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
         "app_id": str(variables.get("META_APP_ID") or ""),
     }
 
@@ -130,8 +130,14 @@ def _store_account(
         "account_status": (
             str(raw["account_status"]) if raw.get("account_status") is not None else None
         ),
-        "amount_spent": raw.get("amount_spent"),
-        "balance": raw.get("balance"),
+        "amount_spent": meta_hierarchy_repo.minor_to_major(
+            raw.get("amount_spent"),
+            raw.get("currency"),
+        ),
+        "balance": meta_hierarchy_repo.minor_to_major(
+            raw.get("balance"),
+            raw.get("currency"),
+        ),
         "raw_json": raw,
     })
     return {**raw, "ad_account_id": account_id}
@@ -142,6 +148,7 @@ def _store_campaign(
     business_id: str,
     account_id: str,
     raw: dict[str, Any],
+    currency: str | None,
 ) -> dict[str, Any]:
     campaign_id = _entity_id(raw, "campaign_id")
     meta_hierarchy_repo.upsert_campaigns({
@@ -153,8 +160,14 @@ def _store_campaign(
         "objective": raw.get("objective"),
         "status": raw.get("status"),
         "effective_status": raw.get("effective_status"),
-        "daily_budget": raw.get("daily_budget"),
-        "lifetime_budget": raw.get("lifetime_budget"),
+        "daily_budget": meta_hierarchy_repo.minor_to_major(
+            raw.get("daily_budget"),
+            currency,
+        ),
+        "lifetime_budget": meta_hierarchy_repo.minor_to_major(
+            raw.get("lifetime_budget"),
+            currency,
+        ),
         "buying_type": raw.get("buying_type"),
         "raw_json": raw,
     })
@@ -167,6 +180,7 @@ def _store_adset(
     account_id: str,
     campaign_id: str,
     raw: dict[str, Any],
+    currency: str | None,
 ) -> dict[str, Any]:
     adset_id = _entity_id(raw, "adset_id")
     meta_hierarchy_repo.upsert_adsets({
@@ -180,8 +194,14 @@ def _store_adset(
         "effective_status": raw.get("effective_status"),
         "optimization_goal": raw.get("optimization_goal"),
         "billing_event": raw.get("billing_event"),
-        "daily_budget": raw.get("daily_budget"),
-        "lifetime_budget": raw.get("lifetime_budget"),
+        "daily_budget": meta_hierarchy_repo.minor_to_major(
+            raw.get("daily_budget"),
+            currency,
+        ),
+        "lifetime_budget": meta_hierarchy_repo.minor_to_major(
+            raw.get("lifetime_budget"),
+            currency,
+        ),
         "targeting_json": raw.get("targeting"),
         "raw_json": raw,
     })
@@ -192,10 +212,14 @@ def _store_ad(
     environment: str,
     business_id: str,
     account_id: str,
-    campaign_id: str,
-    adset_id: str,
+    campaign_id: str | None,
+    adset_id: str | None,
     raw: dict[str, Any],
 ) -> None:
+    campaign_id = str(raw.get("campaign_id") or campaign_id or "")
+    adset_id = str(raw.get("adset_id") or adset_id or "")
+    if not campaign_id or not adset_id:
+        raise ValueError("Meta ad row is missing its campaign or ad set ID.")
     ad_id = _entity_id(raw, "ad_id")
     creative = raw.get("creative")
     if not isinstance(creative, dict):
@@ -226,7 +250,7 @@ def _sync_business(
     credentials: dict[str, Any],
     date_preset: str,
     insight_levels: tuple[str, ...],
-) -> dict[str, int]:
+) -> tuple[dict[str, int], list[str]]:
     client = _graph_client(credentials)
     known = dict(known_business or {})
     business = known.get("raw_json")
@@ -246,73 +270,195 @@ def _sync_business(
         "ads": 0,
         "insights": 0,
     }
-    pages = client.fetch_pages(business_id)
-    page_rows = []
-    for page in pages:
-        page_id = _entity_id(page, "page_id")
-        page_rows.append({
-            "environment": environment,
-            "page_id": page_id,
-            "business_id": business_id,
-            "name": page.get("name"),
-            "category": page.get("category"),
-            "fan_count": page.get("fan_count"),
-            "followers_count": page.get("followers_count"),
-            "raw_json": page,
-        })
-    if page_rows:
-        counts["pages"] = meta_hierarchy_repo.upsert_pages(page_rows)
+    failures: list[str] = []
 
-    for raw_account in client.fetch_ad_accounts(business_id):
-        account = _store_account(environment, business_id, raw_account)
+    def record_failure(operation: str, error: Exception) -> None:
+        message = sanitize_error_message(error)
+        record_service_error(
+            "meta_hierarchy",
+            f"{operation}:{business_id}",
+            error,
+        )
+        failures.append(f"{operation}: {message}")
+
+    def attempt(operation: str, action: Any) -> Any:
+        try:
+            return action()
+        except Exception as error:
+            record_failure(operation, error)
+            return None
+
+    pages = attempt("fetch_pages", lambda: client.fetch_pages(business_id))
+    if pages is not None:
+        page_rows = []
+        for page in pages:
+            try:
+                page_id = _entity_id(page, "page_id")
+                page_rows.append({
+                    "environment": environment,
+                    "page_id": page_id,
+                    "business_id": business_id,
+                    "name": page.get("name"),
+                    "category": page.get("category"),
+                    "fan_count": page.get("fan_count"),
+                    "followers_count": page.get("followers_count"),
+                    "raw_json": page,
+                })
+            except Exception as error:
+                record_failure("parse_page", error)
+        if page_rows:
+            stored_pages = attempt(
+                "store_pages",
+                lambda: meta_hierarchy_repo.upsert_pages(page_rows),
+            )
+            if stored_pages is not None:
+                counts["pages"] += stored_pages
+
+    raw_accounts = attempt(
+        "fetch_ad_accounts",
+        lambda: client.fetch_ad_accounts(business_id),
+    )
+    for raw_account in raw_accounts or []:
+        try:
+            account = _store_account(environment, business_id, raw_account)
+        except Exception as error:
+            record_failure("store_ad_account", error)
+            continue
         account_id = account["ad_account_id"]
         counts["ad_accounts"] += 1
-        campaign_records = client.fetch_campaigns(account_id)
-        for raw_campaign in campaign_records:
-            campaign = _store_campaign(
-                environment,
-                business_id,
-                account_id,
-                raw_campaign,
-            )
-            campaign_id = campaign["campaign_id"]
-            counts["campaigns"] += 1
-            for raw_adset in client.fetch_adsets(campaign_id, account_id):
+
+        campaign_records = attempt(
+            f"fetch_campaigns:{account_id}",
+            lambda: client.fetch_campaigns(account_id),
+        )
+        campaigns: dict[str, dict[str, Any]] = {}
+        for raw_campaign in campaign_records or []:
+            try:
+                campaign = _store_campaign(
+                    environment,
+                    business_id,
+                    account_id,
+                    raw_campaign,
+                    account.get("currency"),
+                )
+                campaigns[campaign["campaign_id"]] = campaign
+                counts["campaigns"] += 1
+            except Exception as error:
+                record_failure(f"store_campaign:{account_id}", error)
+
+        adset_records = attempt(
+            f"fetch_adsets:{account_id}",
+            lambda: client.fetch_adsets(account_id),
+        )
+        adsets: dict[str, dict[str, Any]] = {}
+        for raw_adset in adset_records or []:
+            try:
+                campaign_id = str(raw_adset.get("campaign_id") or "")
+                if not campaign_id and len(campaigns) == 1:
+                    campaign_id = next(iter(campaigns))
                 adset = _store_adset(
                     environment,
                     business_id,
                     account_id,
                     campaign_id,
                     raw_adset,
+                    account.get("currency"),
                 )
-                adset_id = adset["adset_id"]
+                adsets[adset["adset_id"]] = adset
                 counts["adsets"] += 1
-                for raw_ad in client.fetch_ads(adset_id, account_id):
-                    _store_ad(
-                        environment,
-                        business_id,
-                        account_id,
-                        campaign_id,
-                        adset_id,
-                        raw_ad,
-                    )
-                    counts["ads"] += 1
+            except Exception as error:
+                record_failure(f"store_adset:{account_id}", error)
+
+        ad_records = attempt(
+            f"fetch_ads:{account_id}",
+            lambda: client.fetch_ads(account_id),
+        )
+        known_ads: set[str] = set()
+        for raw_ad in ad_records or []:
+            try:
+                ad_id = _entity_id(raw_ad, "ad_id")
+                adset_id = str(raw_ad.get("adset_id") or "")
+                campaign_id = str(raw_ad.get("campaign_id") or "")
+                if not adset_id and len(adsets) == 1:
+                    adset_id = next(iter(adsets))
+                if not campaign_id and adset_id in adsets:
+                    campaign_id = str(adsets[adset_id].get("campaign_id") or "")
+                _store_ad(
+                    environment,
+                    business_id,
+                    account_id,
+                    campaign_id,
+                    adset_id,
+                    raw_ad,
+                )
+                known_ads.add(ad_id)
+                counts["ads"] += 1
+            except Exception as error:
+                record_failure(f"store_ad:{account_id}", error)
 
         for level in insight_levels:
-            insight_rows = client.fetch_insights(account_id, level, date_preset)
-            stored = [
-                meta_hierarchy.parse_meta_insight_row(
-                    raw,
-                    environment,
+            insight_rows = attempt(
+                f"fetch_insights_{level}:{account_id}",
+                lambda level=level: client.fetch_insights(
+                    account_id,
                     level,
-                    business_id=business_id,
-                    ad_account_id=account_id,
-                )
-                for raw in insight_rows
-            ]
+                    date_preset,
+                ),
+            )
+            if insight_rows is None:
+                continue
+            stored: list[dict[str, Any]] = []
+            attempted_unknown_ads: set[str] = set()
+            for raw in insight_rows:
+                if level == "ad":
+                    ad_id = str(raw.get("ad_id") or "")
+                    if (
+                        ad_id
+                        and ad_id not in known_ads
+                        and ad_id not in attempted_unknown_ads
+                    ):
+                        attempted_unknown_ads.add(ad_id)
+                        ad = attempt(
+                            f"fetch_unknown_ad:{account_id}:{ad_id}",
+                            lambda ad_id=ad_id: client.fetch_ad(ad_id, account_id),
+                        )
+                        if ad is not None:
+                            try:
+                                adset_id = str(ad.get("adset_id") or "")
+                                campaign_id = str(ad.get("campaign_id") or "")
+                                _store_ad(
+                                    environment,
+                                    business_id,
+                                    account_id,
+                                    campaign_id,
+                                    adset_id,
+                                    ad,
+                                )
+                                known_ads.add(ad_id)
+                                counts["ads"] += 1
+                            except Exception as error:
+                                record_failure(
+                                    f"store_unknown_ad:{account_id}:{ad_id}",
+                                    error,
+                                )
+                try:
+                    stored.append(meta_hierarchy.parse_meta_insight_row(
+                        raw,
+                        environment,
+                        level,
+                        business_id=business_id,
+                        ad_account_id=account_id,
+                    ))
+                except Exception as error:
+                    record_failure(f"parse_insight_{level}:{account_id}", error)
             if stored:
-                counts["insights"] += meta_hierarchy_repo.upsert_insights(stored)
-    return counts
+                upserted = attempt(
+                    f"store_insights_{level}:{account_id}",
+                    lambda: meta_hierarchy_repo.upsert_insights(stored),
+                )
+                if upserted is not None:
+                    counts["insights"] += upserted
+    return counts, failures
 
 
 def sync_meta_hierarchy(
@@ -381,7 +527,7 @@ def sync_meta_hierarchy(
         )
         try:
             credentials = _resolve_credentials(selected_provider_id, environment)
-            counts = _sync_business(
+            counts, failures = _sync_business(
                 environment,
                 business_id,
                 existing,
@@ -391,8 +537,8 @@ def sync_meta_hierarchy(
             )
             summaries.append({
                 "business_id": business_id,
-                "status": "synced",
-                "message": None,
+                "status": "partial" if failures else "synced",
+                "message": "; ".join(failures) if failures else None,
                 "counts": counts,
             })
         except Exception as error:
@@ -409,10 +555,22 @@ def sync_meta_hierarchy(
                 "counts": {},
             })
 
+    synced = sum(item["status"] == "synced" for item in summaries)
+    partial = sum(item["status"] == "partial" for item in summaries)
+    failed = sum(item["status"] == "failed" for item in summaries)
+    skipped = sum(item["status"] == "skipped" for item in summaries)
+    overall_status = (
+        "partial" if partial or (failed and synced)
+        else "failed" if failed
+        else "skipped" if skipped
+        else "synced"
+    )
     return {
         "environment": environment,
         "businesses": summaries,
-        "synced": sum(item["status"] == "synced" for item in summaries),
-        "failed": sum(item["status"] == "failed" for item in summaries),
-        "skipped": sum(item["status"] == "skipped" for item in summaries),
+        "status": overall_status,
+        "synced": synced,
+        "partial": partial,
+        "failed": failed,
+        "skipped": skipped,
     }

@@ -21,7 +21,7 @@ _ACTION_PRIORITIES = {
     "link_clicks": ("link_click",),
     "leads": ("lead", "onsite_conversion.lead_grouped"),
 }
-_METRIC_SUM_FIELDS = ("spend", "impressions", "reach", "clicks")
+_METRIC_SUM_FIELDS = ("spend", "impressions", "clicks")
 
 
 def _action_rows(value: Any, field_name: str) -> list[dict[str, Any]] | None:
@@ -167,6 +167,11 @@ def get_performance_breakdown(
         combined: dict[str, int | float | None] = {}
         for field in _METRIC_SUM_FIELDS:
             combined[field] = _aggregate_optional([row.get(field) for row in rows])
+        combined["reach"] = (
+            rows[0].get("reach")
+            if len(rows) == 1
+            else None
+        )
         for action in _ACTION_PRIORITIES:
             values = [item[action] for item in actions_values]
             combined[action] = (

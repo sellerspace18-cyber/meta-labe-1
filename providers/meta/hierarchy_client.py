@@ -1,5 +1,6 @@
 """Read-only Meta Graph API client for business hierarchy ingestion."""
 
+import json
 from collections.abc import Callable
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -30,6 +31,37 @@ _INSIGHT_FIELDS = (
     "account_currency,spend,impressions,reach,clicks,ctr,cpc,cpm,actions,"
     "cost_per_action_type"
 )
+_NODE_FIELDS = {
+    "profile": "id,name,email",
+    "business": _BUSINESS_FIELDS,
+    "ad_account": _ACCOUNT_FIELDS,
+    "page": _PAGE_FIELDS,
+    "campaign": _CAMPAIGN_FIELDS,
+    "adset": _ADSET_FIELDS,
+    "ad": _AD_FIELDS,
+    "creative": (
+        "id,name,title,body,call_to_action_type,thumbnail_url,image_url,"
+        "object_story_spec"
+    ),
+}
+_EFFECTIVE_STATUS_FILTER = json.dumps([{
+    "field": "effective_status",
+    "operator": "IN",
+    "value": [
+        "ACTIVE",
+        "PAUSED",
+        "DELETED",
+        "ARCHIVED",
+        "PENDING_REVIEW",
+        "DISAPPROVED",
+        "PREAPPROVED",
+        "PENDING_BILLING_INFO",
+        "CAMPAIGN_PAUSED",
+        "ADSET_PAUSED",
+        "IN_PROCESS",
+        "WITH_ISSUES",
+    ],
+}])
 
 
 class MetaHierarchyAPIError(RuntimeError):
@@ -41,10 +73,12 @@ class MetaHierarchyAPIError(RuntimeError):
         *,
         status_code: int | None = None,
         error_code: str | None = None,
+        meta_code: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code or "META_API_ERR"
+        self.meta_code = meta_code
 
 
 class MetaHierarchyGraphClient:
@@ -55,7 +89,7 @@ class MetaHierarchyGraphClient:
         access_token: str,
         gateway_caller: Callable[..., Any],
         *,
-        api_version: str = "v21.0",
+        api_version: str = "v26.0",
         app_id: str = "",
         base_url: str = "https://graph.facebook.com",
         max_pages: int = 100,
@@ -112,6 +146,7 @@ class MetaHierarchyGraphClient:
                 message,
                 status_code=status,
                 error_code=error_code,
+                meta_code=code or None,
             )
         return payload
 
@@ -229,23 +264,128 @@ class MetaHierarchyGraphClient:
             f"{account_id}/campaigns",
             fields=_CAMPAIGN_FIELDS,
             account_or_session=account_id,
+            params={"filtering": _EFFECTIVE_STATUS_FILTER},
             operation="meta_hierarchy_campaigns",
         )
 
-    def fetch_adsets(self, campaign_id: str, account_id: str) -> list[dict[str, Any]]:
+    def fetch_adsets(self, account_id: str) -> list[dict[str, Any]]:
         return self._get_all(
-            f"{campaign_id}/adsets",
+            f"{account_id}/adsets",
             fields=_ADSET_FIELDS,
             account_or_session=account_id,
+            params={"filtering": _EFFECTIVE_STATUS_FILTER},
             operation="meta_hierarchy_adsets",
         )
 
-    def fetch_ads(self, adset_id: str, account_id: str) -> list[dict[str, Any]]:
+    def fetch_ads(self, account_id: str) -> list[dict[str, Any]]:
         return self._get_all(
-            f"{adset_id}/ads",
+            f"{account_id}/ads",
             fields=_AD_FIELDS,
             account_or_session=account_id,
+            params={"filtering": _EFFECTIVE_STATUS_FILTER},
             operation="meta_hierarchy_ads",
+        )
+
+    def fetch_ad(self, ad_id: str, account_id: str) -> dict[str, Any]:
+        return self._request(
+            ad_id,
+            {"fields": _AD_FIELDS},
+            operation="meta_hierarchy_ad",
+            account_or_session=account_id,
+        )
+
+    def fetch_node(self, node_type: str, target_id: str | None = None) -> dict[str, Any]:
+        """Fetch one exact Graph node, with `/me` reserved for profile."""
+        if node_type not in _NODE_FIELDS:
+            raise ValueError(f"Unsupported Meta node_type: {node_type}")
+        if node_type != "profile" and (
+            target_id is None or str(target_id).strip() == ""
+        ):
+            raise ValueError(f"{node_type} target ID is required.")
+        node_id = "me" if node_type == "profile" else str(target_id).strip()
+        if node_type == "ad_account" and not node_id.startswith("act_"):
+            node_id = f"act_{node_id}"
+        return self._request(
+            node_id,
+            {"fields": _NODE_FIELDS[node_type]},
+            operation=f"meta_hierarchy_node_{node_type}",
+            account_or_session=None if node_type == "profile" else node_id,
+        )
+
+    def fetch_node_children(
+        self,
+        node_type: str,
+        target_id: str,
+        edge: str,
+        parent: dict[str, Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch one supported child edge using the same gateway wrapper."""
+        node_id = str(target_id)
+        if node_type == "ad_account" and not node_id.startswith("act_"):
+            node_id = f"act_{node_id}"
+        if node_type == "profile" and edge == "businesses":
+            return self.fetch_businesses()
+        if node_type == "business" and edge == "ad_accounts":
+            return self.fetch_ad_accounts(node_id)
+        if node_type == "business" and edge == "pages":
+            return self.fetch_pages(node_id)
+        if node_type == "ad_account":
+            if edge == "campaigns":
+                return self.fetch_campaigns(node_id)
+            if edge == "adsets":
+                return self.fetch_adsets(node_id)
+            if edge == "ads":
+                return self.fetch_ads(node_id)
+        child_field = {
+            ("campaign", "adsets"): ("adset", _ADSET_FIELDS),
+            ("campaign", "ads"): ("ad", _AD_FIELDS),
+            ("adset", "ads"): ("ad", _AD_FIELDS),
+        }.get((node_type, edge))
+        if child_field:
+            child_type, fields = child_field
+            return self._get_all(
+                f"{node_id}/{edge}",
+                fields=fields,
+                account_or_session=node_id,
+                params={"filtering": _EFFECTIVE_STATUS_FILTER},
+                operation=f"meta_hierarchy_{child_type}s",
+            )
+        if node_type == "ad" and edge == "creative":
+            creative = parent.get("creative") if isinstance(parent, dict) else None
+            creative_id = creative.get("id") if isinstance(creative, dict) else None
+            if not creative_id:
+                raise ValueError("Meta ad response did not include a creative ID.")
+            return [self.fetch_node("creative", str(creative_id))]
+        raise ValueError(f"Unsupported Meta child edge: {node_type}.{edge}")
+
+    def fetch_node_insights(
+        self,
+        node_type: str,
+        target_id: str,
+        date_preset: str,
+    ) -> list[dict[str, Any]]:
+        """Fetch daily insights from the exact selected node."""
+        entity_level = {
+            "ad_account": "account",
+            "campaign": "campaign",
+            "adset": "adset",
+            "ad": "ad",
+        }.get(node_type)
+        if entity_level is None:
+            raise ValueError(f"Insights are not supported for {node_type}.")
+        node_id = str(target_id)
+        if node_type == "ad_account" and not node_id.startswith("act_"):
+            node_id = f"act_{node_id}"
+        return self._get_all(
+            f"{node_id}/insights",
+            fields=_INSIGHT_FIELDS,
+            account_or_session=node_id,
+            params={
+                "level": entity_level,
+                "date_preset": date_preset,
+                "time_increment": 1,
+            },
+            operation=f"meta_hierarchy_insights_{entity_level}",
         )
 
     def fetch_insights(

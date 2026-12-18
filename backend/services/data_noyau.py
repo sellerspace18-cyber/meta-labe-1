@@ -96,10 +96,11 @@ def _get_performance_rows(
         combined = {
             field: _optional_sum(rows, field)
             for field in (
-                "spend", "impressions", "reach", "clicks",
+                "spend", "impressions", "clicks",
                 "link_clicks", "messaging_conversations_started", "purchases", "leads",
             )
         }
+        combined["reach"] = None
         impressions = _decimal(combined["impressions"])
         clicks = _decimal(combined["clicks"])
         spend = _decimal(combined["spend"])

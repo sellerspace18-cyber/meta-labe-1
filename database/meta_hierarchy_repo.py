@@ -2,6 +2,7 @@
 
 import json
 from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from database.database import fetch_all, run_query, run_transaction, upsert_rows
@@ -9,6 +10,11 @@ from database.database import fetch_all, run_query, run_transaction, upsert_rows
 
 ENVIRONMENTS = frozenset({"production", "sandbox", "demo"})
 ENTITY_LEVELS = frozenset({"account", "campaign", "adset", "ad"})
+_ZERO_DECIMAL_CURRENCIES = frozenset({
+    "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG",
+    "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
+})
+_THREE_DECIMAL_CURRENCIES = frozenset({"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"})
 _TABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "meta_businesses": (
         "environment", "business_id", "name", "status", "provider_id",
@@ -46,6 +52,10 @@ _TABLE_FIELDS: dict[str, tuple[str, ...]] = {
         "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
         "actions_json", "cost_per_action_json", "raw_json", "synced_at",
     ),
+    "meta_extracted_nodes": (
+        "environment", "node_type", "node_id", "provider_id", "raw_json",
+        "synced_at",
+    ),
 }
 _IDENTIFIERS = {
     "meta_businesses": ("business_id",),
@@ -60,6 +70,7 @@ _IDENTIFIERS = {
         "entity_level", "entity_id", "business_id", "ad_account_id",
         "date_start", "date_stop",
     ),
+    "meta_extracted_nodes": ("node_type", "node_id"),
 }
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
@@ -70,6 +81,26 @@ def _validate_environment(environment: Any) -> str:
     if value not in ENVIRONMENTS:
         raise ValueError("environment must be production, sandbox, or demo")
     return value
+
+
+def minor_to_major(value: Any, currency: Any) -> int | float | None:
+    """Convert Meta's minor-unit money values using the ISO currency exponent."""
+    if value is None or isinstance(value, bool) or currency is None:
+        return None
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    code = str(currency).strip().upper()
+    exponent = (
+        0 if code in _ZERO_DECIMAL_CURRENCIES
+        else 3 if code in _THREE_DECIMAL_CURRENCIES
+        else 2
+    )
+    converted = amount / (Decimal(10) ** exponent)
+    if converted == converted.to_integral_value():
+        return int(converted)
+    return float(converted)
 
 
 def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
@@ -124,6 +155,10 @@ def upsert_ads(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
 
 def upsert_insights(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
     return _upsert("meta_insights_daily", rows)
+
+
+def upsert_extracted_node(row: dict[str, Any]) -> int:
+    return _upsert("meta_extracted_nodes", row)
 
 
 def _decode_rows(
@@ -298,6 +333,79 @@ def get_hierarchy_summary(
         ORDER BY business_id ASC, currency ASC
     """
     return run_query(query, parameters)
+
+
+def rebuild_money_fields(dry_run: bool = True) -> dict[str, Any]:
+    """Rebuild stored Meta money fields from unchanged raw_json payloads."""
+    rebuilt: dict[str, list[dict[str, Any]]] = {
+        "meta_ad_accounts": [],
+        "meta_campaigns": [],
+        "meta_adsets": [],
+    }
+    for environment in sorted(ENVIRONMENTS - {"demo"}):
+        accounts = list_ad_accounts(environment)
+        currencies = {
+            str(row["ad_account_id"]): row.get("currency")
+            for row in accounts
+        }
+        for row in accounts:
+            raw = row.get("raw_json")
+            if not isinstance(raw, dict):
+                continue
+            updated = dict(row)
+            currency = raw.get("currency", row.get("currency"))
+            updated["amount_spent"] = minor_to_major(raw.get("amount_spent"), currency)
+            updated["balance"] = minor_to_major(raw.get("balance"), currency)
+            if (
+                updated["amount_spent"] != row.get("amount_spent")
+                or updated["balance"] != row.get("balance")
+            ):
+                rebuilt["meta_ad_accounts"].append(updated)
+
+        for table_rows, table_key in (
+            (
+                list_campaigns(environment),
+                "meta_campaigns",
+            ),
+            (
+                list_adsets(environment),
+                "meta_adsets",
+            ),
+        ):
+            for row in table_rows:
+                raw = row.get("raw_json")
+                if not isinstance(raw, dict):
+                    continue
+                account_id = str(row.get("ad_account_id") or "")
+                currency = currencies.get(account_id)
+                updated = dict(row)
+                updated["daily_budget"] = minor_to_major(
+                    raw.get("daily_budget"),
+                    currency,
+                )
+                updated["lifetime_budget"] = minor_to_major(
+                    raw.get("lifetime_budget"),
+                    currency,
+                )
+                if (
+                    updated["daily_budget"] != row.get("daily_budget")
+                    or updated["lifetime_budget"] != row.get("lifetime_budget")
+                ):
+                    rebuilt[table_key].append(updated)
+
+    counts = {table: len(rows) for table, rows in rebuilt.items()}
+    if not dry_run:
+        if rebuilt["meta_ad_accounts"]:
+            upsert_ad_accounts(rebuilt["meta_ad_accounts"])
+        if rebuilt["meta_campaigns"]:
+            upsert_campaigns(rebuilt["meta_campaigns"])
+        if rebuilt["meta_adsets"]:
+            upsert_adsets(rebuilt["meta_adsets"])
+    return {
+        "dry_run": dry_run,
+        "counts": counts,
+        "updated": sum(counts.values()),
+    }
 
 
 def delete_demo_rows() -> int:

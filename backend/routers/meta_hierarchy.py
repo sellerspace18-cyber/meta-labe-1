@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from backend.schemas.meta_hierarchy import (
     MetaDemoResetResponse,
@@ -14,6 +14,9 @@ from backend.schemas.meta_hierarchy import (
     MetaHierarchySyncResponse,
     MetaAnalyticsDiagnosticsResponse,
     MetaPerformanceRow,
+    MetaNodeType,
+    MetaTreeExtractRequest,
+    MetaTreeExtractionResponse,
 )
 from backend.services import (
     meta_analytics,
@@ -21,9 +24,71 @@ from backend.services import (
     meta_hierarchy,
     meta_hierarchy_sync,
 )
+from backend.services.meta_requirements import (
+    check_extraction_readiness,
+    get_meta_requirements_catalog,
+)
+from backend.services.meta_tree_extractor import (
+    extract_meta_node,
+    get_stored_meta_tree,
+)
+from backend.services.auth import require_auth
 
 
 router = APIRouter(prefix="/meta-hierarchy", tags=["Meta Hierarchy"])
+
+
+@router.get("/requirements")
+def requirements(
+    node_type: MetaNodeType | None = None,
+    target_id: str | None = Query(default=None, max_length=128),
+    provider_id: int | None = Query(default=None, ge=1),
+    environment: MetaEnvironment = "production",
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    catalog = get_meta_requirements_catalog()
+    result: dict[str, Any] = {"requirements": catalog}
+    if node_type is not None:
+        result["readiness"] = check_extraction_readiness(
+            node_type,
+            target_id,
+            provider_id,
+            environment=environment,
+        )
+    return result
+
+
+@router.post("/extract", response_model=MetaTreeExtractionResponse)
+def extract_node(
+    request: MetaTreeExtractRequest,
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    result = extract_meta_node(
+        node_type=request.node_type,
+        target_id=request.target_id,
+        provider_id=request.provider_id,
+        environment=request.environment,
+        include_children=request.include_children,
+        include_insights=request.include_insights,
+        date_preset=request.date_preset,
+    )
+    return {
+        "status": result["status"],
+        "counts": result["counts"],
+        "data": result["extracted_node"],
+        "extracted_node": result["extracted_node"],
+        "errors": result["errors"],
+    }
+
+
+@router.get("/tree")
+def stored_tree(
+    environment: MetaEnvironment = "production",
+    business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    return get_stored_meta_tree(environment, business_id, ad_account_id)
 
 
 @router.get("/businesses")

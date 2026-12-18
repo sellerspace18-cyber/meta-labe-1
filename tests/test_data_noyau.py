@@ -231,6 +231,55 @@ def test_capture_uses_stored_insights_and_preserves_metric_nulls(
     assert snapshot["leads"] is None
 
 
+def test_business_rollup_does_not_sum_reach_across_accounts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rows = [
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_10",
+            "currency": "USD",
+            "date_start": "2026-12-17",
+            "date_stop": "2026-12-17",
+            "reach": 80,
+            "spend": 10,
+            "impressions": 100,
+            "clicks": 5,
+            "link_clicks": 4,
+            "messaging_conversations_started": 1,
+            "purchases": 0,
+            "leads": 0,
+        },
+        {
+            "business_id": "business-one",
+            "ad_account_id": "act_20",
+            "currency": "USD",
+            "date_start": "2026-12-17",
+            "date_stop": "2026-12-17",
+            "reach": 60,
+            "spend": 0,
+            "impressions": 0,
+            "clicks": 0,
+            "link_clicks": 0,
+            "messaging_conversations_started": 0,
+            "purchases": 0,
+            "leads": 0,
+        },
+    ]
+    monkeypatch.setattr(
+        data_noyau.meta_analytics,
+        "get_performance_breakdown",
+        lambda *_args, **_kwargs: rows,
+    )
+
+    result = data_noyau._get_performance_rows("demo", "business", None, None)
+
+    assert len(result) == 1
+    assert result[0]["reach"] is None
+    assert result[0]["spend"] == 10
+    assert result[0]["impressions"] == 100
+
+
 def test_entity_and_window_comparison_keep_currency_groups_separate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

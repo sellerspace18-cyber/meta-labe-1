@@ -236,4 +236,30 @@ TABLES: dict[str, dict[str, Any]] = {
             "environment", "entity_level", "entity_id", "date_start", "date_stop",
         ),
     },
+    "meta_extracted_nodes": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS meta_extracted_nodes (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                environment ENUM('production', 'sandbox', 'demo') NOT NULL,
+                node_type ENUM(
+                    'profile', 'business', 'ad_account', 'page',
+                    'campaign', 'adset', 'ad', 'creative'
+                ) NOT NULL,
+                node_id VARCHAR(128) NOT NULL,
+                provider_id BIGINT UNSIGNED NULL,
+                raw_json LONGTEXT NOT NULL,
+                synced_at DATETIME NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_meta_extracted_nodes_identity
+                    (environment, node_type, node_id)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "environment", "node_type", "node_id", "provider_id",
+            "raw_json", "synced_at", "created_at", "updated_at",
+        ),
+        "primary_key": ("environment", "node_type", "node_id"),
+    },
 }
