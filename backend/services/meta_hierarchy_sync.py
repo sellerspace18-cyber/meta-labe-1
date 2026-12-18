@@ -3,15 +3,21 @@
 from typing import Any
 
 from backend.services.error_tracker import record_service_error, sanitize_error_message
-from backend.services.gateway import execute_external_call
 from backend.services import meta_hierarchy
-from database import meta_hierarchy_repo
-from database.providers_repo import (
-    get_provider,
-    get_provider_runtime_config,
-    list_provider_variables,
-    reveal_variable,
+from backend.services.gateway import execute_external_call
+from backend.services.meta_hierarchy_common import (
+    credentials_from_registry,
+    environment_provider_slug,
+    graph_client,
+    normalize_entity_id,
+    persist_account,
+    persist_ad,
+    persist_adset,
+    persist_business,
+    persist_campaign,
+    resolve_meta_credentials,
 )
+from database import meta_hierarchy_repo
 from providers.meta.hierarchy_client import MetaHierarchyGraphClient
 
 
@@ -20,61 +26,31 @@ _TOKEN_KEYS = ("META_ADS_TOKEN", "META_ACCESS_TOKEN", "META_SANDBOX_ADS_TOKEN")
 
 
 def _environment_provider_slug(environment: str) -> str:
-    return "meta-sandbox" if environment == "sandbox" else "meta-production"
+    return environment_provider_slug(environment)
 
 
 def _credentials_from_registry(registry: dict[str, Any]) -> dict[str, Any]:
-    variables = registry.get("variables", {})
-    if not isinstance(variables, dict):
-        variables = {}
-    token = next(
-        (str(variables[key]).strip() for key in _TOKEN_KEYS if variables.get(key)),
-        "",
+    return credentials_from_registry(
+        registry,
+        _TOKEN_KEYS,
+        missing_token_message="The configured Meta provider has no active access token.",
     )
-    if not token:
-        raise RuntimeError("The configured Meta provider has no active access token.")
-    provider = registry.get("provider", registry)
-    provider_value = provider.get("id") if isinstance(provider, dict) else None
-    return {
-        "provider_id": int(provider_value) if provider_value is not None else None,
-        "access_token": token,
-        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
-        "app_id": str(variables.get("META_APP_ID") or ""),
-    }
 
 
 def _resolve_credentials(provider_id: int | None, environment: str) -> dict[str, Any]:
-    if provider_id is None:
-        registry = get_provider_runtime_config(_environment_provider_slug(environment))
-        if not registry:
-            raise RuntimeError("An enabled Meta provider is not configured.")
-        return _credentials_from_registry(registry)
-
-    provider = get_provider(provider_id)
-    if not provider or not provider.get("enabled") or provider.get("status") == "DISABLED":
-        raise RuntimeError(f"Meta provider {provider_id} is unavailable.")
-    variables: dict[str, str] = {}
-    for variable in list_provider_variables(provider_id):
-        if variable.get("status") != "ACTIVE":
-            continue
-        revealed = reveal_variable(provider_id, int(variable["id"]))
-        if revealed:
-            variables[str(revealed["var_key"])] = str(revealed["value"])
-    token = next(
-        (variables[key].strip() for key in _TOKEN_KEYS if variables.get(key)),
-        "",
+    unavailable = "An enabled Meta provider is not configured." if provider_id is None else "explicit"
+    return resolve_meta_credentials(
+        provider_id,
+        environment,
+        _environment_provider_slug(environment),
+        _TOKEN_KEYS,
+        unavailable_message=unavailable,
+        missing_token_message=f"Meta provider {provider_id} has no active access token.",
+        registry_missing_token_message="The configured Meta provider has no active access token.",
     )
-    if not token:
-        raise RuntimeError(f"Meta provider {provider_id} has no active access token.")
-    return {
-        "provider_id": provider_id,
-        "access_token": token,
-        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
-        "app_id": str(variables.get("META_APP_ID") or ""),
-    }
 
 
-def _graph_client(credentials: dict[str, Any]) -> MetaHierarchyGraphClient:
+def _graph_client(credentials: dict[str, Any]):
     return MetaHierarchyGraphClient(
         credentials["access_token"],
         execute_external_call,
@@ -84,12 +60,7 @@ def _graph_client(credentials: dict[str, Any]) -> MetaHierarchyGraphClient:
 
 
 def _entity_id(row: dict[str, Any], key: str) -> str:
-    value = row.get(key)
-    if value is None:
-        value = row.get("id")
-    if value is None or str(value).strip() == "":
-        raise ValueError(f"Meta hierarchy row is missing its {key}.")
-    return str(value)
+    return normalize_entity_id(row, key)
 
 
 def _account_id(value: Any) -> str:
@@ -102,16 +73,7 @@ def _store_business(
     business: dict[str, Any],
     provider_id: int | None,
 ) -> dict[str, Any]:
-    business_id = _entity_id(business, "business_id")
-    meta_hierarchy_repo.upsert_businesses({
-        "environment": environment,
-        "business_id": business_id,
-        "name": business.get("name"),
-        "status": business.get("status", business.get("verification_status")),
-        "provider_id": provider_id,
-        "raw_json": business,
-    })
-    return {**business, "business_id": business_id}
+    return persist_business(environment, business, provider_id)
 
 
 def _store_account(
@@ -119,28 +81,7 @@ def _store_account(
     business_id: str,
     raw: dict[str, Any],
 ) -> dict[str, Any]:
-    account_id = _account_id(_entity_id(raw, "ad_account_id"))
-    meta_hierarchy_repo.upsert_ad_accounts({
-        "environment": environment,
-        "ad_account_id": account_id,
-        "business_id": business_id,
-        "name": raw.get("name"),
-        "currency": raw.get("currency"),
-        "timezone_name": raw.get("timezone_name"),
-        "account_status": (
-            str(raw["account_status"]) if raw.get("account_status") is not None else None
-        ),
-        "amount_spent": meta_hierarchy_repo.minor_to_major(
-            raw.get("amount_spent"),
-            raw.get("currency"),
-        ),
-        "balance": meta_hierarchy_repo.minor_to_major(
-            raw.get("balance"),
-            raw.get("currency"),
-        ),
-        "raw_json": raw,
-    })
-    return {**raw, "ad_account_id": account_id}
+    return persist_account(environment, business_id, raw)
 
 
 def _store_campaign(
@@ -150,28 +91,7 @@ def _store_campaign(
     raw: dict[str, Any],
     currency: str | None,
 ) -> dict[str, Any]:
-    campaign_id = _entity_id(raw, "campaign_id")
-    meta_hierarchy_repo.upsert_campaigns({
-        "environment": environment,
-        "campaign_id": campaign_id,
-        "ad_account_id": account_id,
-        "business_id": business_id,
-        "name": raw.get("name"),
-        "objective": raw.get("objective"),
-        "status": raw.get("status"),
-        "effective_status": raw.get("effective_status"),
-        "daily_budget": meta_hierarchy_repo.minor_to_major(
-            raw.get("daily_budget"),
-            currency,
-        ),
-        "lifetime_budget": meta_hierarchy_repo.minor_to_major(
-            raw.get("lifetime_budget"),
-            currency,
-        ),
-        "buying_type": raw.get("buying_type"),
-        "raw_json": raw,
-    })
-    return {**raw, "campaign_id": campaign_id}
+    return persist_campaign(environment, business_id, account_id, raw, currency)
 
 
 def _store_adset(
@@ -182,30 +102,7 @@ def _store_adset(
     raw: dict[str, Any],
     currency: str | None,
 ) -> dict[str, Any]:
-    adset_id = _entity_id(raw, "adset_id")
-    meta_hierarchy_repo.upsert_adsets({
-        "environment": environment,
-        "adset_id": adset_id,
-        "campaign_id": campaign_id,
-        "ad_account_id": account_id,
-        "business_id": business_id,
-        "name": raw.get("name"),
-        "status": raw.get("status"),
-        "effective_status": raw.get("effective_status"),
-        "optimization_goal": raw.get("optimization_goal"),
-        "billing_event": raw.get("billing_event"),
-        "daily_budget": meta_hierarchy_repo.minor_to_major(
-            raw.get("daily_budget"),
-            currency,
-        ),
-        "lifetime_budget": meta_hierarchy_repo.minor_to_major(
-            raw.get("lifetime_budget"),
-            currency,
-        ),
-        "targeting_json": raw.get("targeting"),
-        "raw_json": raw,
-    })
-    return {**raw, "adset_id": adset_id}
+    return persist_adset(environment, business_id, account_id, campaign_id, raw, currency)
 
 
 def _store_ad(
@@ -216,31 +113,7 @@ def _store_ad(
     adset_id: str | None,
     raw: dict[str, Any],
 ) -> None:
-    campaign_id = str(raw.get("campaign_id") or campaign_id or "")
-    adset_id = str(raw.get("adset_id") or adset_id or "")
-    if not campaign_id or not adset_id:
-        raise ValueError("Meta ad row is missing its campaign or ad set ID.")
-    ad_id = _entity_id(raw, "ad_id")
-    creative = raw.get("creative")
-    if not isinstance(creative, dict):
-        creative = {}
-    meta_hierarchy_repo.upsert_ads({
-        "environment": environment,
-        "ad_id": ad_id,
-        "adset_id": adset_id,
-        "campaign_id": campaign_id,
-        "ad_account_id": account_id,
-        "business_id": business_id,
-        "creative_id": creative.get("id"),
-        "name": raw.get("name"),
-        "status": raw.get("status"),
-        "effective_status": raw.get("effective_status"),
-        "creative_title": creative.get("title"),
-        "creative_body": creative.get("body"),
-        "call_to_action_type": creative.get("call_to_action_type"),
-        "thumbnail_url": creative.get("thumbnail_url"),
-        "raw_json": raw,
-    })
+    persist_ad(environment, business_id, account_id, campaign_id, adset_id, raw)
 
 
 def _sync_business(

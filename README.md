@@ -13,11 +13,11 @@ logger/ -> database/ -> providers/ -> backend/ -> frontend/
 - `providers/` contains external API clients. `whatsapp_web_bridge/` is a separate Baileys service.
 - `backend/` exposes the authenticated FastAPI API and bridges frontend requests to storage/providers.
 - `frontend/` is the Next.js dashboard; `NEXT_PUBLIC_API_URL` configures its API base.
-- `archive/` contains inactive legacy code; `tests/` contains active pytest coverage.
+- `tests/` contains active pytest coverage.
 
 ## Run locally
 
-Create `.env` from `.env.example`, configure MySQL, and install the Python and frontend dependencies. Then run `open.bat` from the repository root to start the backend, WhatsApp Web bridge, and frontend in separate windows. Run `close.bat` to close those three named service windows. The dashboard is served by Next.js; the API listens on port `8001` and the bridge on port `8002`.
+Create `.env` from `.env.example`, configure MySQL, and install the Python and frontend dependencies. Then run `open.bat` from the repository root to start the backend, WhatsApp Web bridge, and frontend in separate windows. The dashboard is served by Next.js; the API listens on port `8001` and the bridge on port `8002`.
 
 ## Database backups
 

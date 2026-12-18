@@ -10,13 +10,19 @@ from backend.services.meta_requirements import (
     classify_meta_error,
     get_meta_requirements_catalog,
 )
-from database import meta_hierarchy_repo
-from database.providers_repo import (
-    get_provider,
-    get_provider_runtime_config,
-    list_provider_variables,
-    reveal_variable,
+from backend.services.meta_hierarchy_common import (
+    graph_client,
+    normalize_account_id,
+    normalize_entity_id,
+    persist_account,
+    persist_ad,
+    persist_adset,
+    persist_business,
+    persist_campaign,
+    resolve_meta_credentials,
+    variables_map,
 )
+from database import meta_hierarchy_repo
 from providers.meta.hierarchy_client import MetaHierarchyGraphClient
 
 
@@ -35,16 +41,7 @@ _COUNT_KEYS = (
 
 
 def _variables_map(registry: dict[str, Any]) -> dict[str, Any]:
-    raw = registry.get("variables", {})
-    if isinstance(raw, dict):
-        return {str(key): value for key, value in raw.items()}
-    if isinstance(raw, list):
-        return {
-            str(item["var_key"]): item
-            for item in raw
-            if isinstance(item, dict) and item.get("var_key")
-        }
-    return {}
+    return variables_map(registry)
 
 
 def _provider_slug(node_type: str, environment: str) -> str:
@@ -61,53 +58,18 @@ def _resolve_credentials(
 ) -> dict[str, Any]:
     spec = get_meta_requirements_catalog()[node_type]
     provider_slug = _provider_slug(node_type, environment)
-    if provider_id is None:
-        registry = get_provider_runtime_config(provider_slug)
-        if not registry:
-            raise RuntimeError("Meta provider is not available.")
-        provider = registry.get("provider", registry)
-        resolved_provider_id = provider.get("id") if isinstance(provider, dict) else None
-        variables = _variables_map(registry)
-    else:
-        provider = get_provider(provider_id)
-        if (
-            not provider
-            or not provider.get("enabled")
-            or provider.get("status") == "DISABLED"
-        ):
-            raise RuntimeError("Meta provider is not available.")
-        resolved_provider_id = provider_id
-        variables = {}
-        for variable in list_provider_variables(provider_id):
-            if variable.get("status") != "ACTIVE":
-                continue
-            revealed = reveal_variable(provider_id, int(variable["id"]))
-            if revealed:
-                variables[str(revealed["var_key"])] = str(revealed.get("value") or "")
-
-    token = next(
-        (
-            str(variables[key].get("value") or "")
-            if isinstance(variables[key], dict)
-            else str(variables[key] or "")
-            for key in _TOKEN_KEYS[spec["required_token_type"]]
-            if variables.get(key)
-        ),
-        "",
-    ).strip()
-    if not token:
-        raise RuntimeError("Meta access token is not configured.")
-    return {
-        "provider_id": int(resolved_provider_id) if resolved_provider_id is not None else None,
-        "access_token": token,
-        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
-        "app_id": str(variables.get("META_APP_ID") or ""),
-        "business_id": variables.get("META_BUSINESS_ID"),
-        "ad_account_id": variables.get("META_AD_ACCOUNT_ID"),
-    }
+    return resolve_meta_credentials(
+        provider_id,
+        environment,
+        provider_slug,
+        _TOKEN_KEYS[spec["required_token_type"]],
+        unavailable_message="Meta provider is not available.",
+        missing_token_message="Meta access token is not configured.",
+        include_context=True,
+    )
 
 
-def _graph_client(credentials: dict[str, Any]) -> MetaHierarchyGraphClient:
+def _graph_client(credentials: dict[str, Any]):
     return MetaHierarchyGraphClient(
         credentials["access_token"],
         execute_external_call,
@@ -117,19 +79,15 @@ def _graph_client(credentials: dict[str, Any]) -> MetaHierarchyGraphClient:
 
 
 def _id(raw: dict[str, Any], field: str, fallback: Any = None) -> str:
-    value = raw.get(field)
-    if value is None:
-        value = raw.get("id", fallback)
-    if value is None or str(value).strip() == "":
-        raise ValueError(f"required id {field} is missing")
-    return str(value).strip()
+    return normalize_entity_id(
+        raw,
+        field,
+        missing_message=f"required id {field} is missing",
+    )
 
 
 def _account_id(value: Any) -> str | None:
-    if value is None or str(value).strip() == "":
-        return None
-    account_id = str(value).strip()
-    return account_id if account_id.startswith("act_") else f"act_{account_id}"
+    return normalize_account_id(value)
 
 
 def _account_context(
@@ -241,14 +199,7 @@ def _store_hierarchy_node(
         return {"id": node_id}
     if node_type == "business":
         node_id = _id(raw, "business_id")
-        meta_hierarchy_repo.upsert_businesses({
-            "environment": environment,
-            "business_id": node_id,
-            "name": raw.get("name"),
-            "status": raw.get("status", raw.get("verification_status")),
-            "provider_id": provider_id,
-            "raw_json": raw,
-        })
+        persist_business(environment, raw, provider_id)
         return {"id": node_id, "business_id": node_id}
     if node_type == "ad_account":
         node_id = _account_id(_id(raw, "ad_account_id"))
@@ -260,25 +211,7 @@ def _store_hierarchy_node(
                 "id": _store_raw_node(node_type, raw, environment, provider_id),
                 "_missing_parent": "META_BUSINESS_ID",
             }
-        meta_hierarchy_repo.upsert_ad_accounts({
-            "environment": environment,
-            "ad_account_id": node_id,
-            "business_id": str(business_id),
-            "name": raw.get("name"),
-            "currency": raw.get("currency"),
-            "timezone_name": raw.get("timezone_name"),
-            "account_status": (
-                str(raw["account_status"])
-                if raw.get("account_status") is not None else None
-            ),
-            "amount_spent": meta_hierarchy_repo.minor_to_major(
-                raw.get("amount_spent"), raw.get("currency"),
-            ),
-            "balance": meta_hierarchy_repo.minor_to_major(
-                raw.get("balance"), raw.get("currency"),
-            ),
-            "raw_json": raw,
-        })
+        persist_account(environment, str(business_id), raw)
         return {
             "id": node_id,
             "account_id": node_id,
@@ -315,24 +248,13 @@ def _store_hierarchy_node(
                 "id": _store_raw_node(node_type, raw, environment, provider_id),
                 "_missing_parent": missing,
             }
-        meta_hierarchy_repo.upsert_campaigns({
-            "environment": environment,
-            "campaign_id": node_id,
-            "ad_account_id": account_id,
-            "business_id": str(business_id),
-            "name": raw.get("name"),
-            "objective": raw.get("objective"),
-            "status": raw.get("status"),
-            "effective_status": raw.get("effective_status"),
-            "daily_budget": meta_hierarchy_repo.minor_to_major(
-                raw.get("daily_budget"), account.get("currency"),
-            ),
-            "lifetime_budget": meta_hierarchy_repo.minor_to_major(
-                raw.get("lifetime_budget"), account.get("currency"),
-            ),
-            "buying_type": raw.get("buying_type"),
-            "raw_json": raw,
-        })
+        persist_campaign(
+            environment,
+            str(business_id),
+            account_id,
+            raw,
+            account.get("currency"),
+        )
         return {
             "id": node_id,
             "campaign_id": node_id,
@@ -355,26 +277,14 @@ def _store_hierarchy_node(
                 "id": _store_raw_node(node_type, raw, environment, provider_id),
                 "_missing_parent": missing,
             }
-        meta_hierarchy_repo.upsert_adsets({
-            "environment": environment,
-            "adset_id": node_id,
-            "campaign_id": campaign_id,
-            "ad_account_id": account_id,
-            "business_id": str(business_id),
-            "name": raw.get("name"),
-            "status": raw.get("status"),
-            "effective_status": raw.get("effective_status"),
-            "optimization_goal": raw.get("optimization_goal"),
-            "billing_event": raw.get("billing_event"),
-            "daily_budget": meta_hierarchy_repo.minor_to_major(
-                raw.get("daily_budget"), account.get("currency"),
-            ),
-            "lifetime_budget": meta_hierarchy_repo.minor_to_major(
-                raw.get("lifetime_budget"), account.get("currency"),
-            ),
-            "targeting_json": raw.get("targeting"),
-            "raw_json": raw,
-        })
+        persist_adset(
+            environment,
+            str(business_id),
+            account_id,
+            campaign_id,
+            raw,
+            account.get("currency"),
+        )
         return {
             "id": node_id,
             "adset_id": node_id,
@@ -403,23 +313,14 @@ def _store_hierarchy_node(
         creative = raw.get("creative")
         if not isinstance(creative, dict):
             creative = {}
-        meta_hierarchy_repo.upsert_ads({
-            "environment": environment,
-            "ad_id": node_id,
-            "adset_id": adset_id,
-            "campaign_id": campaign_id,
-            "ad_account_id": account_id,
-            "business_id": str(business_id),
-            "creative_id": creative.get("id"),
-            "name": raw.get("name"),
-            "status": raw.get("status"),
-            "effective_status": raw.get("effective_status"),
-            "creative_title": creative.get("title"),
-            "creative_body": creative.get("body"),
-            "call_to_action_type": creative.get("call_to_action_type"),
-            "thumbnail_url": creative.get("thumbnail_url"),
-            "raw_json": raw,
-        })
+        persist_ad(
+            environment,
+            str(business_id),
+            account_id,
+            campaign_id,
+            adset_id,
+            raw,
+        )
         return {
             "id": node_id,
             "ad_id": node_id,

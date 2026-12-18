@@ -2,7 +2,7 @@
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Query
 
 from backend.schemas.meta_hierarchy import (
     MetaDemoResetResponse,
@@ -32,9 +32,6 @@ from backend.services.meta_tree_extractor import (
     extract_meta_node,
     get_stored_meta_tree,
 )
-from backend.services.auth import require_auth
-
-
 router = APIRouter(prefix="/meta-hierarchy", tags=["Meta Hierarchy"])
 
 
@@ -44,7 +41,6 @@ def requirements(
     target_id: str | None = Query(default=None, max_length=128),
     provider_id: int | None = Query(default=None, ge=1),
     environment: MetaEnvironment = "production",
-    current_user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     catalog = get_meta_requirements_catalog()
     result: dict[str, Any] = {"requirements": catalog}
@@ -61,7 +57,6 @@ def requirements(
 @router.post("/extract", response_model=MetaTreeExtractionResponse)
 def extract_node(
     request: MetaTreeExtractRequest,
-    current_user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     result = extract_meta_node(
         node_type=request.node_type,
@@ -86,7 +81,6 @@ def stored_tree(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
-    current_user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
     return get_stored_meta_tree(environment, business_id, ad_account_id)
 
