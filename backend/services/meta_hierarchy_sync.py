@@ -9,6 +9,7 @@ from backend.services.meta_hierarchy_common import (
     credentials_from_registry,
     environment_provider_slug,
     graph_client,
+    normalize_account_id,
     normalize_entity_id,
     persist_account,
     persist_ad,
@@ -17,11 +18,15 @@ from backend.services.meta_hierarchy_common import (
     persist_campaign,
     resolve_meta_credentials,
 )
+from backend.services.meta_requirements import (
+    check_extraction_readiness,
+    classify_meta_error,
+)
 from database import meta_hierarchy_repo
-from providers.meta.hierarchy_client import MetaHierarchyGraphClient
 
 
 _INSIGHT_LEVELS = ("account", "campaign", "adset", "ad")
+_BREAKDOWN_GROUPS = ("demographics", "geo", "placement", "device", "hourly")
 _TOKEN_KEYS = ("META_ADS_TOKEN", "META_ACCESS_TOKEN", "META_SANDBOX_ADS_TOKEN")
 
 
@@ -47,16 +52,12 @@ def _resolve_credentials(provider_id: int | None, environment: str) -> dict[str,
         unavailable_message=unavailable,
         missing_token_message=f"Meta provider {provider_id} has no active access token.",
         registry_missing_token_message="The configured Meta provider has no active access token.",
+        include_context=True,
     )
 
 
 def _graph_client(credentials: dict[str, Any]):
-    return MetaHierarchyGraphClient(
-        credentials["access_token"],
-        execute_external_call,
-        api_version=credentials["api_version"],
-        app_id=credentials["app_id"],
-    )
+    return graph_client(credentials, execute_external_call)
 
 
 def _entity_id(row: dict[str, Any], key: str) -> str:
@@ -123,7 +124,8 @@ def _sync_business(
     credentials: dict[str, Any],
     date_preset: str,
     insight_levels: tuple[str, ...],
-) -> tuple[dict[str, int], list[str]]:
+    breakdown_groups: tuple[str, ...],
+) -> tuple[dict[str, int], list[str], dict[str, Any]]:
     client = _graph_client(credentials)
     known = dict(known_business or {})
     business = known.get("raw_json")
@@ -143,6 +145,8 @@ def _sync_business(
         "ads": 0,
         "insights": 0,
     }
+    if breakdown_groups:
+        counts["breakdowns"] = 0
     failures: list[str] = []
 
     def record_failure(operation: str, error: Exception) -> None:
@@ -331,7 +335,38 @@ def _sync_business(
                 )
                 if upserted is not None:
                     counts["insights"] += upserted
-    return counts, failures
+
+        for breakdown_group in breakdown_groups:
+            try:
+                for level in _INSIGHT_LEVELS:
+                    raw_rows = client.fetch_insights_breakdown(
+                        account_id,
+                        breakdown_group,
+                        date_preset,
+                        level=level,
+                    )
+                    parsed_rows = [
+                        meta_hierarchy.parse_meta_breakdown_row(
+                            raw,
+                            environment,
+                            breakdown_group,
+                            level,
+                            business_id,
+                            account_id,
+                            currency=account.get("currency"),
+                        )
+                        for raw in raw_rows
+                    ]
+                    if parsed_rows:
+                        counts["breakdowns"] += (
+                            meta_hierarchy_repo.upsert_insight_breakdown(parsed_rows)
+                        )
+            except Exception as error:
+                record_failure(
+                    f"breakdown_{breakdown_group}:{account_id}",
+                    error,
+                )
+    return counts, failures, getattr(client, "throttle_usage", {})
 
 
 def sync_meta_hierarchy(
@@ -340,6 +375,7 @@ def sync_meta_hierarchy(
     provider_id: int | None = None,
     date_preset: str = "last_7d",
     levels: list[str] | None = None,
+    breakdown_groups: list[str] | None = None,
 ) -> dict[str, Any]:
     if environment not in meta_hierarchy_repo.ENVIRONMENTS:
         raise ValueError("environment must be production, sandbox, or demo")
@@ -351,6 +387,13 @@ def sync_meta_hierarchy(
     invalid_levels = set(insight_levels) - set(_INSIGHT_LEVELS)
     if invalid_levels:
         raise ValueError(f"Unsupported insight levels: {', '.join(sorted(invalid_levels))}")
+    selected_breakdown_groups = tuple(dict.fromkeys(breakdown_groups or ()))
+    invalid_breakdowns = set(selected_breakdown_groups) - set(_BREAKDOWN_GROUPS)
+    if invalid_breakdowns:
+        raise ValueError(
+            "Unsupported breakdown groups: "
+            f"{', '.join(sorted(invalid_breakdowns))}"
+        )
 
     stored = meta_hierarchy_repo.list_businesses(environment)
     known = {str(row["business_id"]): row for row in stored}
@@ -400,19 +443,21 @@ def sync_meta_hierarchy(
         )
         try:
             credentials = _resolve_credentials(selected_provider_id, environment)
-            counts, failures = _sync_business(
+            counts, failures, throttle_usage = _sync_business(
                 environment,
                 business_id,
                 existing,
                 credentials,
                 date_preset,
                 insight_levels,
+                selected_breakdown_groups,
             )
             summaries.append({
                 "business_id": business_id,
                 "status": "partial" if failures else "synced",
                 "message": "; ".join(failures) if failures else None,
                 "counts": counts,
+                "throttle_usage": throttle_usage,
             })
         except Exception as error:
             message = sanitize_error_message(error)
@@ -446,4 +491,218 @@ def sync_meta_hierarchy(
         "partial": partial,
         "failed": failed,
         "skipped": skipped,
+        "breakdowns": sum(
+            item.get("counts", {}).get("breakdowns", 0) for item in summaries
+        ),
+        "throttle_usage": {
+            item["business_id"]: item["throttle_usage"]
+            for item in summaries
+            if item.get("business_id") is not None
+            and "throttle_usage" in item
+        },
+    }
+
+
+def extract_meta_breakdowns(
+    environment: str = "production",
+    *,
+    ad_account_id: str | None = None,
+    entity_id: str | None = None,
+    entity_level: str | None = None,
+    breakdown_groups: list[str] | None = None,
+    provider_id: int | None = None,
+    date_preset: str = "last_30d",
+) -> dict[str, Any]:
+    groups = tuple(dict.fromkeys(breakdown_groups or _BREAKDOWN_GROUPS))
+    invalid_groups = set(groups) - set(_BREAKDOWN_GROUPS)
+    if invalid_groups:
+        raise ValueError(
+            "Unsupported breakdown groups: "
+            f"{', '.join(sorted(invalid_groups))}"
+        )
+    if environment == "demo":
+        raise ValueError("Meta Graph extraction is available only in production or sandbox.")
+    if environment not in meta_hierarchy_repo.ENVIRONMENTS:
+        raise ValueError("Unsupported Meta environment.")
+    if not date_preset.strip():
+        raise ValueError("date_preset must not be empty")
+
+    account_rows = meta_hierarchy_repo.list_ad_accounts(environment)
+    selected_account_id = normalize_account_id(ad_account_id)
+    selected_level = entity_level
+    selected_entity_id = str(entity_id).strip() if entity_id is not None else None
+    entity_record: dict[str, Any] = {}
+
+    if selected_entity_id and selected_level is None:
+        for level, rows, key in (
+            ("account", account_rows, "ad_account_id"),
+            ("campaign", meta_hierarchy_repo.list_campaigns(environment), "campaign_id"),
+            ("adset", meta_hierarchy_repo.list_adsets(environment), "adset_id"),
+            ("ad", meta_hierarchy_repo.list_ads(environment), "ad_id"),
+        ):
+            entity_record = next(
+                (row for row in rows if str(row.get(key)) == selected_entity_id),
+                {},
+            )
+            if entity_record:
+                selected_level = level
+                break
+    if selected_entity_id and selected_level is not None:
+        level_sources = {
+            "campaign": (meta_hierarchy_repo.list_campaigns(environment), "campaign_id"),
+            "adset": (meta_hierarchy_repo.list_adsets(environment), "adset_id"),
+            "ad": (meta_hierarchy_repo.list_ads(environment), "ad_id"),
+            "account": (account_rows, "ad_account_id"),
+        }
+        source = level_sources.get(selected_level)
+        if source:
+            entity_record = entity_record or next(
+                (
+                    row for row in source[0]
+                    if str(row.get(source[1])) == selected_entity_id
+                ),
+                {},
+            )
+    if selected_level is None and selected_account_id:
+        selected_level = "account"
+    if selected_entity_id is None and selected_account_id:
+        selected_entity_id = selected_account_id
+    if selected_level not in {"account", "campaign", "adset", "ad"}:
+        issue = classify_meta_error(
+            ValueError("required target ID is missing or not present in the stored hierarchy"),
+            "ad_account",
+            provider_id,
+        )
+        issue["step"] = "resolve_target"
+        return {
+            "status": "blocked",
+            "counts": {"breakdowns": 0},
+            "throttle_usage": {},
+            "errors": [issue],
+        }
+
+    selected_account_id = selected_account_id or normalize_account_id(
+        entity_record.get("ad_account_id")
+    )
+    readiness_node = {
+        "account": "ad_account",
+        "campaign": "campaign",
+        "adset": "adset",
+        "ad": "ad",
+    }[selected_level]
+    readiness = check_extraction_readiness(
+        readiness_node,
+        selected_entity_id,
+        provider_id,
+        environment,
+    )
+    if not readiness["ready"]:
+        return {
+            "status": "blocked",
+            "counts": {"breakdowns": 0},
+            "throttle_usage": {},
+            "errors": [
+                {**issue, "step": "readiness"}
+                for issue in readiness["issues"]
+            ],
+        }
+
+    try:
+        credentials = _resolve_credentials(provider_id, environment)
+        client = _graph_client(credentials)
+    except Exception as error:
+        issue = classify_meta_error(error, readiness_node, provider_id)
+        issue["step"] = "resolve_credentials"
+        record_service_error("meta_hierarchy", "extract_breakdowns_credentials", error)
+        blocked = issue["code"] in {"missing_token", "expired_token", "missing_permission"}
+        return {
+            "status": "blocked" if blocked else "failed",
+            "counts": {"breakdowns": 0},
+            "throttle_usage": {},
+            "errors": [issue],
+        }
+
+    selected_account_id = selected_account_id or normalize_account_id(
+        credentials.get("ad_account_id")
+    )
+    account = next(
+        (
+            row for row in account_rows
+            if _account_id(row.get("ad_account_id")) == selected_account_id
+        ),
+        {},
+    )
+    business_id = (
+        entity_record.get("business_id")
+        or account.get("business_id")
+        or credentials.get("business_id")
+    )
+    if not selected_account_id:
+        issue = classify_meta_error(
+            ValueError("required ad_account_id is missing from the stored hierarchy"),
+            "ad_account",
+            provider_id,
+        )
+        issue["step"] = "resolve_account"
+        return {
+            "status": "blocked",
+            "counts": {"breakdowns": 0},
+            "throttle_usage": {},
+            "errors": [issue],
+        }
+    if not business_id:
+        issue = classify_meta_error(
+            ValueError("required business_id is missing from the stored hierarchy"),
+            "ad_account",
+            provider_id,
+        )
+        issue["step"] = "resolve_business"
+        return {
+            "status": "blocked",
+            "counts": {"breakdowns": 0},
+            "throttle_usage": {},
+            "errors": [issue],
+        }
+
+    count = 0
+    successful_groups = 0
+    errors: list[dict[str, Any]] = []
+    for group in groups:
+        try:
+            rows = client.fetch_insights_breakdown(
+                selected_entity_id,
+                group,
+                date_preset,
+                level=selected_level,
+            )
+            parsed = [
+                meta_hierarchy.parse_meta_breakdown_row(
+                    row,
+                    environment,
+                    group,
+                    selected_level,
+                    str(business_id),
+                    str(selected_account_id),
+                    currency=account.get("currency"),
+                )
+                for row in rows
+            ]
+            if parsed:
+                count += meta_hierarchy_repo.upsert_insight_breakdown(parsed)
+            successful_groups += 1
+        except Exception as error:
+            issue = classify_meta_error(error, readiness_node, provider_id)
+            issue["step"] = f"breakdown_{group}"
+            errors.append(issue)
+            record_service_error("meta_hierarchy", f"extract_breakdown_{group}", error)
+    status = (
+        "partial" if errors and successful_groups
+        else "failed" if errors
+        else "ok"
+    )
+    return {
+        "status": status,
+        "counts": {"breakdowns": count},
+        "throttle_usage": client.throttle_usage,
+        "errors": errors,
     }

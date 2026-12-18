@@ -1,5 +1,6 @@
 """Service wrappers and Meta Insights parsing for the hierarchy data layer."""
 
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from database import meta_hierarchy_repo
@@ -11,6 +12,106 @@ _ENTITY_ID_FIELDS = {
     "adset": "adset_id",
     "ad": "ad_id",
 }
+_BREAKDOWN_DIMENSIONS = {
+    "demographics": ("age", "gender"),
+    "geo": ("region",),
+    "placement": ("publisher_platform", "platform_position"),
+    "device": ("device_platform",),
+    "hourly": ("hourly_stats_aggregated_by_advertiser_time_zone",),
+}
+
+
+def _decimal_metric(value: Any, field: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a decimal or null.")
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError(f"{field} must be a decimal or null.") from error
+    if not parsed.is_finite():
+        raise ValueError(f"{field} must be a finite decimal or null.")
+    if (
+        parsed.copy_abs() >= Decimal("1000000000000")
+        or parsed.scaleb(8) != parsed.scaleb(8).to_integral_value()
+    ):
+        raise ValueError(f"{field} cannot be stored exactly as DECIMAL(20,8).")
+    return parsed
+
+
+def _integer_metric(value: Any, field: str) -> int | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be an integer or null.")
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError(f"{field} must be an integer or null.") from error
+    if not parsed.is_finite() or parsed != parsed.to_integral_value():
+        raise ValueError(f"{field} must be an integer or null.")
+    return int(parsed)
+
+
+def parse_meta_breakdown_row(
+    raw_row: dict[str, Any],
+    environment: str,
+    breakdown_group: str,
+    entity_level: str,
+    business_id: str,
+    ad_account_id: str,
+    currency: str | None = None,
+) -> dict[str, Any]:
+    if not isinstance(raw_row, dict):
+        raise TypeError("raw_row must be a mapping")
+    if breakdown_group not in _BREAKDOWN_DIMENSIONS:
+        raise ValueError("Unsupported Meta Insights breakdown group.")
+    if entity_level not in _ENTITY_ID_FIELDS:
+        raise ValueError("entity_level must be account, campaign, adset, or ad")
+    entity_id = raw_row.get(_ENTITY_ID_FIELDS[entity_level])
+    if entity_id is None and entity_level == "account":
+        entity_id = raw_row.get("account_id")
+    if entity_id is None or str(entity_id).strip() == "":
+        raise ValueError(f"Meta breakdown row is missing its {entity_level} ID")
+    dimensions = {
+        key: raw_row[key]
+        for key in _BREAKDOWN_DIMENSIONS[breakdown_group]
+        if key in raw_row
+    }
+    dimension_key = "|".join(
+        "" if dimensions.get(key) is None else str(dimensions[key])
+        for key in _BREAKDOWN_DIMENSIONS[breakdown_group]
+    )
+    return {
+        "environment": environment,
+        "breakdown_group": breakdown_group,
+        "entity_level": entity_level,
+        "entity_id": str(entity_id),
+        "business_id": business_id,
+        "ad_account_id": ad_account_id,
+        "date_start": raw_row.get("date_start"),
+        "date_stop": raw_row.get("date_stop"),
+        "currency": (
+            raw_row.get("currency")
+            or raw_row.get("account_currency")
+            or currency
+        ),
+        "dimension_key": dimension_key,
+        "dimensions_json": dimensions,
+        "spend": _decimal_metric(raw_row.get("spend"), "spend"),
+        "impressions": _integer_metric(raw_row.get("impressions"), "impressions"),
+        "reach": _integer_metric(raw_row.get("reach"), "reach"),
+        "clicks": _integer_metric(raw_row.get("clicks"), "clicks"),
+        "ctr": _decimal_metric(raw_row.get("ctr"), "ctr"),
+        "cpc": _decimal_metric(raw_row.get("cpc"), "cpc"),
+        "cpm": _decimal_metric(raw_row.get("cpm"), "cpm"),
+        "actions_json": raw_row.get("actions"),
+        "action_values_json": raw_row.get("action_values"),
+        "cost_per_action_json": raw_row.get("cost_per_action_type"),
+        "attribution_setting": raw_row.get("attribution_setting"),
+        "raw_json": dict(raw_row),
+    }
 
 
 def parse_meta_insight_row(
@@ -52,7 +153,9 @@ def parse_meta_insight_row(
         "cpc": raw_row.get("cpc"),
         "cpm": raw_row.get("cpm"),
         "actions_json": raw_row.get("actions"),
+        "action_values_json": raw_row.get("action_values"),
         "cost_per_action_json": raw_row.get("cost_per_action_type"),
+        "attribution_setting": raw_row.get("attribution_setting"),
         "raw_json": dict(raw_row),
     }
 
@@ -134,6 +237,30 @@ def list_insights(
         ad_account_id,
         date_start,
         date_stop,
+    )
+
+
+def list_insight_breakdowns(
+    environment: str,
+    breakdown_group: str | None = None,
+    entity_level: str | None = None,
+    entity_id: str | None = None,
+    business_id: str | None = None,
+    ad_account_id: str | None = None,
+    date_start: str | None = None,
+    date_stop: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    return meta_hierarchy_repo.list_insight_breakdowns(
+        environment,
+        breakdown_group=breakdown_group,
+        entity_level=entity_level,
+        entity_id=entity_id,
+        business_id=business_id,
+        ad_account_id=ad_account_id,
+        date_start=date_start,
+        date_stop=date_stop,
+        limit=limit,
     )
 
 

@@ -29,8 +29,15 @@ _AD_FIELDS = (
 _INSIGHT_FIELDS = (
     "account_id,campaign_id,adset_id,ad_id,date_start,date_stop,"
     "account_currency,spend,impressions,reach,clicks,ctr,cpc,cpm,actions,"
-    "cost_per_action_type"
+    "action_values,cost_per_action_type,attribution_setting"
 )
+_BREAKDOWN_DIMENSIONS = {
+    "demographics": ("age", "gender"),
+    "geo": ("region",),
+    "placement": ("publisher_platform", "platform_position"),
+    "device": ("device_platform",),
+    "hourly": ("hourly_stats_aggregated_by_advertiser_time_zone",),
+}
 _NODE_FIELDS = {
     "profile": "id,name,email",
     "business": _BUSINESS_FIELDS,
@@ -108,6 +115,25 @@ class MetaHierarchyGraphClient:
         self._base_url = base_url.rstrip("/")
         self._max_pages = min(max_pages, 100)
         self._timeout = timeout
+        self._throttle_usage: dict[str, Any] = {
+            "X-Business-Use-Case-Usage": None,
+            "X-FB-Ads-Insights-Throttle": None,
+        }
+
+    @property
+    def throttle_usage(self) -> dict[str, Any]:
+        return dict(self._throttle_usage)
+
+    @staticmethod
+    def _parse_usage_header(value: Any) -> Any:
+        if value is None:
+            return None
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except (json.JSONDecodeError, TypeError):
+            return value
 
     def _http_get(self, endpoint: str, params: dict[str, Any]) -> dict[str, Any]:
         headers = {
@@ -122,6 +148,16 @@ class MetaHierarchyGraphClient:
             params=params,
             timeout=self._timeout,
         )
+        response_headers = getattr(response, "headers", {})
+        if response_headers:
+            normalized_headers = {
+                str(key).lower(): value
+                for key, value in response_headers.items()
+            }
+            for name in self._throttle_usage:
+                value = normalized_headers.get(name.lower())
+                if value is not None:
+                    self._throttle_usage[name] = self._parse_usage_header(value)
         try:
             payload = response.json()
         except ValueError:
@@ -404,4 +440,41 @@ class MetaHierarchyGraphClient:
                 "time_increment": 1,
             },
             operation=f"meta_hierarchy_insights_{entity_level}",
+        )
+
+    def fetch_insights_breakdown(
+        self,
+        target_id: str,
+        breakdown_group: str,
+        date_preset: str = "last_30d",
+        level: str | None = None,
+        *,
+        time_range: dict[str, str] | None = None,
+        time_increment: int = 1,
+    ) -> list[dict[str, Any]]:
+        """Fetch all pages of one isolated Insights breakdown group."""
+        try:
+            dimensions = _BREAKDOWN_DIMENSIONS[breakdown_group]
+        except KeyError as error:
+            raise ValueError(f"Unsupported Meta breakdown group: {breakdown_group}") from error
+        node_id = str(target_id).strip()
+        if not node_id:
+            raise ValueError("Meta breakdown target ID is required.")
+        if node_id.isdigit() and level in (None, "account"):
+            node_id = f"act_{node_id}"
+        params: dict[str, Any] = {
+            "breakdowns": ",".join(dimensions),
+            "date_preset": date_preset,
+            "time_increment": time_increment,
+        }
+        if level is not None:
+            params["level"] = level
+        if time_range is not None:
+            params["time_range"] = json.dumps(time_range, separators=(",", ":"))
+        return self._get_all(
+            f"{node_id}/insights",
+            fields=_INSIGHT_FIELDS,
+            account_or_session=node_id,
+            params=params,
+            operation=f"meta_hierarchy_insights_breakdown_{breakdown_group}",
         )

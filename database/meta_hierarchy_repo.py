@@ -10,6 +10,9 @@ from database.database import fetch_all, run_query, run_transaction, upsert_rows
 
 ENVIRONMENTS = frozenset({"production", "sandbox", "demo"})
 ENTITY_LEVELS = frozenset({"account", "campaign", "adset", "ad"})
+BREAKDOWN_GROUPS = frozenset({
+    "demographics", "geo", "placement", "device", "hourly",
+})
 _ZERO_DECIMAL_CURRENCIES = frozenset({
     "BIF", "CLP", "DJF", "GNF", "ISK", "JPY", "KMF", "KRW", "PYG",
     "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
@@ -50,7 +53,15 @@ _TABLE_FIELDS: dict[str, tuple[str, ...]] = {
         "environment", "entity_level", "entity_id", "business_id",
         "ad_account_id", "date_start", "date_stop", "currency", "spend",
         "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
-        "actions_json", "cost_per_action_json", "raw_json", "synced_at",
+        "actions_json", "action_values_json", "cost_per_action_json",
+        "attribution_setting", "raw_json", "synced_at",
+    ),
+    "meta_insights_breakdowns": (
+        "environment", "breakdown_group", "entity_level", "entity_id",
+        "business_id", "ad_account_id", "date_start", "date_stop", "currency",
+        "dimension_key", "dimensions_json", "spend", "impressions", "reach",
+        "clicks", "ctr", "cpc", "cpm", "actions_json", "action_values_json",
+        "cost_per_action_json", "attribution_setting", "raw_json", "synced_at",
     ),
     "meta_extracted_nodes": (
         "environment", "node_type", "node_id", "provider_id", "raw_json",
@@ -69,6 +80,10 @@ _IDENTIFIERS = {
     "meta_insights_daily": (
         "entity_level", "entity_id", "business_id", "ad_account_id",
         "date_start", "date_stop",
+    ),
+    "meta_insights_breakdowns": (
+        "breakdown_group", "entity_level", "entity_id", "business_id",
+        "ad_account_id", "date_start", "date_stop", "dimension_key",
     ),
     "meta_extracted_nodes": ("node_type", "node_id"),
 }
@@ -121,6 +136,47 @@ def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
             row[field] = str(value).strip() if field.endswith("_id") else value
         if table == "meta_insights_daily" and row["entity_level"] not in ENTITY_LEVELS:
             raise ValueError("entity_level must be account, campaign, adset, or ad")
+        if table == "meta_insights_breakdowns":
+            if row["entity_level"] not in ENTITY_LEVELS:
+                raise ValueError("entity_level must be account, campaign, adset, or ad")
+            if row["breakdown_group"] not in BREAKDOWN_GROUPS:
+                raise ValueError("Unsupported Meta Insights breakdown group.")
+            for field in ("spend", "ctr", "cpc", "cpm"):
+                value = source.get(field)
+                if value is not None:
+                    if isinstance(value, bool):
+                        raise ValueError(f"{field} must be a decimal or null.")
+                    try:
+                        decimal_value = Decimal(str(value))
+                    except (InvalidOperation, ValueError) as error:
+                        raise ValueError(f"{field} must be a decimal or null.") from error
+                    if not decimal_value.is_finite():
+                        raise ValueError(f"{field} must be a finite decimal or null.")
+                    scaled_value = decimal_value.scaleb(8)
+                    if (
+                        decimal_value.copy_abs() >= Decimal("1000000000000")
+                        or scaled_value != scaled_value.to_integral_value()
+                    ):
+                        raise ValueError(
+                            f"{field} cannot be stored exactly as DECIMAL(20,8)."
+                        )
+                    row[field] = decimal_value
+            for field in ("impressions", "reach", "clicks"):
+                value = source.get(field)
+                if value is not None:
+                    if isinstance(value, bool):
+                        raise ValueError(f"{field} must be an integer or null.")
+                    try:
+                        exact = Decimal(str(value))
+                    except (InvalidOperation, ValueError) as error:
+                        raise ValueError(f"{field} must be an integer or null.") from error
+                    if not exact.is_finite() or exact != exact.to_integral_value():
+                        raise ValueError(f"{field} must be an integer or null.")
+                    if exact < -(2 ** 63) or exact > (2 ** 63) - 1:
+                        raise ValueError(f"{field} exceeds the BIGINT range.")
+                    row[field] = int(exact)
+            if len(str(row["dimension_key"])) > 191:
+                raise ValueError("dimension_key exceeds the maximum length of 191.")
         if row["raw_json"] is None:
             row["raw_json"] = source
         if row["synced_at"] is None:
@@ -155,6 +211,16 @@ def upsert_ads(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
 
 def upsert_insights(rows: dict[str, Any] | list[dict[str, Any]]) -> int:
     return _upsert("meta_insights_daily", rows)
+
+
+def upsert_insight(row: dict[str, Any]) -> int:
+    return _upsert("meta_insights_daily", row)
+
+
+def upsert_insight_breakdown(
+    rows: dict[str, Any] | list[dict[str, Any]],
+) -> int:
+    return _upsert("meta_insights_breakdowns", rows)
 
 
 def upsert_extracted_node(row: dict[str, Any]) -> int:
@@ -307,7 +373,58 @@ def list_insights(
     query += " ORDER BY `date_start` DESC, `entity_level` ASC, `entity_id` ASC"
     return _decode_rows(
         run_query(query, parameters),
-        ("raw_json", "actions_json", "cost_per_action_json"),
+        (
+            "raw_json", "actions_json", "action_values_json",
+            "cost_per_action_json",
+        ),
+    )
+
+
+def list_insight_breakdowns(
+    environment: str,
+    breakdown_group: str | None = None,
+    entity_level: str | None = None,
+    entity_id: str | None = None,
+    business_id: str | None = None,
+    ad_account_id: str | None = None,
+    date_start: str | None = None,
+    date_stop: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    if limit < 1 or limit > 500:
+        raise ValueError("limit must be between 1 and 500.")
+    if breakdown_group is not None and breakdown_group not in BREAKDOWN_GROUPS:
+        raise ValueError("Unsupported Meta Insights breakdown group.")
+    if entity_level is not None and entity_level not in ENTITY_LEVELS:
+        raise ValueError("entity_level must be account, campaign, adset, or ad")
+    query = "SELECT * FROM `meta_insights_breakdowns` WHERE `environment` = %s"
+    parameters: list[Any] = [_validate_environment(environment)]
+    for column, value in (
+        ("breakdown_group", breakdown_group),
+        ("entity_level", entity_level),
+        ("entity_id", entity_id),
+        ("business_id", business_id),
+        ("ad_account_id", ad_account_id),
+    ):
+        if value is not None:
+            query += f" AND `{column}` = %s"
+            parameters.append(value)
+    if date_start is not None:
+        query += " AND `date_start` >= %s"
+        parameters.append(date_start)
+    if date_stop is not None:
+        query += " AND `date_stop` <= %s"
+        parameters.append(date_stop)
+    query += (
+        " ORDER BY `date_start` DESC, `dimension_key` ASC LIMIT %s"
+    )
+    parameters.append(limit)
+    return _decode_rows(
+        run_query(query, parameters),
+        (
+            "dimensions_json", "actions_json", "action_values_json",
+            "cost_per_action_json", "raw_json",
+        ),
     )
 
 

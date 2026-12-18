@@ -215,6 +215,90 @@ def get_performance_breakdown(
     )
 
 
+def get_breakdown_summary(
+    environment: str,
+    breakdown_group: str,
+    entity_level: str = "campaign",
+    entity_id: str | None = None,
+    business_id: str | None = None,
+    ad_account_id: str | None = None,
+) -> list[dict[str, Any]]:
+    if breakdown_group not in meta_hierarchy_repo.BREAKDOWN_GROUPS:
+        raise ValueError("Unsupported Meta Insights breakdown group.")
+    if entity_level not in meta_hierarchy_repo.ENTITY_LEVELS:
+        raise ValueError("entity_level must be account, campaign, adset, or ad")
+    rows = meta_hierarchy_repo.list_insight_breakdowns(
+        environment,
+        breakdown_group=breakdown_group,
+        entity_level=entity_level,
+        entity_id=entity_id,
+        business_id=business_id,
+        ad_account_id=ad_account_id,
+    )
+    grouped: dict[tuple[str, Any], list[dict[str, Any]]] = defaultdict(list)
+    for row in rows:
+        grouped[(str(row.get("dimension_key") or ""), row.get("currency"))].append(row)
+
+    def decimal_sum(
+        source_rows: list[dict[str, Any]],
+        field: str,
+    ) -> Decimal | None:
+        values = [_decimal(row.get(field)) for row in source_rows]
+        if not values or any(value is None for value in values):
+            return None
+        return sum((value for value in values if value is not None), Decimal(0))
+
+    def integer_sum(
+        source_rows: list[dict[str, Any]],
+        field: str,
+    ) -> int | None:
+        values = [row.get(field) for row in source_rows]
+        if not values or any(value is None for value in values):
+            return None
+        return sum(int(value) for value in values)
+
+    results: list[dict[str, Any]] = []
+    for (dimension_key, currency), source_rows in grouped.items():
+        spend = decimal_sum(source_rows, "spend")
+        impressions = integer_sum(source_rows, "impressions")
+        clicks = integer_sum(source_rows, "clicks")
+        reach = source_rows[0].get("reach") if len(source_rows) == 1 else None
+        ctr = (
+            Decimal(clicks) * Decimal(100) / Decimal(impressions)
+            if clicks is not None and impressions not in (None, 0)
+            else None
+        )
+        cpc = (
+            spend / Decimal(clicks)
+            if spend is not None and clicks not in (None, 0)
+            else None
+        )
+        cpm = (
+            spend * Decimal(1000) / Decimal(impressions)
+            if spend is not None and impressions not in (None, 0)
+            else None
+        )
+        results.append({
+            "breakdown_group": breakdown_group,
+            "dimension_key": dimension_key,
+            "currency": currency,
+            "spend": spend,
+            "impressions": impressions,
+            "reach": reach,
+            "clicks": clicks,
+            "ctr": ctr,
+            "cpc": cpc,
+            "cpm": cpm,
+        })
+    return sorted(
+        results,
+        key=lambda row: (
+            row["dimension_key"],
+            str(row["currency"] or ""),
+        ),
+    )
+
+
 def _active_entity_keys(environment: str) -> set[tuple[str, str]]:
     keys: set[tuple[str, str]] = set()
     for row in meta_hierarchy_repo.list_ad_accounts(environment):

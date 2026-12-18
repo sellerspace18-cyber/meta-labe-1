@@ -1,10 +1,15 @@
 """Authenticated read and demo-management endpoints for Meta hierarchy data."""
 
+from decimal import Decimal
 from typing import Any
 
 from fastapi import APIRouter, Query
 
 from backend.schemas.meta_hierarchy import (
+    MetaBreakdownAnalyticsRow,
+    MetaBreakdownExtractRequest,
+    MetaBreakdownExtractionResponse,
+    MetaBreakdownGroup,
     MetaDemoResetResponse,
     MetaDemoSeedResponse,
     MetaEnvironment,
@@ -33,6 +38,13 @@ from backend.services.meta_tree_extractor import (
     get_stored_meta_tree,
 )
 router = APIRouter(prefix="/meta-hierarchy", tags=["Meta Hierarchy"])
+_DECIMAL_BREAKDOWN_FIELDS = ("spend", "ctr", "cpc", "cpm")
+
+
+def _decimal_text(value: Any) -> str | None:
+    if value is None:
+        return None
+    return format(value, "f") if isinstance(value, Decimal) else str(value)
 
 
 @router.get("/requirements")
@@ -170,6 +182,41 @@ def insights(
     )
 
 
+@router.get("/breakdowns")
+def breakdowns(
+    environment: MetaEnvironment = "production",
+    breakdown_group: MetaBreakdownGroup | None = None,
+    entity_level: MetaEntityLevel | None = None,
+    entity_id: str | None = Query(default=None, min_length=1, max_length=128),
+    business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+    date_start: str | None = Query(default=None, min_length=10, max_length=10),
+    date_stop: str | None = Query(default=None, min_length=10, max_length=10),
+    limit: int = Query(default=500, ge=1, le=500),
+) -> list[dict[str, Any]]:
+    rows = meta_hierarchy.list_insight_breakdowns(
+        environment,
+        breakdown_group=breakdown_group,
+        entity_level=entity_level,
+        entity_id=entity_id,
+        business_id=business_id,
+        ad_account_id=ad_account_id,
+        date_start=date_start,
+        date_stop=date_stop,
+        limit=limit,
+    )
+    return [
+        {
+            **row,
+            **{
+                field: _decimal_text(row.get(field))
+                for field in _DECIMAL_BREAKDOWN_FIELDS
+            },
+        }
+        for row in rows
+    ]
+
+
 @router.get("/summary", response_model=list[MetaHierarchySummary])
 def summary(
     environment: MetaEnvironment = "production",
@@ -203,6 +250,7 @@ def sync_hierarchy(
         provider_id=request.provider_id,
         date_preset=request.date_preset,
         levels=request.levels,
+        breakdown_groups=request.breakdown_groups,
     )
 
 
@@ -225,6 +273,56 @@ def performance(
         ad_account_id,
         date_start,
         date_stop,
+    )
+
+
+@router.get(
+    "/analytics/breakdowns",
+    response_model=list[MetaBreakdownAnalyticsRow],
+)
+def breakdown_analytics(
+    environment: MetaEnvironment = "demo",
+    breakdown_group: MetaBreakdownGroup = Query(...),
+    entity_level: MetaEntityLevel = "campaign",
+    entity_id: str | None = Query(default=None, min_length=1, max_length=128),
+    business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+) -> list[dict[str, Any]]:
+    rows = meta_analytics.get_breakdown_summary(
+        environment,
+        breakdown_group,
+        entity_level,
+        entity_id,
+        business_id,
+        ad_account_id,
+    )
+    return [
+        {
+            **row,
+            **{
+                field: _decimal_text(row.get(field))
+                for field in _DECIMAL_BREAKDOWN_FIELDS
+            },
+        }
+        for row in rows
+    ]
+
+
+@router.post(
+    "/extract-breakdowns",
+    response_model=MetaBreakdownExtractionResponse,
+)
+def extract_breakdowns(
+    request: MetaBreakdownExtractRequest,
+) -> dict[str, Any]:
+    return meta_hierarchy_sync.extract_meta_breakdowns(
+        environment=request.environment,
+        ad_account_id=request.ad_account_id,
+        entity_id=request.entity_id,
+        entity_level=request.entity_level,
+        breakdown_groups=request.breakdown_groups,
+        provider_id=request.provider_id,
+        date_preset=request.date_preset,
     )
 
 

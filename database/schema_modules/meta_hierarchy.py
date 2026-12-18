@@ -213,7 +213,9 @@ TABLES: dict[str, dict[str, Any]] = {
                 cpc DECIMAL(14,4) NULL,
                 cpm DECIMAL(14,4) NULL,
                 actions_json LONGTEXT NULL,
+                action_values_json LONGTEXT NULL,
                 cost_per_action_json LONGTEXT NULL,
+                attribution_setting VARCHAR(128) NULL,
                 raw_json LONGTEXT NOT NULL,
                 synced_at DATETIME NOT NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -229,11 +231,81 @@ TABLES: dict[str, dict[str, Any]] = {
             "id", "environment", "entity_level", "entity_id", "business_id",
             "ad_account_id", "date_start", "date_stop", "currency", "spend",
             "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
-            "actions_json", "cost_per_action_json", "raw_json", "synced_at",
-            "created_at", "updated_at",
+            "actions_json", "action_values_json", "cost_per_action_json",
+            "attribution_setting", "raw_json", "synced_at", "created_at",
+            "updated_at",
         ),
+        "add_columns": {
+            "action_values_json": (
+                "ALTER TABLE `meta_insights_daily` "
+                "ADD COLUMN `action_values_json` LONGTEXT NULL"
+            ),
+            "attribution_setting": (
+                "ALTER TABLE `meta_insights_daily` "
+                "ADD COLUMN `attribution_setting` VARCHAR(128) NULL"
+            ),
+        },
         "primary_key": (
             "environment", "entity_level", "entity_id", "date_start", "date_stop",
+        ),
+    },
+    "meta_insights_breakdowns": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS meta_insights_breakdowns (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                environment ENUM('production', 'sandbox', 'demo') NOT NULL,
+                breakdown_group ENUM(
+                    'demographics', 'geo', 'placement', 'device', 'hourly'
+                ) NOT NULL,
+                entity_level ENUM('account', 'campaign', 'adset', 'ad') NOT NULL,
+                entity_id VARCHAR(128) NOT NULL,
+                business_id VARCHAR(128) NOT NULL,
+                ad_account_id VARCHAR(128) NOT NULL,
+                date_start DATE NOT NULL,
+                date_stop DATE NOT NULL,
+                currency VARCHAR(8) NULL,
+                dimension_key VARCHAR(191) NOT NULL,
+                dimensions_json LONGTEXT NOT NULL,
+                spend DECIMAL(20,8) NULL,
+                impressions BIGINT NULL,
+                reach BIGINT NULL,
+                clicks BIGINT NULL,
+                ctr DECIMAL(20,8) NULL,
+                cpc DECIMAL(20,8) NULL,
+                cpm DECIMAL(20,8) NULL,
+                actions_json LONGTEXT NULL,
+                action_values_json LONGTEXT NULL,
+                cost_per_action_json LONGTEXT NULL,
+                attribution_setting VARCHAR(128) NULL,
+                raw_json LONGTEXT NOT NULL,
+                synced_at DATETIME NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                UNIQUE KEY uq_meta_insights_breakdown_identity (
+                    environment, breakdown_group, entity_level, entity_id,
+                    date_start, date_stop, dimension_key
+                ),
+                INDEX idx_meta_insights_breakdown_business (
+                    environment, business_id, breakdown_group, date_start
+                ),
+                INDEX idx_meta_insights_breakdown_entity (
+                    environment, entity_level, entity_id, breakdown_group
+                )
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "environment", "breakdown_group", "entity_level",
+            "entity_id", "business_id", "ad_account_id", "date_start",
+            "date_stop", "currency", "dimension_key", "dimensions_json",
+            "spend", "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
+            "actions_json", "action_values_json", "cost_per_action_json",
+            "attribution_setting", "raw_json", "synced_at", "created_at",
+            "updated_at",
+        ),
+        "primary_key": (
+            "environment", "breakdown_group", "entity_level", "entity_id",
+            "date_start", "date_stop", "dimension_key",
         ),
     },
     "meta_extracted_nodes": {

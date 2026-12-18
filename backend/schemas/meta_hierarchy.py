@@ -9,7 +9,10 @@ from pydantic import BaseModel, Field
 
 MetaEnvironment = Literal["production", "sandbox", "demo"]
 MetaEntityLevel = Literal["account", "campaign", "adset", "ad"]
-MetaSyncStatus = Literal["synced", "failed", "skipped"]
+MetaBreakdownGroup = Literal[
+    "demographics", "geo", "placement", "device", "hourly",
+]
+MetaSyncStatus = Literal["synced", "partial", "failed", "skipped"]
 MetaNodeType = Literal[
     "profile", "business", "ad_account", "page",
     "campaign", "adset", "ad", "creative",
@@ -41,6 +44,7 @@ class MetaHierarchySyncRequest(BaseModel):
     provider_id: int | None = Field(default=None, ge=1)
     date_preset: str = Field(default="last_7d", min_length=1, max_length=32)
     levels: list[MetaEntityLevel] | None = None
+    breakdown_groups: list[MetaBreakdownGroup] | None = None
 
 
 class MetaHierarchySyncBusinessResult(BaseModel):
@@ -48,14 +52,40 @@ class MetaHierarchySyncBusinessResult(BaseModel):
     status: MetaSyncStatus
     message: str | None = None
     counts: dict[str, int] = Field(default_factory=dict)
+    throttle_usage: dict[str, Any] = Field(default_factory=dict)
 
 
 class MetaHierarchySyncResponse(BaseModel):
     environment: MetaEnvironment
     businesses: list[MetaHierarchySyncBusinessResult]
-    synced: int
-    failed: int
-    skipped: int
+    status: MetaSyncStatus = "synced"
+    synced: int = 0
+    partial: int = 0
+    failed: int = 0
+    skipped: int = 0
+    breakdowns: int = 0
+    throttle_usage: dict[str, Any] = Field(default_factory=dict)
+
+
+class MetaBreakdownExtractRequest(BaseModel):
+    environment: MetaEnvironment = "production"
+    ad_account_id: str | None = Field(default=None, min_length=1, max_length=128)
+    entity_id: str | None = Field(default=None, min_length=1, max_length=128)
+    entity_level: MetaEntityLevel | None = None
+    breakdown_groups: list[MetaBreakdownGroup] = Field(
+        default_factory=lambda: [
+            "demographics", "geo", "placement", "device", "hourly",
+        ]
+    )
+    provider_id: int | None = Field(default=None, ge=1)
+    date_preset: str = Field(default="last_30d", min_length=1, max_length=32)
+
+
+class MetaBreakdownExtractionResponse(BaseModel):
+    status: MetaExtractionStatus
+    counts: dict[str, int]
+    throttle_usage: dict[str, Any]
+    errors: list[dict[str, Any]]
 
 
 class MetaTreeExtractRequest(BaseModel):
@@ -94,6 +124,19 @@ class MetaPerformanceRow(BaseModel):
     leads: int | float | None
     cost_per_message: int | float | None
     cost_per_purchase: int | float | None
+
+
+class MetaBreakdownAnalyticsRow(BaseModel):
+    breakdown_group: MetaBreakdownGroup
+    dimension_key: str
+    currency: str | None
+    spend: str | None
+    impressions: int | None
+    reach: int | None
+    clicks: int | None
+    ctr: str | None
+    cpc: str | None
+    cpm: str | None
 
 
 class MetaAnalyticsDiagnosticsResponse(BaseModel):
