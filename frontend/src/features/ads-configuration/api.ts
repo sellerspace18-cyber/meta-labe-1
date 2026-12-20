@@ -2,6 +2,7 @@ import { baseRequest } from "@/services/api";
 import type {
   Provider,
   ProviderDraft,
+  ConnectionPreset,
   ProviderPreset,
   NoyauEvent,
   NoyauSeverity,
@@ -32,6 +33,7 @@ function queryString(filters: Record<string, string | number | boolean | undefin
 export const providersApi = {
   list: () => baseRequest<{ providers: Provider[] }>("/api/providers"),
   presets: () => baseRequest<{ presets: ProviderPreset[] }>("/api/providers/presets"),
+  connectionPresets: () => baseRequest<{ presets: ConnectionPreset[] }>("/api/providers/connection-presets"),
   summary: () => baseRequest<NoyauSummary>("/api/providers/summary"),
   events: ({ providerId, severity, limit = 100 }: ProviderListFilters = {}) =>
     baseRequest<{ events: NoyauEvent[] }>(`/api/providers/events${queryString({
@@ -50,6 +52,11 @@ export const providersApi = {
     baseRequest<Provider>("/api/providers", {
       method: "POST",
       body: JSON.stringify(values),
+    }),
+  createGuided: (preset_id: string, values: Record<string, string>) =>
+    baseRequest<Provider>("/api/providers/connection-wizard", {
+      method: "POST",
+      body: JSON.stringify({ preset_id, values }),
     }),
   update: (id: number, values: Partial<ProviderDraft> & { slug?: string }) =>
     baseRequest<Provider>(`/api/providers/${id}`, {

@@ -1,6 +1,8 @@
 """AI Agent chat and editable MySQL message routes."""
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
 
 from backend.schemas import (
     AIChatMessage,
@@ -9,8 +11,9 @@ from backend.schemas import (
     AIAgentChatRequest,
     AIAgentChatResponse,
 )
-from backend.services.auth import require_auth
-from backend.services.ai_agent import chat
+from backend.services.auth import require_auth, resolve_workspace_owner_id
+from backend.services.ai_agent import AIAgentProviderError, chat
+from backend.services.capability_hub import CapabilityHubError
 from database import ai_messages_repo
 
 router = APIRouter(
@@ -19,9 +22,35 @@ router = APIRouter(
 )
 
 
+def _workspace_owner_id(
+    owner_user_id: int | None = Query(default=None, ge=1),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> int:
+    return resolve_workspace_owner_id(current_user, owner_user_id)
+
+
 @router.post("/ai-agent/chat", response_model=AIAgentChatResponse)
-def ai_agent_chat(request: AIAgentChatRequest) -> AIAgentChatResponse:
-    return chat(request.message, request.account_id)
+def ai_agent_chat(
+    request: AIAgentChatRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> AIAgentChatResponse:
+    try:
+        return chat(
+            request.message,
+            request.account_id,
+            owner_user_id=workspace_owner_id,
+            provider_id=request.provider_id,
+        )
+    except CapabilityHubError as error:
+        raise HTTPException(
+            status_code=503,
+            detail={"error_code": error.error_code, "message": str(error)},
+        ) from error
+    except AIAgentProviderError as error:
+        raise HTTPException(
+            status_code=502,
+            detail={"error_code": "META_API_ERR", "message": str(error)},
+        ) from error
 
 
 @router.get("/ai-agent/messages", response_model=AIChatMessageListResponse)

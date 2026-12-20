@@ -55,6 +55,7 @@ def _resolve_credentials(
     node_type: str,
     provider_id: int | None,
     environment: str,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     spec = get_meta_requirements_catalog()[node_type]
     provider_slug = _provider_slug(node_type, environment)
@@ -66,6 +67,7 @@ def _resolve_credentials(
         unavailable_message="Meta provider is not available.",
         missing_token_message="Meta access token is not configured.",
         include_context=True,
+        owner_user_id=owner_user_id,
     )
 
 
@@ -95,7 +97,15 @@ def _account_context(
     account_id: str | None,
     credentials: dict[str, Any],
 ) -> dict[str, Any]:
-    accounts = meta_hierarchy_repo.list_ad_accounts(environment)
+    owner_user_id = credentials.get("owner_user_id")
+    accounts = (
+        meta_hierarchy_repo.list_ad_accounts(environment)
+        if owner_user_id is None
+        else meta_hierarchy_repo.list_ad_accounts(
+            environment,
+            owner_user_id=owner_user_id,
+        )
+    )
     account = next(
         (
             row for row in accounts
@@ -115,6 +125,7 @@ def _store_raw_node(
     raw: dict[str, Any],
     environment: str,
     provider_id: int | None,
+    owner_user_id: int | None = None,
 ) -> str:
     id_field = {
         "profile": "profile_id",
@@ -129,6 +140,10 @@ def _store_raw_node(
     node_id = _id(raw, id_field)
     meta_hierarchy_repo.upsert_extracted_node({
         "environment": environment,
+        **(
+            {"owner_user_id": owner_user_id}
+            if owner_user_id is not None else {}
+        ),
         "node_type": node_type,
         "node_id": node_id,
         "provider_id": provider_id,
@@ -183,23 +198,44 @@ def _record_reported_issue(
     record_service_error("meta_tree_extractor", step, issue["message"])
 
 
+def _record_note(
+    issues: list[dict[str, Any]],
+    code: str,
+    message: str,
+    step: str,
+    how_to_fix: list[str] | None = None,
+) -> None:
+    issues.append({
+        "code": code,
+        "severity": "INFO",
+        "message": message,
+        "step": step,
+        "how_to_fix": how_to_fix or [],
+    })
+
+
 def _store_hierarchy_node(
     node_type: str,
     raw: dict[str, Any],
     environment: str,
     provider_id: int | None,
     context: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     source = dict(context)
     if node_type == "profile":
-        node_id = _store_raw_node(node_type, raw, environment, provider_id)
+        node_id = _store_raw_node(
+            node_type, raw, environment, provider_id, owner_user_id,
+        )
         return {"id": node_id}
     if node_type == "creative":
-        node_id = _store_raw_node(node_type, raw, environment, provider_id)
+        node_id = _store_raw_node(
+            node_type, raw, environment, provider_id, owner_user_id,
+        )
         return {"id": node_id}
     if node_type == "business":
         node_id = _id(raw, "business_id")
-        persist_business(environment, raw, provider_id)
+        persist_business(environment, raw, provider_id, owner_user_id)
         return {"id": node_id, "business_id": node_id}
     if node_type == "ad_account":
         node_id = _account_id(_id(raw, "ad_account_id"))
@@ -208,10 +244,12 @@ def _store_hierarchy_node(
             business_id = raw["business"].get("id")
         if not business_id:
             return {
-                "id": _store_raw_node(node_type, raw, environment, provider_id),
+                "id": _store_raw_node(
+                    node_type, raw, environment, provider_id, owner_user_id,
+                ),
                 "_missing_parent": "META_BUSINESS_ID",
             }
-        persist_account(environment, str(business_id), raw)
+        persist_account(environment, str(business_id), raw, owner_user_id)
         return {
             "id": node_id,
             "account_id": node_id,
@@ -223,11 +261,17 @@ def _store_hierarchy_node(
         business_id = source.get("business_id") or raw.get("business_id")
         if not business_id:
             return {
-                "id": _store_raw_node(node_type, raw, environment, provider_id),
+                "id": _store_raw_node(
+                    node_type, raw, environment, provider_id, owner_user_id,
+                ),
                 "_missing_parent": "META_BUSINESS_ID",
             }
         meta_hierarchy_repo.upsert_pages({
             "environment": environment,
+            **(
+                {"owner_user_id": owner_user_id}
+                if owner_user_id is not None else {}
+            ),
             "page_id": node_id,
             "business_id": str(business_id),
             "name": raw.get("name"),
@@ -245,7 +289,9 @@ def _store_hierarchy_node(
         if not account_id or not business_id:
             missing = "META_AD_ACCOUNT_ID" if not account_id else "META_BUSINESS_ID"
             return {
-                "id": _store_raw_node(node_type, raw, environment, provider_id),
+                "id": _store_raw_node(
+                    node_type, raw, environment, provider_id, owner_user_id,
+                ),
                 "_missing_parent": missing,
             }
         persist_campaign(
@@ -254,6 +300,7 @@ def _store_hierarchy_node(
             account_id,
             raw,
             account.get("currency"),
+            owner_user_id,
         )
         return {
             "id": node_id,
@@ -274,7 +321,9 @@ def _store_hierarchy_node(
                 else "META_BUSINESS_ID"
             )
             return {
-                "id": _store_raw_node(node_type, raw, environment, provider_id),
+                "id": _store_raw_node(
+                    node_type, raw, environment, provider_id, owner_user_id,
+                ),
                 "_missing_parent": missing,
             }
         persist_adset(
@@ -284,6 +333,7 @@ def _store_hierarchy_node(
             campaign_id,
             raw,
             account.get("currency"),
+            owner_user_id,
         )
         return {
             "id": node_id,
@@ -307,7 +357,9 @@ def _store_hierarchy_node(
                 else "META_BUSINESS_ID"
             )
             return {
-                "id": _store_raw_node(node_type, raw, environment, provider_id),
+                "id": _store_raw_node(
+                    node_type, raw, environment, provider_id, owner_user_id,
+                ),
                 "_missing_parent": missing,
             }
         creative = raw.get("creative")
@@ -320,6 +372,7 @@ def _store_hierarchy_node(
             campaign_id,
             adset_id,
             raw,
+            owner_user_id,
         )
         return {
             "id": node_id,
@@ -372,10 +425,17 @@ def _context_for(
     if not context["business_id"]:
         context["business_id"] = account_context.get("business_id")
     context["currency"] = account_context.get("currency")
+    owner_user_id = credentials.get("owner_user_id")
     if node_type == "adset":
         stored = next(
             (
-                row for row in meta_hierarchy_repo.list_adsets(environment)
+                row for row in meta_hierarchy_repo.list_adsets(
+                    environment,
+                    **(
+                        {"owner_user_id": owner_user_id}
+                        if owner_user_id is not None else {}
+                    ),
+                )
                 if str(row.get("adset_id")) == str(extracted.get("adset_id"))
             ),
             {},
@@ -384,7 +444,13 @@ def _context_for(
     if node_type == "page":
         stored = next(
             (
-                row for row in meta_hierarchy_repo.list_pages(environment)
+                row for row in meta_hierarchy_repo.list_pages(
+                    environment,
+                    **(
+                        {"owner_user_id": owner_user_id}
+                        if owner_user_id is not None else {}
+                    ),
+                )
                 if str(row.get("page_id")) == str(
                     raw.get("page_id", raw.get("id"))
                 )
@@ -395,7 +461,13 @@ def _context_for(
     if node_type == "ad":
         stored = next(
             (
-                row for row in meta_hierarchy_repo.list_ads(environment)
+                row for row in meta_hierarchy_repo.list_ads(
+                    environment,
+                    **(
+                        {"owner_user_id": owner_user_id}
+                        if owner_user_id is not None else {}
+                    ),
+                )
                 if str(row.get("ad_id")) == str(extracted.get("ad_id"))
             ),
             {},
@@ -413,6 +485,7 @@ def extract_meta_node(
     include_children: bool = False,
     include_insights: bool = False,
     date_preset: str = "last_7d",
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     """Fetch and persist one explicitly selected Meta node and optional edges."""
     readiness = check_extraction_readiness(
@@ -420,6 +493,7 @@ def extract_meta_node(
         target_id,
         provider_id,
         environment=environment,
+        owner_user_id=owner_user_id,
     )
     counts = {key: 0 for key in _COUNT_KEYS}
     result: dict[str, Any] = {
@@ -443,7 +517,12 @@ def extract_meta_node(
         result["status"] = "blocked"
         return result
     try:
-        credentials = _resolve_credentials(node_type, provider_id, environment)
+        credentials = _resolve_credentials(
+            node_type,
+            provider_id,
+            environment,
+            owner_user_id,
+        )
     except Exception as error:
         _record_step_error(
             result["errors"], error, "resolve_credentials", node_type, provider_id,
@@ -494,6 +573,7 @@ def extract_meta_node(
             environment,
             credentials["provider_id"],
             context,
+            owner_user_id,
         )
         result["extracted_node"] = raw
         counts[_count_key(node_type)] += 1
@@ -559,6 +639,17 @@ def extract_meta_node(
                     credentials["provider_id"],
                 )
                 continue
+            if node_type == "profile" and not children:
+                _record_note(
+                    result["errors"],
+                    "empty_profile_businesses",
+                    "Meta returned no businesses for this profile. The profile may have no Business Portfolio, or the token may lack business_management access.",
+                    "fetch_businesses",
+                    [
+                        "Check that the profile has access to a Business Portfolio.",
+                        "Confirm the Meta token has the business_management permission.",
+                    ],
+                )
             for child in children:
                 try:
                     child_context = dict(context)
@@ -576,6 +667,7 @@ def extract_meta_node(
                         environment,
                         credentials["provider_id"],
                         child_context,
+                        owner_user_id,
                     )
                     counts[_count_key(child_type)] += 1
                     if stored_child.get("_missing_parent"):
@@ -603,6 +695,11 @@ def extract_meta_node(
                         try:
                             meta_hierarchy_repo.upsert_extracted_node({
                                 "environment": environment,
+                                **(
+                                    {"owner_user_id": owner_user_id}
+                                    if owner_user_id is not None
+                                    else {}
+                                ),
                                 "node_type": "creative",
                                 "node_id": str(creative["id"]),
                                 "provider_id": credentials["provider_id"],
@@ -618,7 +715,15 @@ def extract_meta_node(
                                 credentials["provider_id"],
                             )
 
-    if include_insights:
+    if include_insights and node_type in {"profile", "business"}:
+        unsupported_label = "Profile or Business nodes"
+        _record_note(
+            result["errors"],
+            f"{node_type}_insights_unsupported",
+            f"Meta does not provide Insights on {unsupported_label}. Select Ad Account, Campaign, Ad Set, or Ad.",
+            f"skip_{node_type}_insights",
+        )
+    elif include_insights:
         levels = {
             "ad_account": "account",
             "campaign": "campaign",
@@ -653,13 +758,16 @@ def extract_meta_node(
             else:
                 for insight in insight_rows:
                     try:
-                        stored_insights.append(meta_hierarchy.parse_meta_insight_row(
+                        parsed = meta_hierarchy.parse_meta_insight_row(
                             insight,
                             environment,
                             insight_level,
                             business_id=context.get("business_id"),
                             ad_account_id=context.get("account_id"),
-                        ))
+                        )
+                        if owner_user_id is not None:
+                            parsed["owner_user_id"] = owner_user_id
+                        stored_insights.append(parsed)
                     except Exception as error:
                         _record_step_error(
                             result["errors"],
@@ -682,7 +790,11 @@ def extract_meta_node(
                         credentials["provider_id"],
                     )
 
-    result["status"] = "partial" if result["errors"] else "ok"
+    result["status"] = (
+        "partial"
+        if any(issue.get("severity") != "INFO" for issue in result["errors"])
+        else "ok"
+    )
     return result
 
 
@@ -690,10 +802,19 @@ def get_stored_meta_tree(
     environment: str = "production",
     business_id: str | None = None,
     ad_account_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     """Assemble stored hierarchy rows only; this function never calls Meta."""
-    businesses = meta_hierarchy_repo.list_businesses(environment)
-    accounts = meta_hierarchy_repo.list_ad_accounts(environment, business_id)
+    if owner_user_id is None:
+        businesses = meta_hierarchy_repo.list_businesses(environment)
+        accounts = meta_hierarchy_repo.list_ad_accounts(environment, business_id)
+    else:
+        businesses = meta_hierarchy_repo.list_businesses(environment, owner_user_id)
+        accounts = meta_hierarchy_repo.list_ad_accounts(
+            environment,
+            business_id,
+            owner_user_id,
+        )
     if business_id is None and ad_account_id is None:
         selected_business_ids = {
             str(row["business_id"]) for row in businesses
@@ -717,8 +838,17 @@ def get_stored_meta_tree(
         if str(row["business_id"]) in selected_business_ids
     ]
     account_ids = {str(row["ad_account_id"]) for row in accounts}
+    campaign_rows = (
+        meta_hierarchy_repo.list_campaigns(environment, business_id)
+        if owner_user_id is None
+        else meta_hierarchy_repo.list_campaigns(
+            environment,
+            business_id,
+            owner_user_id=owner_user_id,
+        )
+    )
     campaigns = [
-        row for row in meta_hierarchy_repo.list_campaigns(environment, business_id)
+        row for row in campaign_rows
         if str(row.get("ad_account_id")) in account_ids
     ]
     campaign_ids = {str(row["campaign_id"]) for row in campaigns}
@@ -727,6 +857,7 @@ def get_stored_meta_tree(
             environment,
             ad_account_id=_account_id(ad_account_id),
             business_id=business_id,
+            **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         )
         if str(row.get("campaign_id")) in campaign_ids
     ]
@@ -735,9 +866,18 @@ def get_stored_meta_tree(
         environment,
         ad_account_id=_account_id(ad_account_id),
         business_id=business_id,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
     )
     ads = [row for row in ads if str(row.get("adset_id")) in adset_ids]
-    pages = meta_hierarchy_repo.list_pages(environment, business_id)
+    pages = (
+        meta_hierarchy_repo.list_pages(environment, business_id)
+        if owner_user_id is None
+        else meta_hierarchy_repo.list_pages(
+            environment,
+            business_id,
+            owner_user_id,
+        )
+    )
     if selected_business_ids:
         pages = [
             row for row in pages

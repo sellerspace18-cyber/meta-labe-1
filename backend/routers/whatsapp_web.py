@@ -18,15 +18,24 @@ from backend.schemas import (
 )
 from backend.services import whatsapp_web as whatsapp_web_service
 from backend.services.whatsapp_events import subscribe, unsubscribe
-from backend.services.auth import require_auth
+from backend.services.auth import require_auth, resolve_workspace_owner_id
 
 
 router = APIRouter(prefix="/whatsapp-web", tags=["WhatsApp Web"])
 MAX_MEDIA_BYTES = 20 * 1024 * 1024
 
 
+def _workspace_owner_id(
+    owner_user_id: int | None = Query(default=None, ge=1),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> int:
+    return resolve_workspace_owner_id(current_user, owner_user_id)
+
+
 @router.get("/events")
-async def whatsapp_events(_: dict[str, Any] = Depends(require_auth)) -> StreamingResponse:
+async def whatsapp_events(
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> StreamingResponse:
     async def stream():
         event_queue = subscribe()
         try:
@@ -38,6 +47,12 @@ async def whatsapp_events(_: dict[str, Any] = Depends(require_auth)) -> Streamin
                     )
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
+                    continue
+                session_id = str(event["data"].get("session_id") or "")
+                if not session_id or not whatsapp_web_service.session_is_owned(
+                    session_id,
+                    workspace_owner_id,
+                ):
                     continue
                 data = json.dumps(event["data"], default=str, separators=(",", ":"))
                 yield f"event: {event['event_type']}\ndata: {data}\n\n"
@@ -63,63 +78,99 @@ def receive_webhook(
     return whatsapp_web_service.process_webhook(payload.model_dump(exclude_none=True))
 
 
-@router.get("/sessions", dependencies=[Depends(require_auth)])
-def list_sessions() -> list[dict[str, Any]]:
+@router.get("/sessions")
+def list_sessions(
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> list[dict[str, Any]]:
     return whatsapp_web_service.list_sessions_with_bridge()
 
 
-@router.post("/sessions/{session_id}/start", dependencies=[Depends(require_auth)])
-def start_session(session_id: str) -> dict[str, Any]:
-    return whatsapp_web_service.start_session(session_id)
+@router.post("/sessions/{session_id}/start")
+def start_session(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.start_session(session_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
 
-@router.get("/sessions/{session_id}/status", dependencies=[Depends(require_auth)])
-def get_session_status(session_id: str) -> dict[str, Any]:
-    return whatsapp_web_service.session_status(session_id)
+@router.get("/sessions/{session_id}/status")
+def get_session_status(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.session_status(session_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
 
-@router.post("/sessions/{session_id}/logout", dependencies=[Depends(require_auth)])
-def logout_session(session_id: str) -> dict[str, Any]:
-    return whatsapp_web_service.logout_session(session_id)
+@router.post("/sessions/{session_id}/logout")
+def logout_session(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.logout_session(session_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
 
-@router.patch("/sessions/{session_id}", dependencies=[Depends(require_auth)])
+@router.patch("/sessions/{session_id}")
 def update_session(
     session_id: str,
     request: WhatsAppWebSessionUpdate,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.rename_session(session_id, request.display_name)
+        return whatsapp_web_service.rename_session(
+            session_id,
+            request.display_name,
+        )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
 
 
-@router.get("/customers", dependencies=[Depends(require_auth)])
+@router.get("/customers")
 def list_customers(
     session_id: str = Query(..., min_length=2, max_length=40),
     limit: int = Query(default=200, ge=1, le=1000),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return whatsapp_web_service.customers(session_id, limit=limit)
+    try:
+        return whatsapp_web_service.customers(
+            session_id,
+            limit=limit,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
 
-@router.get("/customers/{phone_number}/thread", dependencies=[Depends(require_auth)])
+@router.get("/customers/{phone_number}/thread")
 def get_customer_thread(
     phone_number: str,
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.customer_thread(session_id, phone_number)
+        return whatsapp_web_service.customer_thread(
+            session_id,
+            phone_number,
+        )
     except LookupError:
         raise HTTPException(status_code=404, detail="Customer was not found.") from None
 
 
-@router.patch("/customers/{phone_number}", dependencies=[Depends(require_auth)])
+@router.patch("/customers/{phone_number}")
 def update_customer(
     phone_number: str,
     request: WhatsAppWebCustomerUpdate,
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
         customer = whatsapp_web_service.update_customer(
@@ -127,6 +178,8 @@ def update_customer(
             phone_number,
             request.model_dump(exclude_unset=True),
         )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     if customer is None:
@@ -134,13 +187,19 @@ def update_customer(
     return customer
 
 
-@router.delete("/customers/{phone_number}", dependencies=[Depends(require_auth)])
+@router.delete("/customers/{phone_number}")
 def delete_customer(
     phone_number: str,
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, bool]:
     try:
-        deleted = whatsapp_web_service.delete_customer(session_id, phone_number)
+        deleted = whatsapp_web_service.delete_customer(
+            session_id,
+            phone_number,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     if not deleted:
@@ -148,25 +207,37 @@ def delete_customer(
     return {"deleted": True}
 
 
-@router.post("/customers/{phone_number}/analyze", dependencies=[Depends(require_auth)])
+@router.post("/customers/{phone_number}/analyze")
 def analyze_customer(
     phone_number: str,
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.analyze_customer(session_id, phone_number)
+        return whatsapp_web_service.analyze_customer(
+            session_id,
+            phone_number,
+        )
     except LookupError:
         raise HTTPException(status_code=404, detail="Latest inbound message was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
 
 
-@router.delete("/messages/{message_id}", dependencies=[Depends(require_auth)])
+@router.delete("/messages/{message_id}")
 def delete_message(
     message_id: int = Path(..., ge=1),
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, bool]:
-    if not whatsapp_web_service.delete_message(session_id, message_id):
+    try:
+        deleted = whatsapp_web_service.delete_message(
+            session_id,
+            message_id,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+    if not deleted:
         raise HTTPException(status_code=404, detail="Message was not found.")
     return {"deleted": True}
 
@@ -178,6 +249,7 @@ def delete_message(
 def approve_draft(
     draft_id: int,
     request: WhatsAppWebDraftApproveRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
         return whatsapp_web_service.approve_draft(
@@ -200,25 +272,39 @@ def approve_draft(
 def discard_draft(
     draft_id: int,
     session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.discard_draft(draft_id, session_id)
+        return whatsapp_web_service.discard_draft(
+            draft_id,
+            session_id,
+        )
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
 
 
-@router.post("/messages/send", dependencies=[Depends(require_auth)])
-def send_message(request: WhatsAppWebSendRequest) -> dict[str, Any]:
+@router.post("/messages/send")
+def send_message(
+    request: WhatsAppWebSendRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.send_message(request.model_dump(exclude_none=True))
+        return whatsapp_web_service.send_message(
+            request.model_dump(exclude_none=True),
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
     except whatsapp_web_service.WhatsAppSendRateLimitError as error:
         raise HTTPException(status_code=429, detail=str(error)) from None
 
 
-@router.get("/media/{filename}", dependencies=[Depends(require_auth)])
-def fetch_media(filename: str) -> Response:
+@router.get("/media/{filename}")
+def fetch_media(
+    filename: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> Response:
     try:
         content, media_type = whatsapp_web_service.media(filename)
     except ValueError as error:
@@ -232,13 +318,14 @@ def fetch_media(filename: str) -> Response:
     )
 
 
-@router.post("/messages/send-media", dependencies=[Depends(require_auth)])
+@router.post("/messages/send-media")
 async def send_media(
     session_id: str = Form(...),
     phone_number: str = Form(...),
     media_type: str = Form(...),
     caption: str | None = Form(default=None),
     file: UploadFile = File(...),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     if media_type not in {"image", "audio"}:
         raise HTTPException(status_code=422, detail="Media type must be image or audio.")
@@ -257,6 +344,8 @@ async def send_media(
             mime_type,
             caption,
         )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from None
     except whatsapp_web_service.WhatsAppSendRateLimitError as error:

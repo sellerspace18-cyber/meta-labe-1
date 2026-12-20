@@ -355,18 +355,6 @@ class ClassifiedAdUpdate(BaseModel):
     user_note: str | None = Field(default=None, max_length=10000)
 
 
-class SandboxStatusResponse(BaseModel):
-    token_configured: bool
-    sandbox_ads_enabled: bool
-
-
-class SandboxAdCreateResponse(BaseModel):
-    campaign_id: str
-    ad_set_id: str
-    creative_id: str
-    ad_id: str
-
-
 MetaAccountType = Literal["PRODUCTION", "SANDBOX"]
 MetaConnectionStatus = Literal[
     "ACTIVE",
@@ -663,6 +651,7 @@ class AIAgentChatRequest(BaseModel):
 
     message: str = Field(min_length=1, max_length=2000)
     account_id: str | None = Field(default=None, min_length=1, max_length=64)
+    provider_id: int | None = Field(default=None, ge=1)
 
     @field_validator("message")
     @classmethod
@@ -839,6 +828,7 @@ class ProviderResponse(BaseModel):
     created_at: datetime
     updated_at: datetime
     variables: list[ProviderVariableResponse] = Field(default_factory=list)
+    capabilities: list[str] = Field(default_factory=list)
 
 
 class ProviderListResponse(BaseModel):

@@ -32,16 +32,19 @@
   padding: 13px;
   border: 1px solid var(--border-soft);
   border-radius: 10px;
-  background: rgba(25, 38, 49, .62);
+  background: #fff;
   color: var(--text);
   text-align: left;
   cursor: pointer;
+  box-shadow: 0 2px 9px rgba(48, 56, 75, .025);
+  transition: border-color .2s ease, background .2s ease, box-shadow .2s ease;
 }
 
 .pageCard:hover,
 .pageCardSelected {
-  border-color: rgba(133, 214, 195, .42);
-  background: rgba(61, 131, 112, .1);
+  border-color: rgba(93, 110, 199, .32);
+  background: #fbfbff;
+  box-shadow: 0 5px 16px rgba(48, 56, 75, .06);
 }
 
 .pageCardHeader {
@@ -65,6 +68,7 @@
   font-size: 9px;
   overflow-wrap: anywhere;
 }
+.pageId :global(.copy-button) { margin-left: 5px; }
 
 .pageMeta {
   display: grid;
@@ -88,7 +92,7 @@
 .pageMeta dd {
   margin: 0;
   overflow: hidden;
-  color: #c3ced6;
+  color: #536078;
   font-size: 9px;
   text-overflow: ellipsis;
   overflow-wrap: anywhere;
@@ -121,7 +125,7 @@
 
 .tabs button[aria-selected="true"] {
   border-bottom-color: var(--accent);
-  color: #b9e7da;
+  color: #5666b9;
 }
 
 .postList,
@@ -136,7 +140,7 @@
   padding: 12px;
   border: 1px solid var(--border-soft);
   border-radius: 9px;
-  background: rgba(12, 18, 25, .38);
+  background: #fbfbfd;
 }
 
 .recordHeader {
@@ -148,9 +152,9 @@
 
 .recordText {
   margin: 9px 0;
-  color: #c3ced6;
-  font-size: 10px;
-  line-height: 1.55;
+  color: #536078;
+  font-size: 12px;
+  line-height: 1.65;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
@@ -164,7 +168,7 @@
 }
 
 .recordLink {
-  color: #a5dece;
+  color: #5263bb;
   font-size: 9px;
   text-decoration: none;
 }
@@ -195,7 +199,7 @@
 
 .confirmation p {
   margin: 0;
-  color: #ddc18f;
+  color: #8b682f;
   font-size: 10px;
   line-height: 1.55;
   overflow-wrap: anywhere;
@@ -220,6 +224,10 @@
   overflow-wrap: anywhere;
   white-space: normal;
 }
+.recordTextRow { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.recordTextRow .recordText { min-width: 0; flex: 1; }
+.recordTextRow :global(.copy-button) { flex: 0 0 auto; margin-top: 8px; }
+.recordDetails :global(.copy-button) { margin-left: 4px; }
 
 @media (max-width: 740px) {
   .headerRow {

@@ -1,15 +1,18 @@
 import type { ReactNode } from "react";
+import { DataCard, EmptyState as UIEmptyState, PageHeader, StatCard } from "./ui/index";
+
+export * from "./ui/index";
 
 export function PageHeading({ eyebrow, title, description }: { eyebrow: string; title: string; description: string }) {
-  return <div className="page-heading"><p className="eyebrow">{eyebrow}</p><h1>{title}</h1><p className="page-description">{description}</p></div>;
+  return <PageHeader eyebrow={eyebrow} title={title} subtitle={description} />;
 }
 
-export function Panel({ title, action, children }: { title: string; action?: ReactNode; children: ReactNode }) {
-  return <section className="panel"><div className="panel-heading"><h2>{title}</h2>{action}</div>{children}</section>;
+export function Panel({ title, description, action, children }: { title: string; description?: string; action?: ReactNode; children: ReactNode }) {
+  return <DataCard title={title} description={description} action={action}>{children}</DataCard>;
 }
 
 export function MetricCard({ label, value, note }: { label: string; value: string; note?: string }) {
-  return <div className="metric-card"><p>{label}</p><strong>{value}</strong>{note && <small>{note}</small>}</div>;
+  return <StatCard label={label} value={value} note={note} />;
 }
 
 export function ErrorMessage({ children }: { children: ReactNode }) {
@@ -17,7 +20,7 @@ export function ErrorMessage({ children }: { children: ReactNode }) {
 }
 
 export function EmptyState({ children }: { children: ReactNode }) {
-  return <div className="empty-state">{children}</div>;
+  return <UIEmptyState>{children}</UIEmptyState>;
 }
 
 export function DatePresetField({ value, onChange }: { value: string; onChange: (value: "today" | "yesterday" | "last_7d" | "last_30d") => void }) {
@@ -27,6 +30,7 @@ export function DatePresetField({ value, onChange }: { value: string; onChange: 
 }
 
 export function formatMoney(value: unknown, currency = "USD"): string {
+  if (value === null || value === undefined || value === "") return "—";
   const amount = Number(value ?? 0);
   if (!Number.isFinite(amount)) return "—";
   return new Intl.NumberFormat("en", { style: "currency", currency, maximumFractionDigits: 2 }).format(amount);

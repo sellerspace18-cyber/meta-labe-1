@@ -14,6 +14,8 @@ from database.whatsapp_web_repo import (
     delete_message_with_media,
     count_recent_outbound_messages,
     get_customer_profile,
+    get_media_owner,
+    get_session,
     get_latest_inbound_message,
     get_reply_draft,
     insert_message,
@@ -89,6 +91,35 @@ def _ensure_session_send_allowed(session_id: str) -> None:
             f"Session {session_id} has reached its hourly send limit "
             f"({config.WA_MAX_SENDS_PER_HOUR} messages). Try again later."
         )
+
+
+def _assert_session_owner(
+    session_id: str,
+    owner_user_id: int | None,
+    *,
+    allow_unowned: bool = False,
+) -> None:
+    if owner_user_id is None:
+        return
+    session = get_session(session_id)
+    if session is None:
+        if allow_unowned:
+            return
+        raise LookupError("WhatsApp session was not found.")
+    current_owner_id = session.get("owner_user_id")
+    if current_owner_id is None and allow_unowned:
+        return
+    if current_owner_id is None or int(current_owner_id) != owner_user_id:
+        raise LookupError("WhatsApp session was not found.")
+
+
+def session_is_owned(session_id: str, owner_user_id: int) -> bool:
+    session = get_session(session_id)
+    return bool(
+        session
+        and session.get("owner_user_id") is not None
+        and int(session["owner_user_id"]) == owner_user_id
+    )
 
 
 def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
@@ -196,8 +227,13 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     return {"received": True, "inserted": inserted, "message_id": message.get("id")}
 
 
-def analyze_customer(session_id: str, phone_number: str) -> dict[str, Any]:
+def analyze_customer(
+    session_id: str,
+    phone_number: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 6 to 20 digits.")
@@ -215,14 +251,23 @@ def analyze_customer(session_id: str, phone_number: str) -> dict[str, Any]:
     return {"analyzed": True, "draft": draft, "message_id": int(message["id"])}
 
 
-def list_sessions_with_bridge() -> list[dict[str, Any]]:
+def list_sessions_with_bridge(
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
     bridge_sessions = list_bridge_sessions()
     stored_sessions = {
         str(session["session_id"]): session
-        for session in list_sessions()
+        for session in (
+            list_sessions()
+            if owner_user_id is None
+            else list_sessions(owner_user_id)
+        )
     }
     for session in bridge_sessions:
         session_id = _validate_session_id(str(session.get("session_id") or ""))
+        stored = stored_sessions.get(session_id)
+        if stored is None:
+            continue
         upsert_session(
             session_id,
             str(session.get("status") or "UNKNOWN"),
@@ -230,69 +275,104 @@ def list_sessions_with_bridge() -> list[dict[str, Any]]:
             last_error=session.get("last_error"),
         )
         stored_sessions[session_id] = {
-            **stored_sessions.get(session_id, {}),
+            **stored,
             **session,
             "display_name": stored_sessions.get(session_id, {}).get("display_name"),
         }
     return sorted(stored_sessions.values(), key=lambda session: str(session["session_id"]))
 
 
-def start_session(session_id: str) -> dict[str, Any]:
+def start_session(
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id, allow_unowned=True)
     result = start_bridge_session(session_id)
     upsert_session(
         session_id,
         str(result.get("status") or "CONNECTING"),
         phone_number=result.get("phone_number"),
         last_error=result.get("last_error"),
+        owner_user_id=owner_user_id,
     )
     return result
 
 
-def session_status(session_id: str) -> dict[str, Any]:
+def session_status(
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     result = get_bridge_session_status(session_id)
     upsert_session(
         session_id,
         str(result.get("status") or "UNKNOWN"),
         phone_number=result.get("phone_number"),
         last_error=result.get("last_error"),
+        owner_user_id=owner_user_id,
     )
     return result
 
 
-def logout_session(session_id: str) -> dict[str, Any]:
+def logout_session(
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     result = logout_bridge_session(session_id)
     upsert_session(
         session_id,
         str(result.get("status") or "LOGGED_OUT"),
         phone_number=result.get("phone_number"),
         last_error=result.get("last_error"),
+        owner_user_id=owner_user_id,
     )
     return result
 
 
-def rename_session(session_id: str, display_name: str | None) -> dict[str, Any]:
+def rename_session(
+    session_id: str,
+    display_name: str | None,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     cleaned_name = display_name.strip() if display_name else None
     if cleaned_name is not None and len(cleaned_name) > 100:
         raise ValueError("Display name must be 100 characters or fewer.")
-    session = update_session_display_name(session_id, cleaned_name)
+    session = (
+        update_session_display_name(session_id, cleaned_name)
+        if owner_user_id is None
+        else update_session_display_name(session_id, cleaned_name, owner_user_id)
+    )
     if session is None:
         raise LookupError("WhatsApp session was not found.")
     publish_event("session_status", session)
     return session
 
 
-def customers(session_id: str | None = None, *, limit: int = 200) -> list[dict[str, Any]]:
+def customers(
+    session_id: str | None = None,
+    *,
+    limit: int = 200,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
     if session_id is not None:
         session_id = _validate_session_id(session_id)
+        _assert_session_owner(session_id, owner_user_id)
     return list_customer_profiles(session_id, limit=limit)
 
 
-def customer_thread(session_id: str, phone_number: str) -> dict[str, Any]:
+def customer_thread(
+    session_id: str,
+    phone_number: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     profile = get_customer_profile(session_id, phone_number)
     if profile is None:
         raise LookupError("Customer was not found.")
@@ -307,16 +387,23 @@ def update_customer(
     session_id: str,
     phone_number: str,
     fields: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 6 to 20 digits.")
     return update_customer_profile_manual(session_id, phone_number, fields)
 
 
-def delete_customer(session_id: str, phone_number: str) -> bool:
+def delete_customer(
+    session_id: str,
+    phone_number: str,
+    owner_user_id: int | None = None,
+) -> bool:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
@@ -328,7 +415,12 @@ def delete_customer(session_id: str, phone_number: str) -> bool:
     return deleted
 
 
-def delete_message(session_id: str, message_id: int) -> bool:
+def delete_message(
+    session_id: str,
+    message_id: int,
+    owner_user_id: int | None = None,
+) -> bool:
+    _assert_session_owner(_validate_session_id(session_id), owner_user_id)
     deleted, orphan_filenames = delete_message_with_media(
         _validate_session_id(session_id),
         message_id,
@@ -377,8 +469,12 @@ def _cleanup_orphan_media(filenames: list[str]) -> None:
             )
 
 
-def send_message(values: dict[str, Any]) -> dict[str, Any]:
+def send_message(
+    values: dict[str, Any],
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(str(values["session_id"]))
+    _assert_session_owner(session_id, owner_user_id)
     phone_number = str(values["phone_number"]).strip()
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
@@ -424,8 +520,10 @@ def send_media_message(
     media_bytes: bytes,
     mime_type: str,
     caption: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     phone_number = str(phone_number).strip()
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
@@ -483,7 +581,14 @@ def send_media_message(
     }
 
 
-def media(filename: str) -> tuple[bytes, str]:
+def media(
+    filename: str,
+    owner_user_id: int | None = None,
+) -> tuple[bytes, str]:
+    if owner_user_id is not None:
+        media_owner = get_media_owner(filename)
+        if media_owner is None or int(media_owner) != owner_user_id:
+            raise ValueError("WhatsApp media was not found.")
     return fetch_bridge_media(filename)
 
 
@@ -491,8 +596,10 @@ def approve_draft(
     draft_id: int,
     session_id: str,
     edited_text: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     draft = get_reply_draft(draft_id, session_id)
     if draft is None:
         raise LookupError("Reply draft was not found.")
@@ -556,8 +663,13 @@ def approve_draft(
     }
 
 
-def discard_draft(draft_id: int, session_id: str) -> dict[str, Any]:
+def discard_draft(
+    draft_id: int,
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
     draft = get_reply_draft(draft_id, session_id)
     if draft is None:
         raise LookupError("Reply draft was not found.")

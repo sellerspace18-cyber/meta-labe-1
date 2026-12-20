@@ -40,6 +40,7 @@ export interface Provider {
   created_at: string;
   updated_at: string;
   variables: ProviderVariable[];
+  capabilities: string[];
 }
 
 export interface ProviderDraft {
@@ -76,6 +77,37 @@ export interface ProviderPreset {
   auth_param_name: string;
   auth_var_key: string;
   variables: ProviderPresetVariable[];
+}
+
+export interface ConnectionPresetField {
+  key: string;
+  label: string;
+  required?: boolean;
+  secret?: boolean;
+  advanced?: boolean;
+  input_type?: "text" | "url" | "select";
+  placeholder?: string;
+  description?: string;
+  helper?: string;
+  default_value?: string;
+  var_key?: string;
+  var_type?: ProviderVariableType;
+  options?: Array<{ value: string; label: string; base_url?: string }>;
+}
+
+export interface ConnectionPreset {
+  id: string;
+  family: "META" | "AI" | "CUSTOM";
+  title: string;
+  description: string;
+  icon: string;
+  icon_type?: "solid" | "brands";
+  base_url: string;
+  test_endpoint: string;
+  auth_method: ProviderAuthMethod;
+  auth_param_name: string;
+  auth_var_key: string;
+  fields: ConnectionPresetField[];
 }
 
 export interface ProviderVariableDraft {

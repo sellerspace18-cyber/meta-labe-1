@@ -160,33 +160,56 @@ def parse_meta_insight_row(
     }
 
 
-def list_businesses(environment: str) -> list[dict[str, Any]]:
-    return meta_hierarchy_repo.list_businesses(environment)
+def list_businesses(
+    environment: str,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_businesses(environment)
+    return meta_hierarchy_repo.list_businesses(environment, owner_user_id)
 
 
 def list_ad_accounts(
     environment: str,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy_repo.list_ad_accounts(environment, business_id)
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_ad_accounts(environment, business_id)
+    return meta_hierarchy_repo.list_ad_accounts(
+        environment,
+        business_id,
+        owner_user_id,
+    )
 
 
 def list_pages(
     environment: str,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy_repo.list_pages(environment, business_id)
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_pages(environment, business_id)
+    return meta_hierarchy_repo.list_pages(environment, business_id, owner_user_id)
 
 
 def list_campaigns(
     environment: str,
     business_id: str | None = None,
     ad_account_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_campaigns(
+            environment,
+            business_id,
+            ad_account_id,
+        )
     return meta_hierarchy_repo.list_campaigns(
         environment,
         business_id,
         ad_account_id,
+        owner_user_id,
     )
 
 
@@ -195,12 +218,21 @@ def list_adsets(
     campaign_id: str | None = None,
     ad_account_id: str | None = None,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_adsets(
+            environment,
+            campaign_id,
+            ad_account_id,
+            business_id,
+        )
     return meta_hierarchy_repo.list_adsets(
         environment,
         campaign_id,
         ad_account_id,
         business_id,
+        owner_user_id,
     )
 
 
@@ -210,13 +242,23 @@ def list_ads(
     campaign_id: str | None = None,
     ad_account_id: str | None = None,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_ads(
+            environment,
+            adset_id,
+            campaign_id,
+            ad_account_id,
+            business_id,
+        )
     return meta_hierarchy_repo.list_ads(
         environment,
         adset_id,
         campaign_id,
         ad_account_id,
         business_id,
+        owner_user_id,
     )
 
 
@@ -228,7 +270,18 @@ def list_insights(
     ad_account_id: str | None = None,
     date_start: str | None = None,
     date_stop: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.list_insights(
+            environment,
+            entity_level,
+            entity_id,
+            business_id,
+            ad_account_id,
+            date_start,
+            date_stop,
+        )
     return meta_hierarchy_repo.list_insights(
         environment,
         entity_level,
@@ -237,6 +290,7 @@ def list_insights(
         ad_account_id,
         date_start,
         date_stop,
+        owner_user_id,
     )
 
 
@@ -250,6 +304,7 @@ def list_insight_breakdowns(
     date_start: str | None = None,
     date_stop: str | None = None,
     limit: int = 500,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return meta_hierarchy_repo.list_insight_breakdowns(
         environment,
@@ -261,6 +316,7 @@ def list_insight_breakdowns(
         date_start=date_start,
         date_stop=date_stop,
         limit=limit,
+        owner_user_id=owner_user_id,
     )
 
 
@@ -268,9 +324,17 @@ def get_hierarchy_summary(
     environment: str,
     business_id: str | None = None,
     entity_level: str = "campaign",
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    if owner_user_id is None:
+        return meta_hierarchy_repo.get_hierarchy_summary(
+            environment,
+            business_id,
+            entity_level,
+        )
     return meta_hierarchy_repo.get_hierarchy_summary(
         environment,
         business_id,
         entity_level,
+        owner_user_id,
     )

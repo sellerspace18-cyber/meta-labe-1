@@ -1,13 +1,6 @@
 export type DatePreset = "today" | "yesterday" | "last_7d" | "last_30d";
 export type SafetyMode = "READ_ONLY" | "DRY_RUN" | "LIVE";
 
-export interface Account {
-  account_id: string;
-  name: string;
-  enabled: boolean;
-  rate_limit_per_hour: number;
-}
-
 export interface SettingsData {
   safety_mode: SafetyMode;
   emergency_stop: boolean;

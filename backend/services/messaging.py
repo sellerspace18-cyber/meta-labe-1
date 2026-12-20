@@ -6,6 +6,10 @@ from typing import Any
 import config
 from backend.services.sync_service import EmergencyStopError
 from backend.services.providers_registry import record_provider_api_error
+from backend.services.capability_hub import (
+    CapabilityHubError,
+    resolve_provider_runtime,
+)
 from database.messaging_repo import (
     insert_message,
     list_channels,
@@ -15,13 +19,13 @@ from database.messaging_repo import (
 from database.providers_repo import get_provider_runtime_config
 from database.repo import get_system_state
 from providers.meta.messaging import (
-    resolve_messaging_credentials,
+    resolve_messaging_credentials as resolve_legacy_messaging_credentials,
     send_page_message,
     send_whatsapp_template,
     send_whatsapp_text,
     verify_whatsapp_number,
 )
-from providers.meta.client import MetaProviderError
+from providers.meta.client import MetaAPIError, MetaProviderError
 from backend.services.gateway import execute_external_call, record_inbound_traffic
 
 
@@ -54,6 +58,60 @@ def _record_messaging_error(platform: str, error: MetaProviderError) -> None:
         error,
         source_layer="backend.services.messaging",
     )
+
+
+def resolve_messaging_credentials(
+    platform: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
+    if owner_user_id is None:
+        return resolve_legacy_messaging_credentials(platform)
+    platform = str(platform).strip().upper()
+    capability = "whatsapp_cloud" if platform == "WHATSAPP" else "meta_pages"
+    try:
+        runtime = resolve_provider_runtime(owner_user_id, capability)
+    except CapabilityHubError as error:
+        raise MetaAPIError(str(error)) from error
+    variables = runtime["decrypted_vars"]
+    token = next(
+        (
+            str(variables[key]).strip()
+            for key in (
+                ("WHATSAPP_ACCESS_TOKEN", "META_WHATSAPP_TOKEN", "META_ACCESS_TOKEN")
+                if platform == "WHATSAPP"
+                else ("META_PAGE_TOKEN", "META_ACCESS_TOKEN", "META_ADS_TOKEN")
+            )
+            if variables.get(key)
+        ),
+        "",
+    )
+    if not token:
+        raise MetaAPIError(
+            "The enabled provider has no active messaging access token. "
+            "Configure it in Noyau Connections."
+        )
+    phone_ids = [
+        str(variables[key]).strip()
+        for key in (
+            "WHATSAPP_PHONE_NUMBER_ID",
+            "META_WHATSAPP_PHONE_ID_1",
+            "META_WHATSAPP_PHONE_ID_2",
+            "META_WHATSAPP_PHONE_ID_3",
+        )
+        if variables.get(key)
+    ] if platform == "WHATSAPP" else []
+    return {
+        "provider_id": int(runtime["provider_id"]),
+        "access_token": token,
+        "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
+        "app_id": str(variables.get("META_APP_ID") or ""),
+        "phone_number_ids": phone_ids,
+        "verify_token": str(
+            variables.get("WHATSAPP_WEBHOOK_VERIFY_TOKEN")
+            or variables.get("META_WHATSAPP_VERIFY_TOKEN")
+            or ""
+        ),
+    }
 
 
 def get_webhook_verify_token() -> str:
@@ -204,13 +262,16 @@ def list_messaging_messages(
     )
 
 
-def verify_channel(values: dict[str, Any]) -> dict[str, Any]:
+def verify_channel(
+    values: dict[str, Any],
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     _ensure_messaging_allowed()
     platform = str(values.get("platform") or "WHATSAPP").upper()
     if platform not in {"WHATSAPP", "FACEBOOK", "INSTAGRAM"}:
         raise ValueError("Messaging platform is invalid.")
     try:
-        credentials = resolve_messaging_credentials(platform)
+        credentials = resolve_messaging_credentials(platform, owner_user_id)
     except MetaProviderError as error:
         _record_messaging_error(platform, error)
         raise
@@ -262,13 +323,16 @@ def verify_channel(values: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def send_message(values: dict[str, Any]) -> dict[str, Any]:
+def send_message(
+    values: dict[str, Any],
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     _ensure_messaging_allowed()
     platform = str(values.get("platform") or "").upper()
     if platform not in {"WHATSAPP", "FACEBOOK", "INSTAGRAM"}:
         raise ValueError("Messaging platform is invalid.")
     try:
-        credentials = resolve_messaging_credentials(platform)
+        credentials = resolve_messaging_credentials(platform, owner_user_id)
     except MetaProviderError as error:
         _record_messaging_error(platform, error)
         raise

@@ -50,7 +50,11 @@ def _public_page(row: dict[str, Any]) -> dict[str, Any]:
     return page
 
 
-def upsert_pages(provider_id: int, pages: list[dict[str, Any]]) -> int:
+def upsert_pages(
+    provider_id: int,
+    pages: list[dict[str, Any]],
+    owner_user_id: int | None = None,
+) -> int:
     synced_at = _now()
     rows = []
     for page in pages:
@@ -59,6 +63,10 @@ def upsert_pages(provider_id: int, pages: list[dict[str, Any]]) -> int:
             continue
         row: dict[str, Any] = {
             "provider_id": provider_id,
+            **(
+                {"owner_user_id": owner_user_id}
+                if owner_user_id is not None else {}
+            ),
             "page_id": page_id,
             **{field: page.get(field) for field in _PAGE_FIELDS},
             "synced_at": synced_at,
@@ -73,25 +81,44 @@ def upsert_pages(provider_id: int, pages: list[dict[str, Any]]) -> int:
     return len(rows)
 
 
-def list_pages() -> list[dict[str, Any]]:
+def list_pages(owner_user_id: int | None = None) -> list[dict[str, Any]]:
     return [
         _public_page(row)
-        for row in fetch_all("meta_pages", order_by="name ASC, page_id ASC")
+        for row in fetch_all(
+            "meta_pages",
+            {"owner_user_id": owner_user_id} if owner_user_id is not None else None,
+            order_by="name ASC, page_id ASC",
+        )
     ]
 
 
-def get_page(page_id: str) -> dict[str, Any] | None:
-    rows = fetch_all("meta_pages", {"page_id": page_id}, limit=1)
+def get_page(
+    page_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"page_id": page_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("meta_pages", filters, limit=1)
     return _public_page(rows[0]) if rows else None
 
 
-def get_page_token(page_id: str) -> str | None:
-    rows = fetch_all("meta_pages", {"page_id": page_id}, limit=1)
+def get_page_token(
+    page_id: str,
+    owner_user_id: int | None = None,
+) -> str | None:
+    filters: dict[str, Any] = {"page_id": page_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("meta_pages", filters, limit=1)
     encrypted = rows[0].get("page_token_encrypted") if rows else None
     return decrypt_secret(str(encrypted)) if encrypted else None
 
 
-def upsert_posts(posts: list[dict[str, Any]]) -> int:
+def upsert_posts(
+    posts: list[dict[str, Any]],
+    owner_user_id: int | None = None,
+) -> int:
     synced_at = _now()
     rows = []
     for post in posts:
@@ -100,6 +127,10 @@ def upsert_posts(posts: list[dict[str, Any]]) -> int:
         if not page_id or not post_id:
             continue
         rows.append({
+            **(
+                {"owner_user_id": owner_user_id}
+                if owner_user_id is not None else {}
+            ),
             "page_id": page_id,
             "post_id": post_id,
             "platform": post["platform"],
@@ -118,16 +149,25 @@ def upsert_posts(posts: list[dict[str, Any]]) -> int:
     return len(rows)
 
 
-def list_posts(page_id: str) -> list[dict[str, Any]]:
+def list_posts(
+    page_id: str,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {"page_id": page_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "meta_page_posts",
-        {"page_id": page_id},
+        filters,
         order_by="created_time DESC, id DESC",
     )
     return [{**row, "raw_json": _decode_json(row.get("raw_json"))} for row in rows]
 
 
-def upsert_comments(comments: list[dict[str, Any]]) -> int:
+def upsert_comments(
+    comments: list[dict[str, Any]],
+    owner_user_id: int | None = None,
+) -> int:
     synced_at = _now()
     rows = []
     for comment in comments:
@@ -137,6 +177,10 @@ def upsert_comments(comments: list[dict[str, Any]]) -> int:
         if not page_id or not post_id or not comment_id:
             continue
         row = {
+            **(
+                {"owner_user_id": owner_user_id}
+                if owner_user_id is not None else {}
+            ),
             "page_id": page_id,
             "post_id": post_id,
             "comment_id": comment_id,
@@ -159,17 +203,29 @@ def upsert_comments(comments: list[dict[str, Any]]) -> int:
     return len(rows)
 
 
-def list_comments(page_id: str) -> list[dict[str, Any]]:
+def list_comments(
+    page_id: str,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {"page_id": page_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "meta_page_comments",
-        {"page_id": page_id},
+        filters,
         order_by="created_time DESC, id DESC",
     )
     return [{**row, "raw_json": _decode_json(row.get("raw_json"))} for row in rows]
 
 
-def get_comment(comment_id: str) -> dict[str, Any] | None:
-    rows = fetch_all("meta_page_comments", {"comment_id": comment_id}, limit=1)
+def get_comment(
+    comment_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"comment_id": comment_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("meta_page_comments", filters, limit=1)
     if not rows:
         return None
     comment = dict(rows[0])
@@ -177,15 +233,26 @@ def get_comment(comment_id: str) -> dict[str, Any] | None:
     return comment
 
 
-def mark_comment_replied(comment_id: str) -> None:
+def mark_comment_replied(
+    comment_id: str,
+    owner_user_id: int | None = None,
+) -> None:
+    query = "UPDATE meta_page_comments SET is_replied = TRUE WHERE comment_id = %s"
+    parameters: tuple[Any, ...] = (comment_id,)
+    if owner_user_id is not None:
+        query += " AND owner_user_id = %s"
+        parameters += (owner_user_id,)
     run_query(
-        "UPDATE meta_page_comments SET is_replied = TRUE WHERE comment_id = %s",
-        (comment_id,),
+        query,
+        parameters,
         fetch=False,
     )
 
 
-def upsert_insights(insights: list[dict[str, Any]]) -> int:
+def upsert_insights(
+    insights: list[dict[str, Any]],
+    owner_user_id: int | None = None,
+) -> int:
     synced_at = _now()
 
     def persist(cursor: Any) -> int:
@@ -243,10 +310,16 @@ def upsert_insights(insights: list[dict[str, Any]]) -> int:
     return run_transaction(persist) if insights else 0
 
 
-def list_insights(page_id: str) -> list[dict[str, Any]]:
+def list_insights(
+    page_id: str,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {"page_id": page_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "meta_page_insights",
-        {"page_id": page_id},
+        filters,
         order_by="end_time DESC, platform ASC, metric_name ASC",
     )
     return [

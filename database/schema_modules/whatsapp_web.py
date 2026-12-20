@@ -8,6 +8,7 @@ TABLES: dict[str, dict[str, Any]] = {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_messages (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                owner_user_id INT NULL,
                 channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
                 session_id VARCHAR(64) NOT NULL,
                 phone_number VARCHAR(32) NOT NULL,
@@ -25,25 +26,41 @@ TABLES: dict[str, dict[str, Any]] = {
                 anomaly_reason TEXT NULL,
                 message_timestamp DATETIME NOT NULL,
                 created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
-                UNIQUE KEY uq_wa_messages_session_external
-                    (session_id, external_message_id),
+                UNIQUE KEY uq_wa_messages_owner_session_external
+                    (owner_user_id, session_id, external_message_id),
+                INDEX idx_wa_messages_owner (owner_user_id),
                 INDEX idx_wa_messages_phone_timestamp
                     (phone_number, message_timestamp)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "id", "channel_type", "session_id", "phone_number",
+            "id", "owner_user_id", "channel_type", "session_id", "phone_number",
             "conversation_id", "external_message_id", "direction", "text",
             "message_type", "media_filename", "media_mime",
             "extracted_product", "extracted_intent", "extracted_tone",
             "anomaly_flag", "anomaly_reason", "message_timestamp", "created_at",
         ),
         "primary_key": ("id",),
+        "tenant_owned": True,
+        "add_columns": {
+            "owner_user_id": "ALTER TABLE wa_messages ADD COLUMN owner_user_id INT NULL",
+        },
         "add_indexes": {
+            "idx_wa_messages_owner": (
+                "ALTER TABLE wa_messages ADD INDEX idx_wa_messages_owner (owner_user_id)"
+            ),
             "idx_wa_messages_session_phone_created": (
                 "ALTER TABLE `wa_messages` ADD INDEX "
                 "`idx_wa_messages_session_phone_created` "
                 "(`session_id`, `phone_number`, `created_at`)"
+            ),
+        },
+        "index_migrations": {
+            "uq_wa_messages_session_external": (
+                "uq_wa_messages_owner_session_external",
+                "ALTER TABLE wa_messages ADD UNIQUE KEY "
+                "uq_wa_messages_owner_session_external "
+                "(owner_user_id, session_id, external_message_id)",
             ),
         },
     },
@@ -81,6 +98,7 @@ TABLES: dict[str, dict[str, Any]] = {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_reply_drafts (
                 id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                owner_user_id INT NULL,
                 channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
                 session_id VARCHAR(64) NOT NULL,
                 phone_number VARCHAR(32) NOT NULL,
@@ -95,16 +113,27 @@ TABLES: dict[str, dict[str, Any]] = {
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     ON UPDATE CURRENT_TIMESTAMP,
                 INDEX idx_wa_reply_drafts_customer_status
-                    (phone_number, status, created_at)
+                    (owner_user_id, phone_number, status, created_at),
+                INDEX idx_wa_reply_drafts_owner (owner_user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "id", "channel_type", "session_id", "phone_number",
+            "id", "owner_user_id", "channel_type", "session_id", "phone_number",
             "trigger_message_id", "original_draft", "edited_draft",
             "final_sent", "status", "created_at", "updated_at",
         ),
         "primary_key": ("id",),
+        "tenant_owned": True,
+        "add_columns": {
+            "owner_user_id": (
+                "ALTER TABLE wa_reply_drafts ADD COLUMN owner_user_id INT NULL"
+            ),
+        },
         "add_indexes": {
+            "idx_wa_reply_drafts_owner": (
+                "ALTER TABLE wa_reply_drafts ADD INDEX "
+                "idx_wa_reply_drafts_owner (owner_user_id)"
+            ),
             "idx_wa_reply_drafts_session_phone_status": (
                 "ALTER TABLE `wa_reply_drafts` ADD INDEX "
                 "`idx_wa_reply_drafts_session_phone_status` "
@@ -143,19 +172,33 @@ TABLES: dict[str, dict[str, Any]] = {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_web_sessions (
                 session_id VARCHAR(64) NOT NULL PRIMARY KEY,
+                owner_user_id INT NULL,
                 status VARCHAR(32) NOT NULL,
                 phone_number VARCHAR(32) NULL,
                 display_name VARCHAR(100) NULL,
                 last_error TEXT NULL,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-                    ON UPDATE CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_web_sessions_owner (owner_user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "session_id", "status", "phone_number", "display_name",
+            "session_id", "owner_user_id", "status", "phone_number", "display_name",
             "last_error", "updated_at",
         ),
         "primary_key": ("session_id",),
+        "tenant_owned": True,
+        "add_columns": {
+            "owner_user_id": (
+                "ALTER TABLE wa_web_sessions ADD COLUMN owner_user_id INT NULL"
+            ),
+        },
+        "add_indexes": {
+            "idx_wa_web_sessions_owner": (
+                "ALTER TABLE wa_web_sessions ADD INDEX "
+                "idx_wa_web_sessions_owner (owner_user_id)"
+            ),
+        },
     },
     "messaging_channels": {
         "create_sql": """

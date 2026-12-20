@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 
-import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
+import { CopyButton, EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
 import {
   fetchChannels,
   fetchMessages,
@@ -220,14 +220,14 @@ export function MessagingFeature() {
                   <div className={styles.channelHeader}>
                     <div>
                       <p className={styles.channelName}>{channelName(channel)}</p>
-                      <span className="table-subtext">{channel.platform}</span>
+                    <span className="table-subtext">{channel.platform} · ID {channel.id} <CopyButton value={String(channel.id)} label="Copy ID" /></span>
                     </div>
                     <span className={`status-tag ${channel.status === "ACTIVE" ? "status-live" : ""}`}>
                       {channel.status}
                     </span>
                   </div>
                   <dl className={styles.channelMeta}>
-                    <div><dt>Phone number</dt><dd>{channelPhone(channel)}</dd></div>
+                    <div><dt>Phone number</dt><dd>{channelPhone(channel)}{channelPhone(channel) !== "Not provided" && <CopyButton value={channelPhone(channel)} label="Copy phone" />}</dd></div>
                     <div><dt>Quality rating</dt><dd>{metadataValue(channel.raw_json, "quality_rating") || "Not provided"}</dd></div>
                     <div><dt>Provider slug</dt><dd>{providerSlug(channel)}</dd></div>
                     <div><dt>Last verified</dt><dd>{metadataValue(channel.raw_json, "last_verified_at") || "Not recorded"}</dd></div>
@@ -320,9 +320,9 @@ export function MessagingFeature() {
                     <tr key={message.id}>
                       <td>{message.direction}</td>
                       <td>{message.platform}</td>
-                      <td>{(message.direction === "INBOUND" ? message.sender_id : message.recipient_id) || "—"}</td>
+                      <td>{(message.direction === "INBOUND" ? message.sender_id : message.recipient_id) || "—"}{(message.direction === "INBOUND" ? message.sender_id : message.recipient_id) && <CopyButton value={(message.direction === "INBOUND" ? message.sender_id : message.recipient_id) ?? ""} label="Copy number" />}</td>
                       <td>{message.message_type || "—"}</td>
-                      <td><div className={styles.messageBody}>{message.body || "—"}</div></td>
+                      <td><div className={styles.messageBody}>{message.body || "—"}{message.body && <CopyButton value={message.body} label="Copy message" />}</div></td>
                       <td>{message.status}</td>
                       <td>{formatDate(message.created_at)}</td>
                     </tr>

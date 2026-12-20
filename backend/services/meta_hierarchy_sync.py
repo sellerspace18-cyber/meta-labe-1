@@ -42,7 +42,11 @@ def _credentials_from_registry(registry: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _resolve_credentials(provider_id: int | None, environment: str) -> dict[str, Any]:
+def _resolve_credentials(
+    provider_id: int | None,
+    environment: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     unavailable = "An enabled Meta provider is not configured." if provider_id is None else "explicit"
     return resolve_meta_credentials(
         provider_id,
@@ -53,6 +57,7 @@ def _resolve_credentials(provider_id: int | None, environment: str) -> dict[str,
         missing_token_message=f"Meta provider {provider_id} has no active access token.",
         registry_missing_token_message="The configured Meta provider has no active access token.",
         include_context=True,
+        owner_user_id=owner_user_id,
     )
 
 
@@ -73,16 +78,18 @@ def _store_business(
     environment: str,
     business: dict[str, Any],
     provider_id: int | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
-    return persist_business(environment, business, provider_id)
+    return persist_business(environment, business, provider_id, owner_user_id)
 
 
 def _store_account(
     environment: str,
     business_id: str,
     raw: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
-    return persist_account(environment, business_id, raw)
+    return persist_account(environment, business_id, raw, owner_user_id)
 
 
 def _store_campaign(
@@ -91,8 +98,11 @@ def _store_campaign(
     account_id: str,
     raw: dict[str, Any],
     currency: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
-    return persist_campaign(environment, business_id, account_id, raw, currency)
+    return persist_campaign(
+        environment, business_id, account_id, raw, currency, owner_user_id,
+    )
 
 
 def _store_adset(
@@ -102,8 +112,12 @@ def _store_adset(
     campaign_id: str,
     raw: dict[str, Any],
     currency: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
-    return persist_adset(environment, business_id, account_id, campaign_id, raw, currency)
+    return persist_adset(
+        environment, business_id, account_id, campaign_id, raw, currency,
+        owner_user_id,
+    )
 
 
 def _store_ad(
@@ -113,8 +127,12 @@ def _store_ad(
     campaign_id: str | None,
     adset_id: str | None,
     raw: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> None:
-    persist_ad(environment, business_id, account_id, campaign_id, adset_id, raw)
+    persist_ad(
+        environment, business_id, account_id, campaign_id, adset_id, raw,
+        owner_user_id,
+    )
 
 
 def _sync_business(
@@ -134,7 +152,8 @@ def _sync_business(
     if known.get("raw_json") is not None or not business.get("name"):
         business = client.fetch_business(business_id)
     business["business_id"] = business_id
-    _store_business(environment, business, credentials["provider_id"])
+    owner_user_id = credentials.get("owner_user_id")
+    _store_business(environment, business, credentials["provider_id"], owner_user_id)
 
     counts = {
         "businesses": 1,
@@ -173,6 +192,10 @@ def _sync_business(
                 page_id = _entity_id(page, "page_id")
                 page_rows.append({
                     "environment": environment,
+                    **(
+                        {"owner_user_id": owner_user_id}
+                        if owner_user_id is not None else {}
+                    ),
                     "page_id": page_id,
                     "business_id": business_id,
                     "name": page.get("name"),
@@ -197,7 +220,9 @@ def _sync_business(
     )
     for raw_account in raw_accounts or []:
         try:
-            account = _store_account(environment, business_id, raw_account)
+            account = _store_account(
+                environment, business_id, raw_account, owner_user_id,
+            )
         except Exception as error:
             record_failure("store_ad_account", error)
             continue
@@ -217,6 +242,7 @@ def _sync_business(
                     account_id,
                     raw_campaign,
                     account.get("currency"),
+                    owner_user_id,
                 )
                 campaigns[campaign["campaign_id"]] = campaign
                 counts["campaigns"] += 1
@@ -240,6 +266,7 @@ def _sync_business(
                     campaign_id,
                     raw_adset,
                     account.get("currency"),
+                    owner_user_id,
                 )
                 adsets[adset["adset_id"]] = adset
                 counts["adsets"] += 1
@@ -267,6 +294,7 @@ def _sync_business(
                     campaign_id,
                     adset_id,
                     raw_ad,
+                    owner_user_id,
                 )
                 known_ads.add(ad_id)
                 counts["ads"] += 1
@@ -310,6 +338,7 @@ def _sync_business(
                                     campaign_id,
                                     adset_id,
                                     ad,
+                                    owner_user_id,
                                 )
                                 known_ads.add(ad_id)
                                 counts["ads"] += 1
@@ -328,6 +357,9 @@ def _sync_business(
                     ))
                 except Exception as error:
                     record_failure(f"parse_insight_{level}:{account_id}", error)
+            if owner_user_id is not None:
+                for item in stored:
+                    item["owner_user_id"] = owner_user_id
             if stored:
                 upserted = attempt(
                     f"store_insights_{level}:{account_id}",
@@ -357,6 +389,9 @@ def _sync_business(
                         )
                         for raw in raw_rows
                     ]
+                    if owner_user_id is not None:
+                        for item in parsed_rows:
+                            item["owner_user_id"] = owner_user_id
                     if parsed_rows:
                         counts["breakdowns"] += (
                             meta_hierarchy_repo.upsert_insight_breakdown(parsed_rows)
@@ -376,6 +411,7 @@ def sync_meta_hierarchy(
     date_preset: str = "last_7d",
     levels: list[str] | None = None,
     breakdown_groups: list[str] | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     if environment not in meta_hierarchy_repo.ENVIRONMENTS:
         raise ValueError("environment must be production, sandbox, or demo")
@@ -395,7 +431,11 @@ def sync_meta_hierarchy(
             f"{', '.join(sorted(invalid_breakdowns))}"
         )
 
-    stored = meta_hierarchy_repo.list_businesses(environment)
+    stored = (
+        meta_hierarchy_repo.list_businesses(environment)
+        if owner_user_id is None
+        else meta_hierarchy_repo.list_businesses(environment, owner_user_id)
+    )
     known = {str(row["business_id"]): row for row in stored}
     targets = list(dict.fromkeys(str(value).strip() for value in (business_ids or []) if str(value).strip()))
     discovery_failure: str | None = None
@@ -404,7 +444,11 @@ def sync_meta_hierarchy(
         targets = list(known)
     if not targets and not known:
         try:
-            credentials = _resolve_credentials(provider_id, environment)
+            credentials = (
+                _resolve_credentials(provider_id, environment)
+                if owner_user_id is None
+                else _resolve_credentials(provider_id, environment, owner_user_id)
+            )
             discovered = _graph_client(credentials).fetch_businesses()
             for business in discovered:
                 business_id = _entity_id(business, "business_id")
@@ -442,7 +486,15 @@ def sync_meta_hierarchy(
             else existing.get("provider_id") if existing else None
         )
         try:
-            credentials = _resolve_credentials(selected_provider_id, environment)
+            credentials = (
+                _resolve_credentials(selected_provider_id, environment)
+                if owner_user_id is None
+                else _resolve_credentials(
+                    selected_provider_id,
+                    environment,
+                    owner_user_id,
+                )
+            )
             counts, failures, throttle_usage = _sync_business(
                 environment,
                 business_id,
@@ -512,6 +564,7 @@ def extract_meta_breakdowns(
     breakdown_groups: list[str] | None = None,
     provider_id: int | None = None,
     date_preset: str = "last_30d",
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     groups = tuple(dict.fromkeys(breakdown_groups or _BREAKDOWN_GROUPS))
     invalid_groups = set(groups) - set(_BREAKDOWN_GROUPS)
@@ -527,7 +580,14 @@ def extract_meta_breakdowns(
     if not date_preset.strip():
         raise ValueError("date_preset must not be empty")
 
-    account_rows = meta_hierarchy_repo.list_ad_accounts(environment)
+    account_rows = (
+        meta_hierarchy_repo.list_ad_accounts(environment)
+        if owner_user_id is None
+        else meta_hierarchy_repo.list_ad_accounts(
+            environment,
+            owner_user_id=owner_user_id,
+        )
+    )
     selected_account_id = normalize_account_id(ad_account_id)
     selected_level = entity_level
     selected_entity_id = str(entity_id).strip() if entity_id is not None else None
@@ -536,9 +596,30 @@ def extract_meta_breakdowns(
     if selected_entity_id and selected_level is None:
         for level, rows, key in (
             ("account", account_rows, "ad_account_id"),
-            ("campaign", meta_hierarchy_repo.list_campaigns(environment), "campaign_id"),
-            ("adset", meta_hierarchy_repo.list_adsets(environment), "adset_id"),
-            ("ad", meta_hierarchy_repo.list_ads(environment), "ad_id"),
+            (
+                "campaign",
+                meta_hierarchy_repo.list_campaigns(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "campaign_id",
+            ),
+            (
+                "adset",
+                meta_hierarchy_repo.list_adsets(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "adset_id",
+            ),
+            (
+                "ad",
+                meta_hierarchy_repo.list_ads(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "ad_id",
+            ),
         ):
             entity_record = next(
                 (row for row in rows if str(row.get(key)) == selected_entity_id),
@@ -549,9 +630,27 @@ def extract_meta_breakdowns(
                 break
     if selected_entity_id and selected_level is not None:
         level_sources = {
-            "campaign": (meta_hierarchy_repo.list_campaigns(environment), "campaign_id"),
-            "adset": (meta_hierarchy_repo.list_adsets(environment), "adset_id"),
-            "ad": (meta_hierarchy_repo.list_ads(environment), "ad_id"),
+            "campaign": (
+                meta_hierarchy_repo.list_campaigns(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "campaign_id",
+            ),
+            "adset": (
+                meta_hierarchy_repo.list_adsets(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "adset_id",
+            ),
+            "ad": (
+                meta_hierarchy_repo.list_ads(
+                    environment,
+                    **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+                ),
+                "ad_id",
+            ),
             "account": (account_rows, "ad_account_id"),
         }
         source = level_sources.get(selected_level)
@@ -595,6 +694,7 @@ def extract_meta_breakdowns(
         selected_entity_id,
         provider_id,
         environment,
+        owner_user_id=owner_user_id,
     )
     if not readiness["ready"]:
         return {
@@ -608,7 +708,11 @@ def extract_meta_breakdowns(
         }
 
     try:
-        credentials = _resolve_credentials(provider_id, environment)
+        credentials = (
+            _resolve_credentials(provider_id, environment)
+            if owner_user_id is None
+            else _resolve_credentials(provider_id, environment, owner_user_id)
+        )
         client = _graph_client(credentials)
     except Exception as error:
         issue = classify_meta_error(error, readiness_node, provider_id)
@@ -687,6 +791,9 @@ def extract_meta_breakdowns(
                 )
                 for row in rows
             ]
+            if owner_user_id is not None:
+                for item in parsed:
+                    item["owner_user_id"] = owner_user_id
             if parsed:
                 count += meta_hierarchy_repo.upsert_insight_breakdown(parsed)
             successful_groups += 1

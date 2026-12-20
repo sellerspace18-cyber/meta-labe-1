@@ -1,9 +1,10 @@
 "use client";
 
 import QRCode from "qrcode";
+import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ErrorMessage, PageHeading } from "@/components/ui";
+import { ErrorMessage, Icon, PageHeader, SubpageTabs, useToast } from "@/components/ui";
 import { API_BASE } from "@/services/api";
 import {
   analyzeWhatsAppCustomer,
@@ -33,7 +34,8 @@ import type {
   WhatsAppUpdateCustomerProfileRequest,
 } from "./types";
 
-export function WhatsAppWebFeature() {
+export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessions" }) {
+  const toast = useToast();
   const [sessions, setSessions] = useState<WhatsAppSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
   const [customers, setCustomers] = useState<WhatsAppCustomer[]>([]);
@@ -109,7 +111,7 @@ export function WhatsAppWebFeature() {
 
   useEffect(() => {
     let active = true;
-    if (!activeSessionId) {
+    if (view !== "inbox" || !activeSessionId) {
       return () => {
         active = false;
       };
@@ -131,7 +133,7 @@ export function WhatsAppWebFeature() {
     return () => {
       active = false;
     };
-  }, [activeSessionId]);
+  }, [activeSessionId, view]);
 
   useEffect(() => {
     if (!liveStream) return;
@@ -158,8 +160,8 @@ export function WhatsAppWebFeature() {
       const currentPhone = selectedPhoneRef.current;
       const refresh = [
         listSessions(),
-        currentSessionId ? listCustomers(currentSessionId) : Promise.resolve([]),
-        currentSessionId && currentPhone
+        view === "inbox" && currentSessionId ? listCustomers(currentSessionId) : Promise.resolve([]),
+        view === "inbox" && currentSessionId && currentPhone
           ? getCustomerThread(currentSessionId, currentPhone)
           : Promise.resolve(null),
       ] as const;
@@ -195,7 +197,7 @@ export function WhatsAppWebFeature() {
       active = false;
       source.close();
     };
-  }, [liveStream]);
+  }, [liveStream, view]);
 
   function upsertSession(value: WhatsAppSession) {
     setSessions((current) => {
@@ -308,8 +310,12 @@ export function WhatsAppWebFeature() {
     try {
       upsertSession(await startWhatsAppSession({ session_id: sessionId }));
       setNotice(`${sessionId} is starting.`);
+      toast.success(`${sessionId} is starting.`);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.");
+      const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.";
+      setError(message);
+      toast.error(message);
+      toast.error(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.");
     } finally {
       setWorking("");
     }
@@ -325,8 +331,12 @@ export function WhatsAppWebFeature() {
       if (displayName) upsertSession(await updateWhatsAppSession(sessionId, displayName));
       selectSession(sessionId);
       setNotice(`${sessionId} is starting.`);
+      toast.success(`${sessionId} is starting.`);
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be added.");
+      const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be added.";
+      setError(message);
+      toast.error(message);
+      toast.error(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be added.");
     } finally {
       setWorking("");
     }
@@ -338,9 +348,12 @@ export function WhatsAppWebFeature() {
     try {
       upsertSession(await updateWhatsAppSession(sessionId, displayName));
       setNotice("Session display name updated.");
+      toast.success("Session display name updated.");
       return true;
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The session display name could not be updated.");
+      const message = requestError instanceof Error ? requestError.message : "The session display name could not be updated.";
+      setError(message);
+      toast.error(message);
       return false;
     } finally {
       setWorking("");
@@ -353,8 +366,11 @@ export function WhatsAppWebFeature() {
     try {
       upsertSession(await fetchWhatsAppSessionStatus(sessionId));
       setNotice(`${sessionId} status refreshed.`);
+      toast.success("Session status refreshed.");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "Session status could not be refreshed.");
+      const message = requestError instanceof Error ? requestError.message : "Session status could not be refreshed.";
+      setError(message);
+      toast.error(message);
     } finally {
       setWorking("");
     }
@@ -366,8 +382,11 @@ export function WhatsAppWebFeature() {
     try {
       upsertSession(await logoutWhatsAppSession({ session_id: sessionId }));
       setNotice(`${sessionId} logged out.`);
+      toast.success("Session logged out.");
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be logged out.");
+      const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be logged out.";
+      setError(message);
+      toast.error(message);
     } finally {
       setWorking("");
     }
@@ -386,6 +405,7 @@ export function WhatsAppWebFeature() {
     try {
       await action();
       setNotice(successNotice);
+      toast.success(successNotice);
       if (refresh) {
         try {
           await Promise.all([refreshThread(), refreshCustomersFor(activeSessionId)]);
@@ -397,7 +417,9 @@ export function WhatsAppWebFeature() {
       }
       return true;
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The WhatsApp action could not be completed.");
+      const message = requestError instanceof Error ? requestError.message : "The WhatsApp action could not be completed.";
+      setError(message);
+      toast.error(message);
       return false;
     } finally {
       if (workingName) setWorking("");
@@ -503,11 +525,18 @@ export function WhatsAppWebFeature() {
 
   return (
     <>
-      <PageHeading
+      <PageHeader
         eyebrow="WHATSAPP WEB"
-        title="WhatsApp Web"
-        description="Manage isolated WhatsApp sessions and review customer conversations. Sending remains explicit and human-approved."
+        title={view === "sessions" ? "Sessions & QR codes" : "Inbox & chat"}
+        subtitle={view === "sessions"
+          ? "Connect and manage isolated WhatsApp sessions; scan a QR code to link a device."
+          : "Review customer conversations and send replies only after explicit human approval."}
+        action={view === "inbox" ? <Link className="button button-primary" href="/whatsapp-web/sessions"><Icon name="mobile-screen-button" /> Manage Sessions</Link> : undefined}
       />
+      <SubpageTabs tabs={[
+        { label: "Inbox & Chat", href: "/whatsapp-web", icon: "inbox" },
+        { label: "Sessions & QR", href: "/whatsapp-web/sessions", icon: "qrcode" },
+      ]} />
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
       {liveNotice && (
@@ -516,7 +545,7 @@ export function WhatsAppWebFeature() {
           <button type="button" onClick={() => setLiveNotice("")} aria-label="Dismiss notification">×</button>
         </div>
       )}
-      <SessionManagerBar
+      {view === "sessions" && <SessionManagerBar
         sessions={safeSessions}
         activeSessionId={activeSessionId}
         qrImages={qrImages}
@@ -530,8 +559,8 @@ export function WhatsAppWebFeature() {
         onRefresh={(sessionId) => void refreshSessionStatus(sessionId)}
         onRefreshAll={() => void refreshAll()}
         onLogout={(sessionId) => void logoutSession(sessionId)}
-      />
-      <div className={styles.inbox}>
+      />}
+      {view === "inbox" && <div className={styles.inbox}>
         <div>
           <CustomerListPanel
             sessionId={activeSessionId}
@@ -570,7 +599,7 @@ export function WhatsAppWebFeature() {
           onSendText={sendText}
           onSendMedia={sendMedia}
         />
-      </div>
+      </div>}
     </>
   );
 }

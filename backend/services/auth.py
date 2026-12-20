@@ -102,6 +102,43 @@ def require_auth(request: Request) -> dict[str, Any]:
     return user
 
 
+def is_alpha_admin(user: dict[str, Any]) -> bool:
+    return (
+        str(user.get("role") or "").upper() == "ADMIN"
+        and str(user.get("username") or "").casefold() == "bibich"
+    )
+
+
+def resolve_workspace_owner_id(
+    current_user: dict[str, Any],
+    requested_owner_user_id: int | None = None,
+) -> int:
+    user_id = int(current_user.get("id") or 1)
+    if requested_owner_user_id is None:
+        return user_id
+    requested_id = int(requested_owner_user_id)
+    if requested_id != user_id and not is_alpha_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access to another workspace is forbidden.",
+        )
+    return requested_id
+
+
+def assert_workspace_write_access(
+    current_user: dict[str, Any],
+    resource_owner_user_id: int | None,
+) -> None:
+    if (
+        resource_owner_user_id is None
+        or int(current_user["id"]) != int(resource_owner_user_id)
+    ) and not is_alpha_admin(current_user):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Write access to this workspace is forbidden.",
+        )
+
+
 def require_admin(user: dict[str, Any] = Depends(require_auth)) -> dict[str, Any]:
     if user.get("role") != "ADMIN":
         raise HTTPException(

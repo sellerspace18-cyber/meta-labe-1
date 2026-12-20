@@ -7,7 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
-from backend.services import ai_agent, sandbox
+from backend.services import ai_agent
 from backend.services.auth import require_auth
 from database import crypto, providers_repo
 from backend.services import providers_registry as registry_service
@@ -209,6 +209,234 @@ def test_generic_test_connection_pass_and_fail(monkeypatch) -> None:
     assert events[-1]["error_code"] == "HTTP_401"
 
 
+def test_connection_input_normalization() -> None:
+    assert registry_service.normalize_provider_value(
+        "OPENAI_API_KEY",
+        " \r\nBearer  sk-synthetic-key \n",
+    ) == "sk-synthetic-key"
+    assert registry_service.normalize_provider_value(
+        "META_AD_ACCOUNT_ID",
+        " 123 - 456 ",
+    ) == "act_123456"
+    assert registry_service.normalize_provider_value(
+        "WHATSAPP_PHONE_NUMBER_ID",
+        " 123 - 456 \n",
+    ) == "123456"
+
+
+@pytest.mark.parametrize(
+    ("preset_id", "values", "expected_url", "expected_header", "expected_value"),
+    [
+        (
+            "meta-ads-business",
+            {
+                "name": "Ads",
+                "access_token": "Bearer synthetic-meta-key",
+                "business_id": "1 2-3",
+                "ad_account_id": "1 2-3",
+            },
+            "https://graph.facebook.com/v26.0/me",
+            "Authorization",
+            "Bearer synthetic-meta-key",
+        ),
+        (
+            "meta-page",
+            {"name": "Page", "page_token": "synthetic-page-key", "page_id": "1 2-3"},
+            "https://graph.facebook.com/v26.0/123?fields=id,name",
+            "Authorization",
+            "Bearer synthetic-page-key",
+        ),
+        (
+            "whatsapp-cloud-api",
+            {
+                "name": "WhatsApp",
+                "access_token": "synthetic-whatsapp-key",
+                "phone_number_id": "1 2-3",
+                "waba_id": "4 5-6",
+            },
+            "https://graph.facebook.com/v26.0/123?fields=id,display_phone_number,verified_name",
+            "Authorization",
+            "Bearer synthetic-whatsapp-key",
+        ),
+        (
+            "openai",
+            {"name": "OpenAI", "api_key": "synthetic-openai-key"},
+            "https://api.openai.com/v1/models",
+            "Authorization",
+            "Bearer synthetic-openai-key",
+        ),
+        (
+            "deepseek",
+            {"name": "DeepSeek", "api_key": "synthetic-deepseek-key"},
+            "https://api.deepseek.com/models",
+            "Authorization",
+            "Bearer synthetic-deepseek-key",
+        ),
+        (
+            "anthropic-claude",
+            {"name": "Claude", "api_key": "synthetic-claude-key"},
+            "https://api.anthropic.com/v1/models",
+            "x-api-key",
+            "synthetic-claude-key",
+        ),
+        (
+            "google-gemini",
+            {"name": "Gemini", "api_key": "synthetic-gemini-key"},
+            "https://generativelanguage.googleapis.com/v1beta/models",
+            "x-goog-api-key",
+            "synthetic-gemini-key",
+        ),
+    ],
+)
+def test_official_connection_presets_build_urls_and_auth_headers(
+    monkeypatch,
+    preset_id,
+    values,
+    expected_url,
+    expected_header,
+    expected_value,
+) -> None:
+    monkeypatch.setattr(registry_service, "get_provider_by_slug", lambda *_args: None)
+    provider, variable_rows = registry_service.build_connection_configuration(
+        preset_id,
+        values,
+    )
+    variables = {row["var_key"]: row["value"] for row in variable_rows}
+    credential = variables[provider["auth_var_key"]]
+    request_url, headers, params = registry_service._connection_test_requests(
+        provider,
+        variables,
+        credential,
+    )[0]
+
+    assert request_url == expected_url
+    assert headers[expected_header] == expected_value
+    assert params == {}
+    if preset_id == "anthropic-claude":
+        assert headers["anthropic-version"] == "2026-10-21"
+    if preset_id == "google-gemini":
+        assert "key" not in request_url
+    if preset_id == "meta-ads-business":
+        assert [url for url, _headers, _params in registry_service._connection_test_requests(
+            provider,
+            variables,
+            credential,
+        )] == [
+            "https://graph.facebook.com/v26.0/me",
+            "https://graph.facebook.com/v26.0/123?fields=id,name",
+            "https://graph.facebook.com/v26.0/act_123?fields=id,name",
+        ]
+
+
+@pytest.mark.parametrize(
+    ("region", "expected_base_url"),
+    [
+        ("international", "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"),
+        ("china", "https://dashscope.aliyuncs.com/compatible-mode/v1"),
+        ("us", "https://dashscope-us.aliyuncs.com/compatible-mode/v1"),
+        ("hong-kong", "https://cn-hongkong.dashscope.aliyuncs.com/compatible-mode/v1"),
+    ],
+)
+def test_qwen_preset_uses_selected_region(
+    monkeypatch,
+    region,
+    expected_base_url,
+) -> None:
+    monkeypatch.setattr(registry_service, "get_provider_by_slug", lambda *_args: None)
+    provider, variable_rows = registry_service.build_connection_configuration(
+        "qwen-dashscope",
+        {"name": "Qwen", "region": region, "api_key": "synthetic-qwen-key"},
+    )
+    variables = {row["var_key"]: row["value"] for row in variable_rows}
+    request_url, headers, params = registry_service._connection_test_requests(
+        provider,
+        variables,
+        variables["QWEN_API_KEY"],
+    )[0]
+
+    assert provider["base_url"] == expected_base_url
+    assert request_url == f"{expected_base_url}/models"
+    assert headers["Authorization"] == "Bearer synthetic-qwen-key"
+    assert params == {}
+
+
+def test_anthropic_advanced_auth_can_use_bearer_header(monkeypatch) -> None:
+    monkeypatch.setattr(registry_service, "get_provider_by_slug", lambda *_args: None)
+    provider, variable_rows = registry_service.build_connection_configuration(
+        "anthropic-claude",
+        {
+            "name": "Claude",
+            "api_key": "synthetic-claude-key",
+            "anthropic_auth_method": "BEARER_HEADER",
+        },
+    )
+    variables = {row["var_key"]: row["value"] for row in variable_rows}
+    request_url, headers, _params = registry_service._connection_test_requests(
+        provider,
+        variables,
+        variables["ANTHROPIC_API_KEY"],
+    )[0]
+
+    assert request_url == "https://api.anthropic.com/v1/models"
+    assert headers["Authorization"] == "Bearer synthetic-claude-key"
+    assert headers["anthropic-version"] == "2026-10-21"
+
+
+def test_connection_preset_catalog_has_three_meta_and_five_ai_presets() -> None:
+    presets = registry_service.get_connection_presets()
+
+    assert {preset["family"] for preset in presets} == {"META", "AI", "CUSTOM"}
+    assert sum(preset["family"] == "META" for preset in presets) == 3
+    assert sum(preset["family"] == "AI" for preset in presets) == 5
+
+
+def test_connection_test_errors_give_provider_specific_next_steps() -> None:
+    qwen = {"category": "AI", "base_url": "https://dashscope-intl.aliyuncs.com"}
+    gemini = {"category": "AI", "base_url": "https://generativelanguage.googleapis.com/v1beta"}
+    meta = {"category": "MESSAGING", "base_url": "https://graph.facebook.com/v26.0"}
+
+    assert "selected Qwen region" in registry_service._connection_test_error(qwen, 401)
+    assert "wait about 1 minute" in registry_service._connection_test_error(gemini, 401)
+    assert "Assign Assets" in registry_service._connection_test_error(meta, 403)
+    assert "Phone Number ID" in registry_service._connection_test_error(meta, 404)
+
+
+def test_guided_connection_removes_provider_if_credential_save_fails(monkeypatch) -> None:
+    deleted = []
+    monkeypatch.setattr(
+        registry_service,
+        "build_connection_configuration",
+        lambda *_args: (
+            {"slug": "test-provider", "name": "Test"},
+            [{"var_key": "API_KEY", "value": "synthetic", "var_type": "API_KEY"}],
+        ),
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "create_external_provider",
+        lambda *_args, **_kwargs: {"id": 14},
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "upsert_external_provider_variable",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("storage failure")),
+    )
+    monkeypatch.setattr(
+        registry_service,
+        "delete_external_provider",
+        lambda provider_id, **_kwargs: deleted.append(provider_id) or True,
+    )
+
+    with pytest.raises(RuntimeError, match="incomplete connection was removed"):
+        registry_service.create_guided_connection(
+            "test",
+            {"name": "Test"},
+            changed_by="test-user",
+            owner_user_id=31,
+        )
+    assert deleted == [14]
+
+
 def test_rotate_provider_variable_archives_and_records_event(monkeypatch) -> None:
     _configure_encryption(monkeypatch)
     provider = {"id": 3, "slug": "openai"}
@@ -364,7 +592,7 @@ def test_noyau_events_history_and_summary_routes(monkeypatch) -> None:
     monkeypatch.setattr(
         registry_service,
         "noyau_summary",
-        lambda: {
+        lambda *_args: {
             "total_providers": 4,
             "active_providers": 1,
             "failed_providers": 1,
@@ -489,6 +717,20 @@ def test_provider_presets_route_returns_catalog() -> None:
     assert deepseek_variables["DEEPSEEK_MODEL"]["default_value"] == "deepseek-chat"
 
 
+def test_connection_presets_route_returns_wizard_catalog() -> None:
+    app.dependency_overrides[require_auth] = lambda: {"username": "test-admin"}
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/providers/connection-presets")
+    finally:
+        app.dependency_overrides.pop(require_auth, None)
+
+    assert response.status_code == 200
+    presets = response.json()["presets"]
+    assert sum(item["family"] == "META" for item in presets) == 3
+    assert sum(item["family"] == "AI" for item in presets) == 5
+
+
 @pytest.mark.parametrize(
     ("method", "path", "auth_var_key"),
     [
@@ -546,80 +788,47 @@ def test_provider_api_error_event_classifies_rate_limits(monkeypatch) -> None:
     assert events[0]["error_code"] == "613"
 
 
-def test_meta_and_deepseek_service_errors_are_recorded(monkeypatch) -> None:
-    recorded = []
-
-    def fail_meta(**_kwargs):
-        raise sandbox.MetaProviderError("Meta request failed.", code=4)
-
-    monkeypatch.setattr(
-        sandbox,
-        "_ensure_sandbox_creation_allowed",
-        lambda: None,
-    )
-    monkeypatch.setattr(
-        sandbox,
-        "resolve_sandbox_provider_options",
-        lambda: {"account_id": "act_123"},
-    )
-    monkeypatch.setattr(
-        sandbox,
-        "create_test_ad",
-        fail_meta,
-    )
-    monkeypatch.setattr(
-        sandbox,
-        "record_meta_error",
-        lambda *_args, **_kwargs: None,
-    )
-    monkeypatch.setattr(
-        sandbox,
-        "record_provider_api_error",
-        lambda *args, **kwargs: recorded.append((args, kwargs)),
-    )
-
-    with pytest.raises(sandbox.MetaProviderError):
-        sandbox.create_sandbox_ad()
-
+def test_deepseek_service_errors_are_recorded(monkeypatch) -> None:
     monkeypatch.setattr(
         ai_agent,
-        "get_provider_runtime_config",
-        lambda _slug: {
-            "enabled": True,
-            "status": "ACTIVE",
-            "DEEPSEEK_MODEL": "deepseek-flash",
+        "resolve_provider_runtime",
+        lambda *_args: {
+            "provider_id": 5,
+            "slug": "deepseek-test",
+            "name": "DeepSeek",
+            "preset": "deepseek",
+            "base_url": "https://api.deepseek.com",
+            "headers": {},
+            "params": {},
+            "decrypted_vars": {"DEEPSEEK_MODEL": "deepseek-flash"},
+            "capabilities": ["ai_chat"],
         },
     )
+    saved = []
     monkeypatch.setattr(
         ai_agent.ai_messages_repo,
         "create_message",
-        lambda *_args, **_kwargs: {"id": 1},
+        lambda _slug, _model, role, _content, status="SENT", **_kwargs: (
+            saved.append((role, status)) or {"id": len(saved)}
+        ),
     )
 
     def fail_deepseek(*_args, **_kwargs):
-        raise ai_agent.DeepSeekProviderError(
+        raise ai_agent.AIAgentProviderError(
             "DeepSeek request failed.",
-            code=401,
         )
 
     monkeypatch.setattr(
         ai_agent,
-        "send_chat_completion",
+        "_send_runtime_chat",
         fail_deepseek,
     )
-    monkeypatch.setattr(
-        ai_agent,
-        "record_provider_api_error",
-        lambda *args, **kwargs: recorded.append((args, kwargs)),
-    )
+    monkeypatch.setattr(ai_agent, "execute_external_call", lambda _p, _o, action, **_kw: action())
 
-    with pytest.raises(ai_agent.DeepSeekProviderError):
-        ai_agent.chat("Check results")
+    with pytest.raises(ai_agent.AIAgentProviderError):
+        ai_agent.chat("Check results", owner_user_id=23, provider_id=5)
 
-    assert recorded[0][0][0] == "meta-sandbox"
-    assert recorded[0][1]["source_layer"] == "backend.services.sandbox"
-    assert recorded[1][0][0] == "deepseek-ai"
-    assert recorded[1][1]["source_layer"] == "backend.services.ai_agent"
+    assert saved == [("user", "SENT"), ("assistant", "FAILED")]
 
 
 def test_import_env_providers_is_idempotent(monkeypatch) -> None:

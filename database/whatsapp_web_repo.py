@@ -20,14 +20,14 @@ _PROFILE_FIELDS = {
     "last_message_at",
 }
 _MESSAGE_FIELDS = {
-    "channel_type", "session_id", "phone_number", "conversation_id",
+    "owner_user_id", "channel_type", "session_id", "phone_number", "conversation_id",
     "external_message_id", "direction", "text", "extracted_product",
     "extracted_intent", "extracted_tone", "anomaly_flag", "anomaly_reason",
     "message_timestamp", "created_at", "message_type", "media_filename",
     "media_mime",
 }
 _DRAFT_FIELDS = {
-    "channel_type", "session_id", "phone_number", "trigger_message_id",
+    "owner_user_id", "channel_type", "session_id", "phone_number", "trigger_message_id",
     "original_draft", "edited_draft", "final_sent", "status",
     "created_at", "updated_at",
 }
@@ -44,21 +44,31 @@ def upsert_session(
     phone_number: str | None = None,
     display_name: str | None = None,
     last_error: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     updated_at = _now()
     run_query(
         """
         INSERT INTO wa_web_sessions
-            (session_id, status, phone_number, display_name, last_error, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s)
+            (session_id, owner_user_id, status, phone_number, display_name, last_error, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
         ON DUPLICATE KEY UPDATE
+            owner_user_id = COALESCE(VALUES(owner_user_id), owner_user_id),
             status = VALUES(status),
             phone_number = COALESCE(VALUES(phone_number), phone_number),
             display_name = COALESCE(VALUES(display_name), display_name),
             last_error = VALUES(last_error),
             updated_at = VALUES(updated_at)
         """,
-        (session_id, status, phone_number, display_name, last_error, updated_at),
+        (
+            session_id,
+            owner_user_id,
+            status,
+            phone_number,
+            display_name,
+            last_error,
+            updated_at,
+        ),
         fetch=False,
     )
     rows = run_query(
@@ -75,34 +85,47 @@ def upsert_session(
     }
 
 
-def list_sessions() -> list[dict[str, Any]]:
-    return run_query(
-        "SELECT * FROM wa_web_sessions ORDER BY updated_at DESC, session_id ASC"
-    )
+def list_sessions(owner_user_id: int | None = None) -> list[dict[str, Any]]:
+    query = "SELECT * FROM wa_web_sessions"
+    parameters: tuple[Any, ...] = ()
+    if owner_user_id is not None:
+        query += " WHERE owner_user_id = %s"
+        parameters = (owner_user_id,)
+    return run_query(query + " ORDER BY updated_at DESC, session_id ASC", parameters)
 
 
-def get_session(session_id: str) -> dict[str, Any] | None:
-    rows = run_query(
-        "SELECT * FROM wa_web_sessions WHERE session_id = %s LIMIT 1",
-        (session_id,),
-    )
+def get_session(
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    query = "SELECT * FROM wa_web_sessions WHERE session_id = %s"
+    parameters: tuple[Any, ...] = (session_id,)
+    if owner_user_id is not None:
+        query += " AND owner_user_id = %s"
+        parameters += (owner_user_id,)
+    rows = run_query(query + " LIMIT 1", parameters)
     return rows[0] if rows else None
 
 
 def update_session_display_name(
     session_id: str,
     display_name: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
+    where = "session_id = %s"
+    parameters: tuple[Any, ...] = (display_name, _now(), session_id)
+    if owner_user_id is not None:
+        where += " AND owner_user_id = %s"
+        parameters += (owner_user_id,)
     run_query(
         """
         UPDATE wa_web_sessions
         SET display_name = %s, updated_at = %s
-        WHERE session_id = %s
-        """,
-        (display_name, _now(), session_id),
+        WHERE """ + where,
+        parameters,
         fetch=False,
     )
-    return get_session(session_id)
+    return get_session(session_id, owner_user_id)
 
 
 def upsert_customer_profile(
@@ -324,10 +347,31 @@ def media_filename_is_referenced(filename: str) -> bool:
     return bool(rows)
 
 
+def get_media_owner(filename: str) -> int | None:
+    rows = run_query(
+        """
+        SELECT owner_user_id FROM wa_messages
+        WHERE media_filename = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (filename,),
+    )
+    if not rows or rows[0].get("owner_user_id") is None:
+        return None
+    return int(rows[0]["owner_user_id"])
+
+
 def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     row = dict(message)
     row.setdefault("channel_type", "whatsapp_web")
     row.setdefault("created_at", _now())
+    if "owner_user_id" not in row:
+        session_rows = run_query(
+            "SELECT owner_user_id FROM wa_web_sessions WHERE session_id = %s LIMIT 1",
+            (row.get("session_id"),),
+        )
+        if session_rows and session_rows[0].get("owner_user_id") is not None:
+            row["owner_user_id"] = int(session_rows[0]["owner_user_id"])
     if not row or not row.keys() <= _MESSAGE_FIELDS:
         raise ValueError("WhatsApp Web message contains an unsupported field.")
     external_message_id = str(row.get("external_message_id") or "").strip() or None
@@ -541,6 +585,13 @@ def create_reply_draft(draft: dict[str, Any]) -> dict[str, Any]:
         "created_at": draft.get("created_at", _now()),
         "updated_at": draft.get("updated_at", _now()),
     }
+    if "owner_user_id" not in row:
+        session_rows = run_query(
+            "SELECT owner_user_id FROM wa_web_sessions WHERE session_id = %s LIMIT 1",
+            (row.get("session_id"),),
+        )
+        if session_rows and session_rows[0].get("owner_user_id") is not None:
+            row["owner_user_id"] = int(session_rows[0]["owner_user_id"])
     columns = list(row)
     placeholders = ", ".join(["%s"] * len(columns))
     column_sql = ", ".join(f"`{column}`" for column in columns)

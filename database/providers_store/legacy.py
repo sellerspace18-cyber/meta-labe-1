@@ -26,7 +26,7 @@ _ROTATION_PLAINTEXT_CANDIDATE = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z0-9._~+/-]{24,}={0,2}(?![A-Za-z0-9])"
 )
 _PROVIDER_FIELDS = {
-    "slug", "name", "category", "description", "job", "base_url",
+    "owner_user_id", "slug", "name", "category", "description", "job", "base_url",
     "test_endpoint", "auth_method", "auth_param_name", "auth_var_key",
     "status", "enabled", "last_tested_at", "last_test_status", "last_error",
 }
@@ -55,7 +55,10 @@ def _mask(row: dict[str, Any]) -> dict[str, Any]:
 def _provider_public(row: dict[str, Any]) -> dict[str, Any]:
     provider = dict(row)
     provider["enabled"] = bool(provider.get("enabled"))
-    provider["variables"] = list_provider_variables(int(provider["id"]))
+    provider["variables"] = list_provider_variables(
+        int(provider["id"]),
+        owner_user_id=provider.get("owner_user_id"),
+    )
     return provider
 
 
@@ -269,20 +272,36 @@ def get_noyau_summary() -> dict[str, int]:
     }
 
 
-def list_providers() -> list[dict[str, Any]]:
+def list_providers(owner_user_id: int | None = None) -> list[dict[str, Any]]:
     return [
         _provider_public(row)
-        for row in fetch_all("external_providers", order_by="name ASC, id ASC")
+        for row in fetch_all(
+            "external_providers",
+            {"owner_user_id": owner_user_id} if owner_user_id is not None else None,
+            order_by="name ASC, id ASC",
+        )
     ]
 
 
-def get_provider(provider_id: int) -> dict[str, Any] | None:
-    rows = fetch_all("external_providers", {"id": provider_id}, limit=1)
+def get_provider(
+    provider_id: int,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"id": provider_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("external_providers", filters, limit=1)
     return _provider_public(rows[0]) if rows else None
 
 
-def get_provider_by_slug(slug: str) -> dict[str, Any] | None:
-    rows = fetch_all("external_providers", {"slug": slug.strip().lower()}, limit=1)
+def get_provider_by_slug(
+    slug: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"slug": slug.strip().lower()}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("external_providers", filters, limit=1)
     return _provider_public(rows[0]) if rows else None
 
 
@@ -536,6 +555,7 @@ def create_provider(
     values: dict[str, Any],
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     data = dict(values)
     slug = str(data.get("slug") or "").strip().lower()
@@ -548,9 +568,14 @@ def create_provider(
     data.setdefault("status", "UNTESTED")
     data.setdefault("enabled", True)
     data.setdefault("auth_method", "NONE")
+    data["owner_user_id"] = owner_user_id
     _validate_provider(data)
     insert_row("external_providers", data)
-    created = get_provider_by_slug(slug)
+    created = (
+        get_provider_by_slug(slug)
+        if owner_user_id is None
+        else get_provider_by_slug(slug, owner_user_id)
+    )
     if created is None:
         raise RuntimeError("The saved provider could not be loaded.")
     _history(
@@ -568,6 +593,7 @@ def update_provider(
     values: dict[str, Any],
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     data = dict(values)
     if "slug" in data:
@@ -582,10 +608,12 @@ def update_provider(
     timestamp = _now()
 
     def persist(cursor: Any) -> dict[str, Any] | None:
-        cursor.execute(
-            "SELECT * FROM external_providers WHERE id = %s FOR UPDATE",
-            (provider_id,),
-        )
+        where = "id = %s"
+        parameters: tuple[Any, ...] = (provider_id,)
+        if owner_user_id is not None:
+            where += " AND owner_user_id = %s"
+            parameters += (owner_user_id,)
+        cursor.execute(f"SELECT * FROM external_providers WHERE {where} FOR UPDATE", parameters)
         current = cursor.fetchone()
         if current is None:
             return None
@@ -606,29 +634,39 @@ def update_provider(
             data["updated_at"] = timestamp
             assignments = ", ".join(f"`{key}` = %s" for key in data)
             cursor.execute(
-                f"UPDATE external_providers SET {assignments} WHERE id = %s",
-                [*data.values(), provider_id],
+                f"UPDATE external_providers SET {assignments} WHERE {where}",
+                [*data.values(), *parameters],
             )
-        cursor.execute("SELECT * FROM external_providers WHERE id = %s", (provider_id,))
+        cursor.execute(f"SELECT * FROM external_providers WHERE {where}", parameters)
         updated = cursor.fetchone()
         if updated is None:
             return None
         public = dict(updated)
         public["enabled"] = bool(public.get("enabled"))
-        public["variables"] = list_provider_variables(provider_id)
+        public["variables"] = list_provider_variables(
+            provider_id,
+            owner_user_id=owner_user_id,
+        )
         return public
 
     return run_transaction(persist)
 
 
-def delete_provider(provider_id: int, *, changed_by: str | None = None) -> bool:
+def delete_provider(
+    provider_id: int,
+    *,
+    changed_by: str | None = None,
+    owner_user_id: int | None = None,
+) -> bool:
     timestamp = _now()
 
     def persist(cursor: Any) -> bool:
-        cursor.execute(
-            "SELECT * FROM external_providers WHERE id = %s FOR UPDATE",
-            (provider_id,),
-        )
+        where = "id = %s"
+        parameters: tuple[Any, ...] = (provider_id,)
+        if owner_user_id is not None:
+            where += " AND owner_user_id = %s"
+            parameters += (owner_user_id,)
+        cursor.execute(f"SELECT * FROM external_providers WHERE {where} FOR UPDATE", parameters)
         current = cursor.fetchone()
         if current is None:
             return False
@@ -649,30 +687,40 @@ def delete_provider(provider_id: int, *, changed_by: str | None = None) -> bool:
             "DELETE FROM provider_variables WHERE provider_id = %s",
             (provider_id,),
         )
-        cursor.execute(
-            "DELETE FROM external_providers WHERE id = %s",
-            (provider_id,),
-        )
+        cursor.execute(f"DELETE FROM external_providers WHERE {where}", parameters)
         return True
 
     return run_transaction(persist)
 
 
-def list_provider_variables(provider_id: int) -> list[dict[str, Any]]:
+def list_provider_variables(
+    provider_id: int,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {"provider_id": provider_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     return [
         _mask(row)
         for row in fetch_all(
             "provider_variables",
-            {"provider_id": provider_id},
+            filters,
             order_by="var_key ASC, id ASC",
         )
     ]
 
 
-def get_provider_variable(provider_id: int, var_id: int) -> dict[str, Any] | None:
+def get_provider_variable(
+    provider_id: int,
+    var_id: int,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"id": var_id, "provider_id": provider_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "provider_variables",
-        {"id": var_id, "provider_id": provider_id},
+        filters,
         limit=1,
     )
     return _mask(rows[0]) if rows else None
@@ -683,6 +731,7 @@ def upsert_provider_variable(
     values: dict[str, Any],
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     data = dict(values)
     var_key = str(data.pop("var_key", "") or "").strip()
@@ -699,9 +748,15 @@ def upsert_provider_variable(
     if not value and is_secret:
         raise ValueError("A provider variable value is required.")
     timestamp = _now()
+    variable_filters: dict[str, Any] = {
+        "provider_id": provider_id,
+        "var_key": var_key,
+    }
+    if owner_user_id is not None:
+        variable_filters["owner_user_id"] = owner_user_id
     existing = fetch_all(
         "provider_variables",
-        {"provider_id": provider_id, "var_key": var_key},
+        variable_filters,
         limit=1,
     )
 
@@ -727,6 +782,7 @@ def upsert_provider_variable(
         action = "UPDATED"
     else:
         insert_row("provider_variables", {
+            "owner_user_id": owner_user_id,
             "provider_id": provider_id,
             "var_key": var_key,
             "var_type": var_type,
@@ -740,7 +796,7 @@ def upsert_provider_variable(
         })
         created_rows = fetch_all(
             "provider_variables",
-            {"provider_id": provider_id, "var_key": var_key},
+            variable_filters,
             limit=1,
         )
         if not created_rows:
@@ -756,7 +812,7 @@ def upsert_provider_variable(
         var_key=var_key,
         changed_by=changed_by,
     )
-    return get_provider_variable(provider_id, var_id) or {}
+    return get_provider_variable(provider_id, var_id, owner_user_id) or {}
 
 
 def update_provider_variable(
@@ -765,10 +821,14 @@ def update_provider_variable(
     values: dict[str, Any],
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
+    variable_filters: dict[str, Any] = {"id": var_id, "provider_id": provider_id}
+    if owner_user_id is not None:
+        variable_filters["owner_user_id"] = owner_user_id
     current_rows = fetch_all(
         "provider_variables",
-        {"id": var_id, "provider_id": provider_id},
+        variable_filters,
         limit=1,
     )
     if not current_rows:
@@ -786,6 +846,7 @@ def update_provider_variable(
         provider_id,
         merged,
         changed_by=changed_by,
+        owner_user_id=owner_user_id,
     )
 
 
@@ -794,20 +855,25 @@ def delete_provider_variable(
     var_id: int,
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> bool:
+    variable_filters: dict[str, Any] = {"id": var_id, "provider_id": provider_id}
+    if owner_user_id is not None:
+        variable_filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "provider_variables",
-        {"id": var_id, "provider_id": provider_id},
+        variable_filters,
         limit=1,
     )
     if not rows:
         return False
     var_key = str(rows[0]["var_key"])
-    run_query(
-        "DELETE FROM provider_variables WHERE id = %s AND provider_id = %s",
-        (var_id, provider_id),
-        fetch=False,
-    )
+    statement = "DELETE FROM provider_variables WHERE id = %s AND provider_id = %s"
+    parameters: tuple[Any, ...] = (var_id, provider_id)
+    if owner_user_id is not None:
+        statement += " AND owner_user_id = %s"
+        parameters += (owner_user_id,)
+    run_query(statement, parameters, fetch=False)
     _history(
         provider_id,
         action="DELETED",
@@ -819,10 +885,17 @@ def delete_provider_variable(
     return True
 
 
-def reveal_variable(provider_id: int, var_id: int) -> dict[str, str] | None:
+def reveal_variable(
+    provider_id: int,
+    var_id: int,
+    owner_user_id: int | None = None,
+) -> dict[str, str] | None:
+    variable_filters: dict[str, Any] = {"id": var_id, "provider_id": provider_id}
+    if owner_user_id is not None:
+        variable_filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "provider_variables",
-        {"id": var_id, "provider_id": provider_id},
+        variable_filters,
         limit=1,
     )
     if not rows:
@@ -858,6 +931,7 @@ def rotate_provider_variable(
     mark_old_status: str = "ROTATED",
     error_detail: str | None = None,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     raw_reason = reason.strip()
     if not new_value or not new_value.strip():
@@ -870,17 +944,26 @@ def rotate_provider_variable(
     timestamp = _now()
 
     def persist(cursor: Any) -> dict[str, Any] | None:
+        where_provider = "id = %s"
+        provider_parameters: tuple[Any, ...] = (provider_id,)
+        if owner_user_id is not None:
+            where_provider += " AND owner_user_id = %s"
+            provider_parameters += (owner_user_id,)
         cursor.execute(
-            "SELECT slug FROM external_providers WHERE id = %s FOR UPDATE",
-            (provider_id,),
+            f"SELECT slug FROM external_providers WHERE {where_provider} FOR UPDATE",
+            provider_parameters,
         )
         provider = cursor.fetchone()
         if provider is None:
             return None
+        where_variable = "id = %s AND provider_id = %s"
+        variable_parameters: tuple[Any, ...] = (var_id, provider_id)
+        if owner_user_id is not None:
+            where_variable += " AND owner_user_id = %s"
+            variable_parameters += (owner_user_id,)
         cursor.execute(
-            "SELECT * FROM provider_variables "
-            "WHERE id = %s AND provider_id = %s FOR UPDATE",
-            (var_id, provider_id),
+            f"SELECT * FROM provider_variables WHERE {where_variable} FOR UPDATE",
+            variable_parameters,
         )
         current = cursor.fetchone()
         if current is None:
@@ -917,13 +1000,15 @@ def rotate_provider_variable(
         cursor.execute(
             "UPDATE provider_variables "
             "SET encrypted_value = %s, last4 = %s, is_secret = TRUE, status = 'ACTIVE', "
-            "updated_at = %s WHERE id = %s AND provider_id = %s",
+            "updated_at = %s WHERE id = %s AND provider_id = %s"
+            + (" AND owner_user_id = %s" if owner_user_id is not None else ""),
             (
                 encrypt_secret(new_value),
                 new_value[-4:],
                 timestamp,
                 var_id,
                 provider_id,
+                *((owner_user_id,) if owner_user_id is not None else ()),
             ),
         )
         _insert_noyau_event(
@@ -938,8 +1023,8 @@ def rotate_provider_variable(
             message=f"Provider variable {var_key} rotated.",
         )
         cursor.execute(
-            "SELECT * FROM provider_variables WHERE id = %s AND provider_id = %s",
-            (var_id, provider_id),
+            f"SELECT * FROM provider_variables WHERE {where_variable}",
+            variable_parameters,
         )
         updated = cursor.fetchone()
         return _mask(dict(updated)) if updated is not None else None
@@ -953,16 +1038,26 @@ def update_provider_test_result(
     status: str,
     last_test_status: str,
     last_error: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     timestamp = _now()
-    run_query(
+    statement = (
         "UPDATE external_providers "
         "SET status = %s, last_tested_at = %s, last_test_status = %s, "
-        "last_error = %s, updated_at = %s WHERE id = %s",
-        (status, timestamp, last_test_status, last_error, timestamp, provider_id),
+        "last_error = %s, updated_at = %s WHERE id = %s"
+    )
+    parameters: tuple[Any, ...] = (
+        status, timestamp, last_test_status, last_error, timestamp, provider_id,
+    )
+    if owner_user_id is not None:
+        statement += " AND owner_user_id = %s"
+        parameters += (owner_user_id,)
+    run_query(
+        statement,
+        parameters,
         fetch=False,
     )
-    provider = get_provider(provider_id)
+    provider = get_provider(provider_id, owner_user_id)
     if provider is None:
         return None
     _history(
@@ -976,14 +1071,28 @@ def update_provider_test_result(
     return provider
 
 
-def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
+def get_provider_runtime_config(
+    category_or_slug: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
     key = str(category_or_slug).strip().lower()
     if key:
-        provider = get_provider_by_slug(key)
+        provider = (
+            get_provider_by_slug(key)
+            if owner_user_id is None
+            else get_provider_by_slug(key, owner_user_id)
+        )
         if provider is None and key.upper() in _CATEGORIES:
             rows = fetch_all(
                 "external_providers",
-                {"category": key.upper(), "enabled": True},
+                {
+                    "category": key.upper(),
+                    "enabled": True,
+                    **(
+                        {"owner_user_id": owner_user_id}
+                        if owner_user_id is not None else {}
+                    ),
+                },
                 order_by="updated_at DESC, id DESC",
                 limit=1,
             )
@@ -997,10 +1106,22 @@ def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
     ):
         return None
     variables: dict[str, str] = {}
-    for variable in list_provider_variables(int(provider["id"])):
+    for variable in (
+        list_provider_variables(int(provider["id"]))
+        if owner_user_id is None
+        else list_provider_variables(int(provider["id"]), owner_user_id)
+    ):
         if variable.get("status") != "ACTIVE":
             continue
-        revealed = reveal_variable(int(provider["id"]), int(variable["id"]))
+        revealed = (
+            reveal_variable(int(provider["id"]), int(variable["id"]))
+            if owner_user_id is None
+            else reveal_variable(
+                int(provider["id"]),
+                int(variable["id"]),
+                owner_user_id,
+            )
+        )
         if revealed:
             variables[revealed["var_key"]] = revealed["value"]
     return {
@@ -1011,7 +1132,11 @@ def get_provider_runtime_config(category_or_slug: str) -> dict[str, Any] | None:
     }
 
 
-def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any]]:
+def import_env_providers(
+    *,
+    changed_by: str | None = None,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
     config.reload_config()
     provider_specs = (
         {
@@ -1121,7 +1246,11 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
     )
     imported: list[dict[str, Any]] = []
     for spec in provider_specs:
-        existing = get_provider_by_slug(str(spec["slug"]))
+        existing = (
+            get_provider_by_slug(str(spec["slug"]))
+            if owner_user_id is None
+            else get_provider_by_slug(str(spec["slug"]), owner_user_id)
+        )
         if existing is None:
             provider = create_provider({
                 "slug": spec["slug"],
@@ -1134,14 +1263,18 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
                 "auth_var_key": spec["auth_var_key"],
                 "status": "UNTESTED",
                 "enabled": True,
-            }, changed_by=changed_by)
+            }, changed_by=changed_by, owner_user_id=owner_user_id)
             provider_id = int(provider["id"])
         else:
             provider_id = int(existing["id"])
 
         existing_keys = {
             str(variable["var_key"])
-            for variable in list_provider_variables(provider_id)
+            for variable in (
+                list_provider_variables(provider_id)
+                if owner_user_id is None
+                else list_provider_variables(provider_id, owner_user_id)
+            )
         }
         for env_key, var_key, var_type in spec["vars"]:
             value = os.getenv(env_key, "").strip()
@@ -1163,7 +1296,12 @@ def import_env_providers(*, changed_by: str | None = None) -> list[dict[str, Any
                     "is_secret": var_type in {"TOKEN", "API_KEY", "PASSWORD"},
                 },
                 changed_by=changed_by,
+                owner_user_id=owner_user_id,
             )
             existing_keys.add(var_key)
-        imported.append(get_provider(provider_id) or {})
+        imported.append(
+            get_provider(provider_id)
+            if owner_user_id is None
+            else get_provider(provider_id, owner_user_id) or {}
+        )
     return imported

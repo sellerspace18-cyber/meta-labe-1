@@ -67,7 +67,7 @@ export function CustomerListPanel({
                 <span>Tone: {missingValue(customer.last_tone)}</span>
                 <span>{customer.total_messages} messages</span>
                 <span className={styles.pendingBadge}>
-                  Pending Draft: {customer.pending_drafts_count ?? 0}
+                  Pending Draft: {customer.pending_drafts_count ?? "—"}
                 </span>
               </span>
             </button>

@@ -3,7 +3,6 @@
 from database.schema_modules import (
     ads,
     core,
-    data_noyau,
     meta_hierarchy,
     providers,
     system,
@@ -12,5 +11,5 @@ from database.schema_modules import (
 
 
 TABLES: dict[str, dict[str, object]] = {}
-for module in (core, providers, ads, whatsapp_web, system, meta_hierarchy, data_noyau):
+for module in (core, providers, ads, whatsapp_web, system, meta_hierarchy):
     TABLES.update(module.TABLES)

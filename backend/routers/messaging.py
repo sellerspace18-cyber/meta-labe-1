@@ -7,10 +7,17 @@ from fastapi.responses import PlainTextResponse
 
 from backend.schemas import MessagingChannelVerifyRequest, MessagingSendRequest
 from backend.services import messaging as messaging_service
-from backend.services.auth import require_auth
+from backend.services.auth import require_auth, resolve_workspace_owner_id
 
 
 router = APIRouter(tags=["Messaging"])
+
+
+def _workspace_owner_id(
+    owner_user_id: int | None = Query(default=None, ge=1),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> int:
+    return resolve_workspace_owner_id(current_user, owner_user_id)
 
 
 @router.get("/messaging/webhook")
@@ -49,9 +56,13 @@ def list_channels() -> list[dict[str, Any]]:
     "/messaging/channels/verify",
     dependencies=[Depends(require_auth)],
 )
-def verify_channel(request: MessagingChannelVerifyRequest) -> dict[str, Any]:
+def verify_channel(
+    request: MessagingChannelVerifyRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
     return messaging_service.verify_channel(
-        request.model_dump(exclude_none=True)
+        request.model_dump(exclude_none=True),
+        workspace_owner_id,
     )
 
 
@@ -75,7 +86,11 @@ def list_messages(
     "/messaging/send",
     dependencies=[Depends(require_auth)],
 )
-def send_message(request: MessagingSendRequest) -> dict[str, Any]:
+def send_message(
+    request: MessagingSendRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
     return messaging_service.send_message(
-        request.model_dump(exclude_none=True)
+        request.model_dump(exclude_none=True),
+        workspace_owner_id,
     )

@@ -16,22 +16,26 @@ logger/ -> database/ -> providers/ -> backend/ -> frontend/
 
 Keep dependencies one-way: persistence code does not import backend logic, providers do not import the database/backend, and the frontend communicates through the API. The WhatsApp bridge remains isolated.
 
-## Current API surface
+## Service and endpoint map
 
 All routes below are under `/api`; use `/api/info` for the runtime-generated full endpoint inventory.
 
-| Area | Current routes |
-| --- | --- |
-| Health and safety | `GET /health`, `GET /status`, `POST /emergency-stop` |
-| Authentication | `POST /login`, `POST /logout`, `GET /me`, user and credential administration |
-| Ads and sync | Accounts, campaigns, ad sets, insights, sync, and sync status |
-| Pages and messaging | Page sync/read/publish, messaging webhooks, and WhatsApp Cloud API |
-| WhatsApp Web | Sessions, customer threads, messages, media, drafts, webhook, and event stream |
-| Gateway | `GET /gateway/summary`, `GET /gateway/logs`, rule updates, circuit reset, and log pruning |
-| System operations | `GET /system/health`, error list/resolve/prune |
-| Other authenticated features | Settings, info, snapshots, sandbox, providers, connections, AI chat, and Vault |
+| Service | Frontend Route | Backend Endpoint Prefix | Purpose |
+| --- | --- | --- | --- |
+| Meta Ads — Tree & Extract | `/meta-hierarchy/tree` | `/api/meta-hierarchy` | Extract Meta nodes and browse the stored hierarchy |
+| Meta Ads — Explorer | `/meta-hierarchy` | `/api/meta-hierarchy` | Filter and inspect Meta performance data |
+| Meta Ads — Breakdowns | `/meta-hierarchy/breakdowns` | `/api/meta-hierarchy` | Review and extract stored insight breakdowns |
+| Noyau / Connections — Providers | `/ads-configuration` | `/api/providers` | Manage providers, credentials, readiness, and provider health |
+| Noyau / Connections — Variables & Keys | `/ads-configuration/variables` | `/api/providers` | Manage provider variables and keys |
+| Noyau / Connections — Traffic & Shield | `/ads-configuration/traffic` | `/api/gateway` | Inspect outbound traffic and configure gateway safeguards |
+| Noyau / Connections — System Health | `/ads-configuration/health` | `/api/system` | Review system health and service errors |
+| WhatsApp Web — Inbox & Chat | `/whatsapp-web` | `/api/whatsapp-web` | Review sessions, conversations, messages, and drafts |
+| WhatsApp Web — Sessions & QR | `/whatsapp-web/sessions` | `/api/whatsapp-web` | Manage bridge sessions and QR connection state |
+| Pages | `/pages` | `/api/pages` | Read, sync, and manage Meta Pages content |
+| Messaging | `/messaging` | `/api/messaging` | Handle Meta Cloud API messaging and webhooks |
+| AI Agent | `/ai-agent` | `/api/ai-agent` | Chat with the configured DeepSeek assistant |
 
-`/api/health`, Meta webhook verification/ingress, and the bridge webhook/event routes have their own route-level auth behavior; other application routes use the existing authentication dependency. `backend/main.py` is the source of truth for router registration and middleware.
+`/api/health`, Meta webhook verification/ingress, and the bridge webhook/event routes have their own route-level auth behavior; other application routes use the existing authentication dependency. `backend/modules_registry.py` is the source of truth for feature router registration and `backend/main.py` for middleware.
 
 ## Local operations and safety
 

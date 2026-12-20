@@ -323,14 +323,34 @@ def test_connection_crud_routes_return_masked_metadata(monkeypatch) -> None:
     }
     row.update({"has_token": True, "has_app_secret": True})
     current = dict(row)
-    monkeypatch.setattr(connections_router, "list_connections", lambda: [dict(current)])
-    monkeypatch.setattr(connections_router, "create_connection", lambda _values: dict(current))
+    owner_ids: list[int] = []
+    monkeypatch.setattr(
+        connections_router,
+        "list_connections",
+        lambda owner_user_id: (owner_ids.append(owner_user_id), [dict(current)])[1],
+    )
+    monkeypatch.setattr(
+        connections_router,
+        "create_connection",
+        lambda _values, owner_user_id: (
+            owner_ids.append(owner_user_id),
+            dict(current),
+        )[1],
+    )
     monkeypatch.setattr(
         connections_router,
         "update_connection",
-        lambda _id, values: current.update(values) or dict(current),
+        lambda _id, values, owner_user_id: (
+            owner_ids.append(owner_user_id),
+            current.update(values),
+            dict(current),
+        )[-1],
     )
-    monkeypatch.setattr(connections_router, "delete_connection", lambda _id: True)
+    monkeypatch.setattr(
+        connections_router,
+        "delete_connection",
+        lambda _id, owner_user_id: (owner_ids.append(owner_user_id), True)[1],
+    )
     client = TestClient(app)
 
     created = client.post("/api/connections", json={
@@ -353,6 +373,7 @@ def test_connection_crud_routes_return_masked_metadata(monkeypatch) -> None:
     assert patched.status_code == 200
     assert patched.json()["enabled"] is False
     assert client.delete("/api/connections/7").json() == {"deleted": True}
+    assert owner_ids == [1, 1, 1, 1]
 
 
 def test_verify_route_calls_meta_only_on_explicit_request(monkeypatch) -> None:
@@ -371,9 +392,13 @@ def test_verify_route_calls_meta_only_on_explicit_request(monkeypatch) -> None:
         return {"data": [{"permission": "ads_read", "status": "granted"}]}
 
     monkeypatch.setattr(connections_router, "_ensure_sync_allowed", lambda: None)
-    monkeypatch.setattr(connections_router, "list_connections", lambda: [dict(connection)])
-    monkeypatch.setattr(connections_service, "get_connection", lambda _id: dict(connection))
-    monkeypatch.setattr(connections_service, "get_access_token", lambda _id: "synthetic-verify-token")
+    monkeypatch.setattr(connections_router, "list_connections", lambda *_args: [dict(connection)])
+    monkeypatch.setattr(connections_service, "get_connection", lambda _id, *_args: dict(connection))
+    monkeypatch.setattr(
+        connections_service,
+        "get_access_token",
+        lambda _id, *_args: "synthetic-verify-token",
+    )
     monkeypatch.setattr(connections_service, "meta_get", fake_meta_get)
     monkeypatch.setattr(
         connections_service,
@@ -469,7 +494,11 @@ def test_meta_import_and_history_routes(monkeypatch) -> None:
         "import_env_meta_connections",
         lambda **_kwargs: [dict(connection)],
     )
-    monkeypatch.setattr(connections_router, "connection_history", lambda _id: [history])
+    monkeypatch.setattr(
+        connections_router,
+        "connection_history",
+        lambda _id, *_args: [history],
+    )
 
     client = TestClient(app)
     imported = client.post("/api/connections/import-env")

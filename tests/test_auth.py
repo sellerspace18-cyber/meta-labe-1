@@ -73,7 +73,7 @@ def test_login_logout_and_current_user(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def test_protected_route_returns_401_without_session() -> None:
     app.dependency_overrides.pop(require_auth, None)
-    response = TestClient(app).get("/api/accounts")
+    response = TestClient(app).get("/api/pages")
     assert response.status_code == 401
 
 

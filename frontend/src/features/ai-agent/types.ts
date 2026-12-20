@@ -44,4 +44,16 @@ export interface AiChatMessages {
 export interface SendAiChatPayload {
   message: string;
   account_id: string | null;
+  provider_id: number | null;
+}
+
+export interface AiProviderOption {
+  provider_id: number;
+  slug: string;
+  name: string;
+  model: string;
+  readiness: "ready" | "missing_secret";
+  ready: boolean;
+  message: string | null;
+  legacy?: boolean;
 }

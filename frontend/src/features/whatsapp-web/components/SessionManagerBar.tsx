@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useState, type FormEvent, type KeyboardEvent } from "react";
 
-import { EmptyState, Panel } from "@/components/ui";
+import { CopyButton, EmptyState, Icon, LoadingSkeleton, Modal, Panel } from "@/components/ui";
 import styles from "../WhatsAppWebFeature.module.css";
 import type { WhatsAppSession } from "../types";
 
@@ -47,6 +47,7 @@ export function SessionManagerBar({
   const [editingSessionId, setEditingSessionId] = useState("");
   const [displayNameDraft, setDisplayNameDraft] = useState("");
   const [logoutConfirmation, setLogoutConfirmation] = useState("");
+  const [addModalOpen, setAddModalOpen] = useState(false);
 
   function submitNewSession(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -55,6 +56,7 @@ export function SessionManagerBar({
     onAddSession(sessionId, newDisplayName.trim());
     setNewSessionId("");
     setNewDisplayName("");
+    setAddModalOpen(false);
   }
 
   function activateCard(event: KeyboardEvent<HTMLElement>, sessionId: string) {
@@ -73,45 +75,51 @@ export function SessionManagerBar({
     <Panel
       title="WhatsApp Sessions"
       action={
-        <button
-          className="button button-secondary"
-          type="button"
-          disabled={Boolean(working)}
-          onClick={onRefreshAll}
-        >
-          Refresh
-        </button>
+        <div className="action-row">
+          <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={onRefreshAll}>
+            <Icon name="rotate" /> Refresh
+          </button>
+          <button className="button button-primary" type="button" onClick={() => setAddModalOpen(true)}>
+            <Icon name="plus" /> Add Session
+          </button>
+        </div>
       }
     >
-      <form className={styles.addSession} onSubmit={submitNewSession}>
-        <label className="field">
-          <span>Session ID</span>
-          <input
-            value={newSessionId}
-            onChange={(event) => setNewSessionId(event.target.value)}
-            placeholder="wa_backup_1"
-            maxLength={40}
-            required
-          />
-        </label>
-        <label className="field">
-          <span>Display name</span>
-          <input
-            value={newDisplayName}
-            onChange={(event) => setNewDisplayName(event.target.value)}
-            placeholder="Backup phone"
-            maxLength={100}
-          />
-        </label>
-        <button className="button button-primary" type="submit" disabled={!newSessionId.trim() || Boolean(working)}>
-          {working.startsWith("start-") ? "Starting…" : "+ Add Session"}
-        </button>
-      </form>
+      {addModalOpen && <Modal
+        title="Add a WhatsApp session"
+        description="Create an isolated session and scan its QR code to connect."
+        onClose={() => setAddModalOpen(false)}
+      >
+        <form className={styles.addSession} onSubmit={submitNewSession}>
+          <label className="field">
+            <span>Session ID</span>
+            <input
+              value={newSessionId}
+              onChange={(event) => setNewSessionId(event.target.value)}
+              placeholder="WhatsApp workspace"
+              maxLength={40}
+              required
+            />
+          </label>
+          <label className="field">
+            <span>Display name</span>
+            <input
+              value={newDisplayName}
+              onChange={(event) => setNewDisplayName(event.target.value)}
+              placeholder="Backup phone"
+              maxLength={100}
+            />
+          </label>
+          <button className="button button-primary" type="submit" disabled={!newSessionId.trim() || Boolean(working)}>
+            {working.startsWith("start-") ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="plus" /> Create Session</>}
+          </button>
+        </form>
+      </Modal>}
 
       {sessions.length === 0 ? (
-        <EmptyState>
-          {loading ? "Loading WhatsApp sessions…" : "No sessions yet. Add a session to connect WhatsApp Web."}
-        </EmptyState>
+        loading
+          ? <LoadingSkeleton rows={3} />
+          : <EmptyState>No sessions yet. Add a session to connect WhatsApp Web.</EmptyState>
       ) : (
         <div className={styles.sessionsGrid}>
           {sessions.map((session) => (
@@ -152,7 +160,7 @@ export function SessionManagerBar({
                     </form>
                   ) : (
                     <>
-                      <strong>{session.display_name || session.session_id}</strong>
+                      <strong>{session.display_name || "WhatsApp session"}</strong>
                       <button
                         className={styles.renameButton}
                         type="button"
@@ -166,10 +174,10 @@ export function SessionManagerBar({
                       </button>
                     </>
                   )}
-                  <span className={styles.sessionId}>{session.session_id}</span>
-                  <span>Phone: {session.phone_number || "—"}</span>
+                  <details className={styles.sessionId}><summary><Icon name="circle-info" /> Session details</summary><span>{session.session_id} <CopyButton value={session.session_id} stopPropagation /></span></details>
+                  <span>Phone: {session.phone_number || "—"}{session.phone_number && <CopyButton value={session.phone_number} label="Copy phone" stopPropagation />}</span>
                 </div>
-                <span className={statusClass(session.status)}>{session.status}</span>
+                <span className={statusClass(session.status)}><Icon name={session.status === "CONNECTED" ? "circle-check" : session.status === "ERROR" || session.status === "BANNED" ? "circle-exclamation" : session.status === "QR_READY" ? "qrcode" : "circle-dot"} /> {session.status}</span>
                 {unreadSessionIds.has(session.session_id) && session.session_id !== activeSessionId && (
                   <span className={styles.unreadDot} title="Unread inbound message" aria-label="Unread inbound message" />
                 )}
@@ -193,7 +201,7 @@ export function SessionManagerBar({
                   onClick={() => onStart(session.session_id)}
                 >
                   {working === `start-${session.session_id}`
-                    ? "Starting…"
+                    ? <><Icon name="spinner" className="fa-spin" /> Processing…</>
                     : session.status === "CONNECTED"
                       ? "Reconnect"
                       : "Start"}
@@ -204,7 +212,7 @@ export function SessionManagerBar({
                   disabled={Boolean(working)}
                   onClick={() => onRefresh(session.session_id)}
                 >
-                  {working === `status-${session.session_id}` ? "Refreshing…" : "Refresh"}
+                  {working === `status-${session.session_id}` ? <><Icon name="spinner" className="fa-spin" /> Refreshing…</> : <><Icon name="rotate" /> Refresh</>}
                 </button>
                 {logoutConfirmation === session.session_id ? (
                   <>
@@ -217,7 +225,7 @@ export function SessionManagerBar({
                         setLogoutConfirmation("");
                       }}
                     >
-                      {working === `logout-${session.session_id}` ? "Logging out…" : "Confirm Logout"}
+                      {working === `logout-${session.session_id}` ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="check" /> Confirm Logout</>}
                     </button>
                     <button
                       className="button button-secondary"
@@ -235,7 +243,7 @@ export function SessionManagerBar({
                     disabled={Boolean(working)}
                     onClick={() => setLogoutConfirmation(session.session_id)}
                   >
-                    Logout
+                    <><Icon name="right-from-bracket" /> Logout</>
                   </button>
                 )}
               </div>

@@ -269,7 +269,7 @@ def _insight_rows(
     return rows
 
 
-def seed_meta_demo_data() -> dict[str, Any]:
+def seed_meta_demo_data(owner_user_id: int | None = None) -> dict[str, Any]:
     businesses = [
         {
             "environment": "demo",
@@ -299,9 +299,14 @@ def seed_meta_demo_data() -> dict[str, Any]:
     ]
     campaigns, adsets, ads = _campaign_hierarchy()
     insights = _insight_rows(campaigns, adsets, ads)
+    accounts = _account_rows()
+    if owner_user_id is not None:
+        for rows in (businesses, accounts, pages, campaigns, adsets, ads, insights):
+            for row in rows:
+                row["owner_user_id"] = owner_user_id
     counts = {
         "businesses": meta_hierarchy_repo.upsert_businesses(businesses),
-        "ad_accounts": meta_hierarchy_repo.upsert_ad_accounts(_account_rows()),
+        "ad_accounts": meta_hierarchy_repo.upsert_ad_accounts(accounts),
         "pages": meta_hierarchy_repo.upsert_pages(pages),
         "campaigns": meta_hierarchy_repo.upsert_campaigns(campaigns),
         "adsets": meta_hierarchy_repo.upsert_adsets(adsets),
@@ -311,8 +316,12 @@ def seed_meta_demo_data() -> dict[str, Any]:
     return {"environment": "demo", "counts": counts}
 
 
-def reset_meta_demo_data() -> dict[str, Any]:
+def reset_meta_demo_data(owner_user_id: int | None = None) -> dict[str, Any]:
     return {
         "environment": "demo",
-        "deleted_rows": meta_hierarchy_repo.delete_demo_rows(),
+        "deleted_rows": (
+            meta_hierarchy_repo.delete_demo_rows()
+            if owner_user_id is None
+            else meta_hierarchy_repo.delete_demo_rows(owner_user_id)
+        ),
     }

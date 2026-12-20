@@ -139,7 +139,7 @@ def test_authenticated_meta_token_reveal_route(monkeypatch) -> None:
     monkeypatch.setattr(
         connections_router,
         "reveal_connection_secrets",
-        lambda connection_id: {
+        lambda connection_id, _workspace_owner_id: {
             "access_token": "synthetic-meta-reveal-token",
             "app_secret": "synthetic-meta-reveal-secret",
         },

@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 
-import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
+import { CopyButton, EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
 import {
   fetchPageComments,
   fetchPageInsights,
@@ -317,7 +317,7 @@ export function PagesFeature() {
       {selectedPage && (
         <Panel
           title={displayValue(selectedPage.name)}
-          action={<span className="panel-kicker">PAGE ID · {selectedPage.page_id}</span>}
+          action={<span className="panel-kicker">PAGE ID · {selectedPage.page_id} <CopyButton value={selectedPage.page_id} label="Copy ID" /></span>}
         >
           <div className={styles.workspace}>
             <div className={styles.tabs} role="tablist" aria-label="Page workspace sections">
@@ -353,7 +353,10 @@ export function PagesFeature() {
                                 <span className="status-tag">{post.platform}</span>
                                 <span className="table-subtext">{formatDate(post.created_time)}</span>
                               </div>
-                              <p className={styles.recordText}>{displayValue(post.message)}</p>
+                              <div className={styles.recordTextRow}>
+                                <p className={styles.recordText}>{displayValue(post.message)}</p>
+                                {post.message && <CopyButton value={post.message} label="Copy post" />}
+                              </div>
                               <div className={styles.recordDetails}>
                                 <span>Likes: {displayValue(post.likes_count)}</span>
                                 <span>Comments: {displayValue(post.comments_count)}</span>
@@ -415,9 +418,12 @@ export function PagesFeature() {
                               <strong>{displayValue(comment.author_name)}</strong>
                               <span className="status-tag">{comment.platform}</span>
                             </div>
-                            <p className={styles.recordText}>{displayValue(comment.message)}</p>
+                            <div className={styles.recordTextRow}>
+                              <p className={styles.recordText}>{displayValue(comment.message)}</p>
+                              {comment.message && <CopyButton value={comment.message} label="Copy message" />}
+                            </div>
                             <div className={styles.recordDetails}>
-                              <span>Post: {comment.post_id}</span>
+                              <span>Post: {comment.post_id} <CopyButton value={comment.post_id} label="Copy post ID" /></span>
                               <span>{formatDate(comment.created_time)}</span>
                               <span>{comment.is_replied ? "Replied" : "Not replied"}</span>
                             </div>

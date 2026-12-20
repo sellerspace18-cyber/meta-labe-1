@@ -20,51 +20,51 @@ _ZERO_DECIMAL_CURRENCIES = frozenset({
 _THREE_DECIMAL_CURRENCIES = frozenset({"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"})
 _TABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "meta_businesses": (
-        "environment", "business_id", "name", "status", "provider_id",
+        "owner_user_id", "environment", "business_id", "name", "status", "provider_id",
         "raw_json", "synced_at",
     ),
     "meta_ad_accounts": (
-        "environment", "ad_account_id", "business_id", "name", "currency",
+        "owner_user_id", "environment", "ad_account_id", "business_id", "name", "currency",
         "timezone_name", "account_status", "amount_spent", "balance",
         "raw_json", "synced_at",
     ),
     "meta_hierarchy_pages": (
-        "environment", "page_id", "business_id", "name", "category",
+        "owner_user_id", "environment", "page_id", "business_id", "name", "category",
         "fan_count", "followers_count", "raw_json", "synced_at",
     ),
     "meta_campaigns": (
-        "environment", "campaign_id", "ad_account_id", "business_id", "name",
+        "owner_user_id", "environment", "campaign_id", "ad_account_id", "business_id", "name",
         "objective", "status", "effective_status", "daily_budget",
         "lifetime_budget", "buying_type", "raw_json", "synced_at",
     ),
     "meta_adsets": (
-        "environment", "adset_id", "campaign_id", "ad_account_id",
+        "owner_user_id", "environment", "adset_id", "campaign_id", "ad_account_id",
         "business_id", "name", "status", "effective_status",
         "optimization_goal", "billing_event", "daily_budget", "lifetime_budget",
         "targeting_json", "raw_json", "synced_at",
     ),
     "meta_ads": (
-        "environment", "ad_id", "adset_id", "campaign_id", "ad_account_id",
+        "owner_user_id", "environment", "ad_id", "adset_id", "campaign_id", "ad_account_id",
         "business_id", "creative_id", "name", "status", "effective_status",
         "creative_title", "creative_body", "call_to_action_type",
         "thumbnail_url", "raw_json", "synced_at",
     ),
     "meta_insights_daily": (
-        "environment", "entity_level", "entity_id", "business_id",
+        "owner_user_id", "environment", "entity_level", "entity_id", "business_id",
         "ad_account_id", "date_start", "date_stop", "currency", "spend",
         "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
         "actions_json", "action_values_json", "cost_per_action_json",
         "attribution_setting", "raw_json", "synced_at",
     ),
     "meta_insights_breakdowns": (
-        "environment", "breakdown_group", "entity_level", "entity_id",
+        "owner_user_id", "environment", "breakdown_group", "entity_level", "entity_id",
         "business_id", "ad_account_id", "date_start", "date_stop", "currency",
         "dimension_key", "dimensions_json", "spend", "impressions", "reach",
         "clicks", "ctr", "cpc", "cpm", "actions_json", "action_values_json",
         "cost_per_action_json", "attribution_setting", "raw_json", "synced_at",
     ),
     "meta_extracted_nodes": (
-        "environment", "node_type", "node_id", "provider_id", "raw_json",
+        "owner_user_id", "environment", "node_type", "node_id", "provider_id", "raw_json",
         "synced_at",
     ),
 }
@@ -127,7 +127,11 @@ def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
     for source in records:
         if not isinstance(source, dict):
             raise TypeError("Each Meta hierarchy row must be a mapping.")
-        row = {field: source.get(field) for field in fields}
+        row = {
+            field: source.get(field)
+            for field in fields
+            if field != "owner_user_id" or "owner_user_id" in source
+        }
         row["environment"] = _validate_environment(source.get("environment"))
         for field in required:
             value = source.get(field)
@@ -248,8 +252,11 @@ def _list(
     filters: dict[str, Any],
     order_by: str,
     json_fields: tuple[str, ...] = ("raw_json",),
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     query_filters = {"environment": _validate_environment(environment)}
+    if owner_user_id is not None:
+        query_filters["owner_user_id"] = owner_user_id
     query_filters.update({
         key: value for key, value in filters.items() if value is not None
     })
@@ -259,36 +266,44 @@ def _list(
     )
 
 
-def list_businesses(environment: str) -> list[dict[str, Any]]:
+def list_businesses(
+    environment: str,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
     return _list(
         "meta_businesses",
         environment,
         {},
         "name ASC, business_id ASC",
+        owner_user_id=owner_user_id,
     )
 
 
 def list_ad_accounts(
     environment: str,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return _list(
         "meta_ad_accounts",
         environment,
         {"business_id": business_id},
         "name ASC, ad_account_id ASC",
+        owner_user_id=owner_user_id,
     )
 
 
 def list_pages(
     environment: str,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return _list(
         "meta_hierarchy_pages",
         environment,
         {"business_id": business_id},
         "name ASC, page_id ASC",
+        owner_user_id=owner_user_id,
     )
 
 
@@ -296,12 +311,14 @@ def list_campaigns(
     environment: str,
     business_id: str | None = None,
     ad_account_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return _list(
         "meta_campaigns",
         environment,
         {"business_id": business_id, "ad_account_id": ad_account_id},
         "name ASC, campaign_id ASC",
+        owner_user_id=owner_user_id,
     )
 
 
@@ -310,6 +327,7 @@ def list_adsets(
     campaign_id: str | None = None,
     ad_account_id: str | None = None,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return _list(
         "meta_adsets",
@@ -321,6 +339,7 @@ def list_adsets(
         },
         "name ASC, adset_id ASC",
         ("raw_json", "targeting_json"),
+        owner_user_id,
     )
 
 
@@ -330,6 +349,7 @@ def list_ads(
     campaign_id: str | None = None,
     ad_account_id: str | None = None,
     business_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     return _list(
         "meta_ads",
@@ -341,6 +361,7 @@ def list_ads(
             "business_id": business_id,
         },
         "name ASC, ad_id ASC",
+        owner_user_id=owner_user_id,
     )
 
 
@@ -352,9 +373,13 @@ def list_insights(
     ad_account_id: str | None = None,
     date_start: str | None = None,
     date_stop: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     query = "SELECT * FROM `meta_insights_daily` WHERE `environment` = %s"
     parameters: list[Any] = [_validate_environment(environment)]
+    if owner_user_id is not None:
+        query += " AND `owner_user_id` = %s"
+        parameters.append(owner_user_id)
     for column, value in (
         ("entity_level", entity_level),
         ("entity_id", entity_id),
@@ -390,6 +415,7 @@ def list_insight_breakdowns(
     date_start: str | None = None,
     date_stop: str | None = None,
     limit: int = 500,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     if limit < 1 or limit > 500:
         raise ValueError("limit must be between 1 and 500.")
@@ -399,6 +425,9 @@ def list_insight_breakdowns(
         raise ValueError("entity_level must be account, campaign, adset, or ad")
     query = "SELECT * FROM `meta_insights_breakdowns` WHERE `environment` = %s"
     parameters: list[Any] = [_validate_environment(environment)]
+    if owner_user_id is not None:
+        query += " AND `owner_user_id` = %s"
+        parameters.append(owner_user_id)
     for column, value in (
         ("breakdown_group", breakdown_group),
         ("entity_level", entity_level),
@@ -432,6 +461,7 @@ def get_hierarchy_summary(
     environment: str,
     business_id: str | None = None,
     entity_level: str = "campaign",
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     if entity_level not in ENTITY_LEVELS:
         raise ValueError("entity_level must be account, campaign, adset, or ad")
@@ -442,6 +472,9 @@ def get_hierarchy_summary(
         WHERE environment = %s AND entity_level = %s
     """
     parameters: list[Any] = [_validate_environment(environment), entity_level]
+    if owner_user_id is not None:
+        query += " AND owner_user_id = %s"
+        parameters.append(owner_user_id)
     if business_id is not None:
         query += " AND business_id = %s"
         parameters.append(business_id)
@@ -452,7 +485,10 @@ def get_hierarchy_summary(
     return run_query(query, parameters)
 
 
-def rebuild_money_fields(dry_run: bool = True) -> dict[str, Any]:
+def rebuild_money_fields(
+    dry_run: bool = True,
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     """Rebuild stored Meta money fields from unchanged raw_json payloads."""
     rebuilt: dict[str, list[dict[str, Any]]] = {
         "meta_ad_accounts": [],
@@ -460,7 +496,11 @@ def rebuild_money_fields(dry_run: bool = True) -> dict[str, Any]:
         "meta_adsets": [],
     }
     for environment in sorted(ENVIRONMENTS - {"demo"}):
-        accounts = list_ad_accounts(environment)
+        accounts = (
+            list_ad_accounts(environment)
+            if owner_user_id is None
+            else list_ad_accounts(environment, owner_user_id=owner_user_id)
+        )
         currencies = {
             str(row["ad_account_id"]): row.get("currency")
             for row in accounts
@@ -481,11 +521,19 @@ def rebuild_money_fields(dry_run: bool = True) -> dict[str, Any]:
 
         for table_rows, table_key in (
             (
-                list_campaigns(environment),
+                (
+                    list_campaigns(environment)
+                    if owner_user_id is None
+                    else list_campaigns(environment, owner_user_id=owner_user_id)
+                ),
                 "meta_campaigns",
             ),
             (
-                list_adsets(environment),
+                (
+                    list_adsets(environment)
+                    if owner_user_id is None
+                    else list_adsets(environment, owner_user_id=owner_user_id)
+                ),
                 "meta_adsets",
             ),
         ):
@@ -525,7 +573,7 @@ def rebuild_money_fields(dry_run: bool = True) -> dict[str, Any]:
     }
 
 
-def delete_demo_rows() -> int:
+def delete_demo_rows(owner_user_id: int | None = None) -> int:
     """Delete only hierarchy rows whose environment is exactly demo."""
     tables = (
         "meta_insights_daily",
@@ -540,10 +588,12 @@ def delete_demo_rows() -> int:
     def delete(cursor: Any) -> int:
         total = 0
         for table in tables:
-            cursor.execute(
-                f"DELETE FROM `{table}` WHERE `environment` = %s",
-                ("demo",),
-            )
+            query = f"DELETE FROM `{table}` WHERE `environment` = %s"
+            parameters: tuple[Any, ...] = ("demo",)
+            if owner_user_id is not None:
+                query += " AND `owner_user_id` = %s"
+                parameters += (owner_user_id,)
+            cursor.execute(query, parameters)
             total += max(cursor.rowcount, 0)
         return total
 

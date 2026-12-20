@@ -32,21 +32,45 @@ def upsert_ad_account_info(info: dict[str, Any]) -> None:
     upsert_rows("ad_accounts_info", [row])
 
 
-def get_accounts(*, enabled: bool | None = None) -> list[dict[str, Any]]:
-    filters = {"enabled": enabled} if enabled is not None else None
+def get_accounts(
+    *,
+    enabled: bool | None = None,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
+    filters: dict[str, Any] = {}
+    if enabled is not None:
+        filters["enabled"] = enabled
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     return fetch_all("accounts", filters, "name ASC, account_id ASC")
 
 
-def set_account_enabled(account_id: str, enabled: bool) -> bool:
-    if not fetch_all("accounts", {"account_id": account_id}, limit=1):
+def set_account_enabled(
+    account_id: str,
+    enabled: bool,
+    owner_user_id: int | None = None,
+) -> bool:
+    filters: dict[str, Any] = {"account_id": account_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    if not fetch_all("accounts", filters, limit=1):
         return False
     updated_at = _now_iso()
     run_query(
         """
         UPDATE accounts SET enabled = %s, updated_at = %s
         WHERE account_id = %s
+        """ + (
+            " AND owner_user_id = %s"
+            if owner_user_id is not None else ""
+        ) + """
         """,
-        (enabled, updated_at, account_id),
+        (
+            enabled,
+            updated_at,
+            account_id,
+            *((owner_user_id,) if owner_user_id is not None else ()),
+        ),
         fetch=False,
     )
     return True

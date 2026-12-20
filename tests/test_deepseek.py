@@ -127,13 +127,29 @@ def test_ai_agent_chat_stores_user_and_assistant(monkeypatch) -> None:
 
     monkeypatch.setattr(
         ai_agent,
-        "get_provider_runtime_config",
-        lambda slug: {
-            "enabled": True,
-            "status": "ACTIVE",
-            "DEEPSEEK_API_KEY": "synthetic-deepseek-key",
-            "DEEPSEEK_MODEL": "deepseek-flash",
-        } if slug == "deepseek-ai" else None,
+        "resolve_provider_runtime",
+        lambda _owner, _capability, _provider_id: {
+            "provider_id": 41,
+            "slug": "deepseek-workspace",
+            "name": "DeepSeek",
+            "preset": "deepseek",
+            "base_url": "https://api.deepseek.com",
+            "headers": {
+                "Authorization": "Bearer synthetic-deepseek-key",
+                "Content-Type": "application/json",
+            },
+            "params": {},
+            "decrypted_vars": {
+                "DEEPSEEK_API_KEY": "synthetic-deepseek-key",
+                "AI_MODEL_NAME": "deepseek-flash",
+            },
+            "capabilities": ["ai_chat"],
+        },
+    )
+    monkeypatch.setattr(
+        ai_agent,
+        "execute_external_call",
+        lambda _provider, _operation, action, **_kwargs: action(),
     )
     created: list[dict[str, object]] = []
 
@@ -151,14 +167,12 @@ def test_ai_agent_chat_stores_user_and_assistant(monkeypatch) -> None:
         return saved
 
     monkeypatch.setattr(ai_messages_repo, "create_message", create_message)
-    monkeypatch.setattr(
-        ai_agent,
-        "send_chat_completion",
-        lambda messages, model=None: {
-            "reply": "Synthetic DeepSeek reply",
-            "model": model or "deepseek-flash",
-        },
-    )
+    response_data = Mock()
+    response_data.raise_for_status = Mock()
+    response_data.json.return_value = {
+        "choices": [{"message": {"content": "Synthetic DeepSeek reply"}}],
+    }
+    monkeypatch.setattr(ai_agent.httpx, "post", Mock(return_value=response_data))
 
     client = TestClient(app)
     response = client.post("/api/ai-agent/chat", json={"message": "Hello"})

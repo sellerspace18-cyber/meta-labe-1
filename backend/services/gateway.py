@@ -69,9 +69,25 @@ def execute_external_call(
 
     rules = fetch_all("external_traffic_rules", {"provider_key": provider_key}, limit=1)
     if not rules:
-        raise GatewayBlockedError(
-            f"Traffic rule for provider '{provider_key}' is not configured.",
-        )
+        normalized_key = provider_key.replace("_", "-")
+        family_rules = [
+            rule
+            for rule in fetch_all("external_traffic_rules")
+            if normalized_key.startswith(
+                str(rule["provider_key"]).replace("_", "-") + "-",
+            )
+        ]
+        if family_rules:
+            rules = [
+                max(
+                    family_rules,
+                    key=lambda rule: len(str(rule["provider_key"])),
+                )
+            ]
+        else:
+            raise GatewayBlockedError(
+                f"Traffic rule for provider '{provider_key}' is not configured.",
+            )
     rule = rules[0]
     if not bool(rule["enabled"]):
         raise GatewayBlockedError(f"Provider '{provider_key}' is disabled by Traffic & Shield.")

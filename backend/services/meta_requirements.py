@@ -278,6 +278,7 @@ def _active_token_exists(
     node_type: str,
     provider_id: int | None,
     provider_slug: str,
+    owner_user_id: int | None = None,
 ) -> tuple[bool, int | None]:
     spec = _requirements(node_type)
     token_keys = (
@@ -286,7 +287,11 @@ def _active_token_exists(
         else _USER_TOKEN_KEYS
     )
     if provider_id is None:
-        registry = get_provider_runtime_config(provider_slug)
+        registry = (
+            get_provider_runtime_config(provider_slug)
+            if owner_user_id is None
+            else get_provider_runtime_config(provider_slug, owner_user_id)
+        )
         if not registry:
             return False, None
         provider = registry.get("provider", registry)
@@ -303,13 +308,30 @@ def _active_token_exists(
         )
         return exists, int(resolved_id) if resolved_id is not None else None
 
-    provider = get_provider(provider_id)
+    provider = (
+        get_provider(provider_id)
+        if owner_user_id is None
+        else get_provider(provider_id, owner_user_id)
+    )
     if not provider or not provider.get("enabled") or provider.get("status") == "DISABLED":
         return False, provider_id
-    for variable in list_provider_variables(provider_id):
+    variables = (
+        list_provider_variables(provider_id)
+        if owner_user_id is None
+        else list_provider_variables(provider_id, owner_user_id)
+    )
+    for variable in variables:
         if variable.get("status") != "ACTIVE" or variable.get("var_key") not in token_keys:
             continue
-        revealed = reveal_variable(provider_id, int(variable["id"]))
+        revealed = (
+            reveal_variable(provider_id, int(variable["id"]))
+            if owner_user_id is None
+            else reveal_variable(
+                provider_id,
+                int(variable["id"]),
+                owner_user_id,
+            )
+        )
         if revealed and str(revealed.get("value") or "").strip():
             return True, provider_id
     return False, provider_id
@@ -320,6 +342,8 @@ def check_extraction_readiness(
     target_id: Any = None,
     provider_id: int | None = None,
     environment: str = "production",
+    *,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     """Check ID and provider readiness without making an external Meta request."""
     spec = _requirements(node_type)
@@ -346,6 +370,7 @@ def check_extraction_readiness(
         node_type,
         provider_id,
         provider_slug,
+        owner_user_id,
     )
     if not token_exists:
         issue = classify_meta_error(

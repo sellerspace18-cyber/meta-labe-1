@@ -2,12 +2,14 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
+import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, ErrorMessage, Icon, InlineBarChart, LoadingSkeleton, Modal, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
 import { gatewayApi, providersApi } from "../api";
 import type {
   NoyauEvent,
   NoyauSeverity,
   NoyauSummary,
+  ConnectionPreset,
+  ConnectionPresetField,
   Provider,
   ProviderAuthMethod,
   ProviderCategory,
@@ -26,6 +28,7 @@ import type {
 } from "../types";
 
 type Tab = "providers" | "events" | "history" | "traffic";
+type ConnectionSaveStage = "" | "Saving connection and credentials...";
 
 const EMPTY_PROVIDER_DRAFT: ProviderDraft = {
   slug: "",
@@ -69,14 +72,16 @@ const VARIABLE_TYPES: ProviderVariableType[] = ["TOKEN", "API_KEY", "PASSWORD", 
 const VARIABLE_STATUSES: ProviderVariableStatus[] = ["ACTIVE", "FAILED", "ROTATED"];
 const SEVERITIES: Array<NoyauSeverity | "ALL"> = ["ALL", "CRITICAL", "WARNING", "INFO"];
 
-export function AdsConfigFeature() {
+export function AdsConfigFeature({ section = "providers" }: { section?: "providers" | "variables" | "traffic" }) {
+  const toast = useToast();
   const [providers, setProviders] = useState<Provider[]>([]);
   const [presets, setPresets] = useState<ProviderPreset[]>([]);
+  const [connectionPresets, setConnectionPresets] = useState<ConnectionPreset[]>([]);
   const [summary, setSummary] = useState<NoyauSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [activeTab, setActiveTab] = useState<Tab>("providers");
+  const [activeTab, setActiveTab] = useState<Tab>(section === "traffic" ? "traffic" : "providers");
   const [busyProviderId, setBusyProviderId] = useState<number | null>(null);
   const [busyVariableId, setBusyVariableId] = useState<number | null>(null);
   const [importing, setImporting] = useState(false);
@@ -85,6 +90,10 @@ export function AdsConfigFeature() {
   const [editingProviderId, setEditingProviderId] = useState<number | null>(null);
   const [customAuthVarKey, setCustomAuthVarKey] = useState(false);
   const [savingProvider, setSavingProvider] = useState(false);
+  const [selectedConnectionPresetId, setSelectedConnectionPresetId] = useState<string | null>(null);
+  const [connectionValues, setConnectionValues] = useState<Record<string, string>>({});
+  const [revealedConnectionFields, setRevealedConnectionFields] = useState<Record<string, boolean>>({});
+  const [connectionSaveStage, setConnectionSaveStage] = useState<ConnectionSaveStage>("");
   const [expandedProviderId, setExpandedProviderId] = useState<number | null>(null);
   const [variablesLoading, setVariablesLoading] = useState(false);
   const [variableModalOpen, setVariableModalOpen] = useState(false);
@@ -112,14 +121,16 @@ export function AdsConfigFeature() {
   const [trafficProviderFilter, setTrafficProviderFilter] = useState("");
   const [trafficDirectionFilter, setTrafficDirectionFilter] = useState<"" | "OUTBOUND" | "INBOUND">("");
   const [trafficStatusFilter, setTrafficStatusFilter] = useState<"all" | "errors">("all");
+  const [selectedTrafficLog, setSelectedTrafficLog] = useState<TrafficLogEntry | null>(null);
 
   useEffect(() => {
     let active = true;
-    Promise.all([providersApi.list(), providersApi.presets()])
-      .then(([providerResult, presetResult]) => {
+    Promise.all([providersApi.list(), providersApi.presets(), providersApi.connectionPresets()])
+      .then(([providerResult, presetResult, connectionPresetResult]) => {
         if (!active) return;
         setProviders(providerResult.providers);
         setPresets(presetResult.presets);
+        setConnectionPresets(connectionPresetResult.presets);
       })
       .catch((requestError: unknown) => {
         if (active) setError(messageFor(requestError, "Providers and presets could not be loaded."));
@@ -137,7 +148,8 @@ export function AdsConfigFeature() {
     return () => {
       active = false;
     };
-  }, []);
+    if (section === "traffic") void loadTraffic();
+  }, [section]);
 
   useEffect(() => {
     if (!Object.keys(revealedVariables).length) return;
@@ -237,19 +249,26 @@ export function AdsConfigFeature() {
       });
       await refreshTrafficSummary();
       setNotice(`Traffic rule updated for ${provider.provider_key}.`);
+      toast.success(`Traffic rule updated for ${provider.provider_key}.`);
     } catch (requestError) {
-      setError(messageFor(requestError, "The traffic rule could not be updated."));
+      const message = messageFor(requestError, "The traffic rule could not be updated.");
+      setError(message);
+      toast.error(message);
     }
   }
 
   async function resetTrafficCircuit(providerKey: string) {
+    if (!window.confirm(`Reset the open circuit for ${providerKey}?`)) return;
     setError("");
     try {
       await gatewayApi.resetCircuit(providerKey);
       await refreshTrafficSummary();
       setNotice(`Circuit reset for ${providerKey}.`);
+      toast.success(`Circuit reset for ${providerKey}.`);
     } catch (requestError) {
-      setError(messageFor(requestError, "The circuit could not be reset."));
+      const message = messageFor(requestError, "The circuit could not be reset.");
+      setError(message);
+      toast.error(message);
     }
   }
 
@@ -268,13 +287,17 @@ export function AdsConfigFeature() {
   }
 
   async function pruneTrafficLogs() {
+    if (!window.confirm("Prune traffic logs older than 14 days?")) return;
     setError("");
     try {
       const result = await gatewayApi.pruneLogs(14);
       setNotice(`${result.deleted} traffic log rows pruned.`);
+      toast.success(`${result.deleted} traffic log rows pruned.`);
       await confirmTrafficReload();
     } catch (requestError) {
-      setError(messageFor(requestError, "Traffic logs could not be pruned."));
+      const message = messageFor(requestError, "Traffic logs could not be pruned.");
+      setError(message);
+      toast.error(message);
     }
   }
 
@@ -324,6 +347,10 @@ export function AdsConfigFeature() {
     setProviderDraft(EMPTY_PROVIDER_DRAFT);
     setEditingProviderId(null);
     setCustomAuthVarKey(false);
+    setSelectedConnectionPresetId(null);
+    setConnectionValues({});
+    setRevealedConnectionFields({});
+    setConnectionSaveStage("");
     setProviderModalOpen(true);
     setError("");
   }
@@ -355,6 +382,41 @@ export function AdsConfigFeature() {
     setEditingProviderId(null);
     setProviderDraft(EMPTY_PROVIDER_DRAFT);
     setCustomAuthVarKey(false);
+    setSelectedConnectionPresetId(null);
+    setConnectionValues({});
+    setRevealedConnectionFields({});
+    setConnectionSaveStage("");
+  }
+
+  async function saveGuidedConnection(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!selectedConnectionPresetId) return;
+
+    const values = Object.fromEntries(
+      Object.entries(connectionValues).map(([key, value]) => [key, value.trim()]),
+    );
+    setSavingProvider(true);
+    setConnectionSaveStage("Saving connection and credentials...");
+    setError("");
+    setNotice("");
+    try {
+      await providersApi.createGuided(selectedConnectionPresetId, values);
+      closeProviderModal();
+      setNotice("Connection saved and its credentials are stored securely.");
+      toast.success("Connection saved. Its credentials are stored securely.");
+      try {
+        await refreshControlData();
+      } catch (refreshError) {
+        setError(`Connection saved, but the latest provider status could not be refreshed: ${messageFor(refreshError, "refresh failed.")}`);
+      }
+    } catch (requestError) {
+      const message = messageFor(requestError, "The connection could not be saved.");
+      setError(message);
+      toast.error(message);
+    } finally {
+      setSavingProvider(false);
+      setConnectionSaveStage("");
+    }
   }
 
   async function saveProvider(event: FormEvent<HTMLFormElement>) {
@@ -387,8 +449,11 @@ export function AdsConfigFeature() {
       }
       await refreshControlData();
       closeProviderModal();
+      toast.success(editingProviderId === null ? "Provider saved." : "Provider updated.");
     } catch (requestError) {
-      setError(messageFor(requestError, "The provider could not be saved."));
+      const message = messageFor(requestError, "The provider could not be saved.");
+      setError(message);
+      toast.error(message);
     } finally {
       setSavingProvider(false);
     }
@@ -403,8 +468,11 @@ export function AdsConfigFeature() {
       setProviders(result.providers);
       await refreshSummary();
       setNotice("Provider configuration imported from the server environment.");
+      toast.success("Provider configuration imported.");
     } catch (requestError) {
-      setError(messageFor(requestError, "Providers could not be imported."));
+      const message = messageFor(requestError, "Providers could not be imported.");
+      setError(message);
+      toast.error(message);
     } finally {
       setImporting(false);
     }
@@ -420,10 +488,18 @@ export function AdsConfigFeature() {
         item.id === result.id ? { ...result, variables: item.variables } : item
       )));
       await refreshSummary();
-      setNotice(`Connection test completed for ${provider.name}.`);
+      if (result.last_test_status === "PASS") {
+        setNotice(`Connection test passed for ${provider.name}.`);
+        toast.success(`Connection test passed for ${provider.name}.`);
+      } else {
+        const message = result.last_error || `Connection test failed for ${provider.name}.`;
+        setError(message);
+        toast.error(message);
+      }
     } catch (requestError) {
       const requestMessage = messageFor(requestError, "The provider connection test failed.");
       setError(requestMessage);
+      toast.error(requestMessage);
       try {
         await refreshControlData();
       } catch (refreshError) {
@@ -445,8 +521,11 @@ export function AdsConfigFeature() {
       if (expandedProviderId === provider.id) setExpandedProviderId(null);
       await refreshSummary();
       setNotice("Provider deleted.");
+      toast.success("Provider deleted.");
     } catch (requestError) {
-      setError(messageFor(requestError, "The provider could not be deleted."));
+      const message = messageFor(requestError, "The provider could not be deleted.");
+      setError(message);
+      toast.error(message);
     } finally {
       setBusyProviderId(null);
     }
@@ -462,8 +541,11 @@ export function AdsConfigFeature() {
       await providersApi.update(provider.id, { enabled: !provider.enabled });
       await refreshControlData();
       setNotice(`Provider ${provider.enabled ? "disabled" : "enabled"}.`);
+      toast.success(`Provider ${provider.enabled ? "disabled" : "enabled"}.`);
     } catch (requestError) {
-      setError(messageFor(requestError, `The provider could not be ${action}d.`));
+      const message = messageFor(requestError, `The provider could not be ${action}d.`);
+      setError(message);
+      toast.error(message);
     } finally {
       setBusyProviderId(null);
     }
@@ -559,8 +641,11 @@ export function AdsConfigFeature() {
       await refreshSummary();
       setRevealedVariables({});
       closeVariableModal();
+      toast.success(editingVariableId === null ? "Variable saved." : "Variable updated.");
     } catch (requestError) {
-      setError(messageFor(requestError, "The provider variable could not be saved."));
+      const message = messageFor(requestError, "The provider variable could not be saved.");
+      setError(message);
+      toast.error(message);
     } finally {
       setSavingVariable(false);
     }
@@ -603,8 +688,11 @@ export function AdsConfigFeature() {
         return next;
       });
       setNotice("Variable deleted.");
+      toast.success("Variable deleted.");
     } catch (requestError) {
-      setError(messageFor(requestError, "The provider variable could not be deleted."));
+      const message = messageFor(requestError, "The provider variable could not be deleted.");
+      setError(message);
+      toast.error(message);
     } finally {
       setBusyVariableId(null);
     }
@@ -638,9 +726,12 @@ export function AdsConfigFeature() {
       await refreshSummary();
       setRevealedVariables({});
       setNotice(`Variable "${rotationTarget.var_key}" rotated.`);
+      toast.success("Variable rotated.");
       closeRotateModal();
     } catch (requestError) {
-      setError(messageFor(requestError, "The provider variable could not be rotated."));
+      const message = messageFor(requestError, "The provider variable could not be rotated.");
+      setError(message);
+      toast.error(message);
     } finally {
       setSavingRotation(false);
     }
@@ -671,40 +762,95 @@ export function AdsConfigFeature() {
     ...(activePreset?.variables.map((item) => item.key) ?? []),
     ...(editingProvider?.variables.map((item) => item.var_key) ?? []),
   ]));
+  const selectedConnectionPreset = connectionPresets.find(
+    (preset) => preset.id === selectedConnectionPresetId,
+  ) ?? null;
+  const renderConnectionField = (field: ConnectionPresetField) => (
+    <label className="field guided-connection-field" key={field.key}>
+      <span>{field.label}</span>
+      <span className="guided-connection-input">
+        {field.input_type === "select" ? (
+          <select
+            required={field.required}
+            value={connectionValues[field.key] ?? field.default_value ?? ""}
+            onChange={(event) => setConnectionValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          >
+            {(field.options ?? []).map((option) => (
+              <option value={option.value} key={option.value}>{option.label}</option>
+            ))}
+          </select>
+        ) : (
+          <input
+            required={field.required}
+            type={field.secret
+              ? revealedConnectionFields[field.key] ? "text" : "password"
+              : field.input_type ?? "text"}
+            inputMode={field.var_type === "ID" && !field.key.includes("workspace") ? "numeric" : undefined}
+            autoComplete={field.secret ? "new-password" : "off"}
+            maxLength={8192}
+            placeholder={field.placeholder}
+            value={connectionValues[field.key] ?? field.default_value ?? ""}
+            onChange={(event) => setConnectionValues((current) => ({ ...current, [field.key]: event.target.value }))}
+          />
+        )}
+        {field.secret && (
+          <button
+            className="guided-connection-reveal"
+            type="button"
+            aria-label={revealedConnectionFields[field.key] ? `Hide ${field.label}` : `Show ${field.label}`}
+            title={revealedConnectionFields[field.key] ? "Hide value" : "Show value"}
+            onClick={() => setRevealedConnectionFields((current) => ({ ...current, [field.key]: !current[field.key] }))}
+          >
+            <Icon name={revealedConnectionFields[field.key] ? "eye-slash" : "eye"} />
+          </button>
+        )}
+      </span>
+      {(field.helper || field.description) && (
+        <small className="guided-connection-help">{field.helper ?? field.description}</small>
+      )}
+    </label>
+  );
 
   return (
     <>
       <PageHeading
         eyebrow="NOYAU CONTROL CENTER"
-        title="Noyau / Connections"
-        description="Monitor provider health, manage credentials, and review the Noyau risk and change trail."
+        title={section === "variables" ? "Variables & Keys" : section === "traffic" ? "Traffic & Shield" : "Providers"}
+        description={section === "variables"
+          ? "Review and update registered credentials with secret values masked by default."
+          : section === "traffic"
+            ? "Control provider limits and review real request activity."
+            : "Manage provider connections, credentials, and access status."}
       />
+      <SubpageTabs tabs={[
+        { label: "Providers", href: "/ads-configuration", icon: "plug" },
+        { label: "Variables & Keys", href: "/ads-configuration/variables", icon: "key" },
+        { label: "Traffic & Shield", href: "/ads-configuration/traffic", icon: "shield-halved" },
+        { label: "System Health", href: "/ads-configuration/health", icon: "heart-pulse" },
+      ]} />
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
 
-      <Panel
-        title="Noyau Health & Risk"
-        action={<button className="button button-secondary" type="button" onClick={() => void refreshHealth()}>Refresh</button>}
+      {section === "providers" && <Panel
+        title="Provider overview"
+        description="A quick view of configured provider connections and current status."
+        action={<button className="button button-secondary" type="button" onClick={() => void refreshHealth()}><Icon name="rotate" /> Refresh</button>}
       >
         <div className="noyau-kpi-grid">
           <Kpi label="Total Providers" value={summary?.total_providers} risk="neutral" />
           <Kpi label="Active" value={summary?.active_providers} risk="good" />
           <Kpi label="Failed" value={summary?.failed_providers} risk="critical" />
           <Kpi label="Rate-Limited" value={summary?.rate_limited_providers} risk="warning" />
-          <Kpi label="Disabled" value={summary?.disabled_providers} risk="muted" />
-          <Kpi label="Critical Events" value={summary?.critical_events} risk="critical" />
-          <Kpi label="Warning Events" value={summary?.warning_events} risk="warning" />
         </div>
-      </Panel>
+      </Panel>}
 
-      <div className="noyau-tabs" role="tablist" aria-label="Noyau control center sections">
+      {section === "providers" && <div className="noyau-tabs" role="tablist" aria-label="Noyau control center sections">
         <button className={`noyau-tab ${activeTab === "providers" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "providers"} onClick={() => openTab("providers")}>Providers &amp; Credentials</button>
-        <button className={`noyau-tab ${activeTab === "events" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "events"} onClick={() => openTab("events")}>Error &amp; Risk Logs</button>
-        <button className={`noyau-tab ${activeTab === "history" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "history"} onClick={() => openTab("history")}>Global History</button>
-        <button className={`noyau-tab ${activeTab === "traffic" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "traffic"} onClick={() => openTab("traffic")}>Traffic &amp; Shield</button>
-      </div>
+        <button className={`noyau-tab ${activeTab === "events" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "events"} onClick={() => openTab("events")}><Icon name="triangle-exclamation" /> Error &amp; Risk Logs</button>
+        <button className={`noyau-tab ${activeTab === "history" ? "active" : ""}`} type="button" role="tab" aria-selected={activeTab === "history"} onClick={() => openTab("history")}><Icon name="clock-rotate-left" /> Global History</button>
+      </div>}
 
-      {activeTab === "providers" && (
+      {section === "providers" && activeTab === "providers" && (
         <Panel
           title="Providers & Credentials"
           action={(
@@ -716,16 +862,8 @@ export function AdsConfigFeature() {
             </div>
           )}
         >
-          {loading ? <EmptyState>Loading providers…</EmptyState> : providers.length ? (
-            <div className="table-wrap provider-table-wrap">
-              <table className="provider-table noyau-provider-table">
-                <thead>
-                  <tr>
-                    <th>Name</th><th>Category</th><th>Description</th><th>Job</th><th>Endpoint</th><th>Status</th>
-                    <th>Variables</th><th>Test Connection</th><th>History</th><th>Edit</th><th>Delete</th><th>Enable / Disable</th>
-                  </tr>
-                </thead>
-                <tbody>
+          {loading ? <LoadingSkeleton rows={5} /> : providers.length ? (
+            <div className="provider-card-grid">
                   {providers.map((provider) => {
                     const status = effectiveStatus(provider);
                     return (
@@ -761,14 +899,55 @@ export function AdsConfigFeature() {
                       </ProviderRows>
                     );
                   })}
-                </tbody>
-              </table>
             </div>
           ) : <EmptyState>No providers are configured. Add a provider or import from the server environment.</EmptyState>}
         </Panel>
       )}
 
-      {activeTab === "events" && (
+      {section === "variables" && (
+        <Panel title="Variables & Keys" description="Select a provider to view masked values and manage its credentials.">
+          <label className="field variable-provider-select">
+            <span>Provider</span>
+            <select
+              value={expandedProviderId ?? ""}
+              onChange={(event) => {
+                const providerId = Number(event.target.value);
+                if (!providerId) {
+                  setExpandedProviderId(null);
+                  return;
+                }
+                setExpandedProviderId(providerId);
+                setVariablesLoading(true);
+                setRevealedVariables({});
+                void refreshVariables(providerId)
+                  .catch((requestError: unknown) => setError(messageFor(requestError, "Provider variables could not be loaded.")))
+                  .finally(() => setVariablesLoading(false));
+              }}
+            >
+              <option value="">Choose a provider</option>
+              {providers.map((provider) => <option value={provider.id} key={provider.id}>{provider.name}</option>)}
+            </select>
+          </label>
+          {expandedProvider ? (
+            <VariableDetails
+              provider={expandedProvider}
+              preset={presets.find((preset) => preset.slug === expandedProvider.slug)}
+              loading={variablesLoading}
+              revealedVariables={revealedVariables}
+              busyVariableId={busyVariableId}
+              onAdd={openCreateVariable}
+              onAddPresetVariable={openCreatePresetVariable}
+              onReveal={(variable) => void toggleVariableReveal(variable)}
+              onCopy={(variable) => void copyVariableValue(variable)}
+              onEdit={openEditVariable}
+              onDelete={(variable) => void deleteVariable(variable)}
+              onRotate={openRotateVariable}
+            />
+          ) : <EmptyState>Select a provider to inspect its registered variables.</EmptyState>}
+        </Panel>
+      )}
+
+      {section === "providers" && activeTab === "events" && (
         <Panel title="Error & Risk Logs">
           <form className="noyau-filter-form" onSubmit={confirmEventFilters}>
             <label className="field">
@@ -799,7 +978,7 @@ export function AdsConfigFeature() {
                       <td>{item.var_key || "—"}</td>
                       <td>{item.source_layer}</td>
                       <td>{item.error_code || "—"}</td>
-                      <td className="noyau-message-cell">{item.message}</td>
+                      <td className="noyau-message-cell">{item.message} <CopyButton value={item.message} label="Copy log" /></td>
                       <td>{formatTime(item.created_at)}</td>
                     </tr>
                   ))}
@@ -810,12 +989,12 @@ export function AdsConfigFeature() {
         </Panel>
       )}
 
-      {activeTab === "traffic" && (
+      {section === "traffic" && activeTab === "traffic" && (
         <Panel
           title="Traffic & Shield"
           action={<button className="button button-secondary" type="button" onClick={() => void loadTraffic()} disabled={trafficLoading}>Refresh</button>}
         >
-          {trafficLoading ? <EmptyState>Loading traffic controls…</EmptyState> : (
+          {trafficLoading ? <LoadingSkeleton rows={4} /> : (
             <>
               <div className="noyau-kpi-grid">
                 {trafficProviders.map((provider) => (
@@ -851,6 +1030,13 @@ export function AdsConfigFeature() {
                 ))}
               </div>
 
+              {trafficLogs.length > 0 && <InlineBarChart
+                title="Requests by provider"
+                description="Counts grouped from the currently loaded traffic log records."
+                items={Array.from(trafficLogs.reduce((counts, log) => counts.set(log.provider_key, (counts.get(log.provider_key) ?? 0) + 1), new Map<string, number>()),
+                  ([label, value]) => ({ label, value }))}
+              />}
+
               <form className="noyau-filter-form" onSubmit={confirmTrafficFilters}>
                 <label className="field">
                   <span>Provider</span>
@@ -874,38 +1060,41 @@ export function AdsConfigFeature() {
                     <option value="errors">Errors Only</option>
                   </select>
                 </label>
-                <button className="button button-primary" type="submit" disabled={trafficLogsLoading}>Apply Filters</button>
-                <button className="button button-secondary" type="button" onClick={() => void pruneTrafficLogs()}>Prune 14d+ Logs</button>
+                <button className="button button-primary" type="submit" disabled={trafficLogsLoading}>{trafficLogsLoading ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="filter" /> Confirm Filters</>}</button>
+                <button className="button button-secondary" type="button" onClick={() => void pruneTrafficLogs()}><Icon name="trash-can" /> Prune 14d+ Logs</button>
               </form>
 
-              {trafficLogsLoading ? <EmptyState>Loading traffic logs…</EmptyState> : trafficLogs.length ? (
-                <div className="table-wrap">
-                  <table className="noyau-data-table">
-                    <thead><tr><th>Provider</th><th>Account / Session</th><th>Direction</th><th>Operation</th><th>Status</th><th>HTTP</th><th>Latency</th><th>Error</th><th>Timestamp</th></tr></thead>
-                    <tbody>
-                      {trafficLogs.map((log) => (
-                        <tr key={log.id}>
-                          <td>{log.provider_key}</td>
-                          <td>{log.account_or_session || "—"}</td>
-                          <td>{log.direction}</td>
-                          <td>{log.operation}</td>
-                          <td><span className={`status-tag ${log.success ? "status-active" : "status-failed"}`}>{log.success ? "SUCCESS" : "ERROR"}</span></td>
-                          <td>{log.http_status ?? "—"}</td>
-                          <td>{log.latency_ms ?? "—"} ms</td>
-                          <td className="noyau-message-cell">{log.error_code || log.error_summary || "—"}</td>
-                          <td>{formatTime(log.created_at)}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              ) : <EmptyState>{trafficLoaded ? "No traffic logs match the selected filters." : "No traffic logs are recorded."}</EmptyState>}
+              <CollapsibleSection title="Traffic logs" description="Request details and errors" >
+                {trafficLogsLoading ? <LoadingSkeleton rows={5} /> : trafficLogs.length ? (
+                  <div className="table-wrap">
+                    <table className="noyau-data-table">
+                      <thead><tr><th>Provider</th><th>Account / Session</th><th>Direction</th><th>Operation</th><th>Status</th><th>HTTP</th><th>Latency</th><th>Error</th><th>Timestamp</th><th>Details</th></tr></thead>
+                      <tbody>
+                        {trafficLogs.map((log) => (
+                          <tr key={log.id}>
+                            <td>{log.provider_key} <CopyButton value={log.provider_key} label="Copy key" /></td>
+                            <td>{log.account_or_session || "—"}{log.account_or_session && <CopyButton value={log.account_or_session} label="Copy ID" />}</td>
+                            <td>{log.direction}</td>
+                            <td>{log.operation}</td>
+                            <td><span className={`status-tag ${log.success ? "status-active" : "status-failed"}`}>{log.success ? "SUCCESS" : "ERROR"}</span></td>
+                            <td>{log.http_status ?? "—"}</td>
+                            <td>{log.latency_ms ?? "—"} ms</td>
+                            <td className="noyau-message-cell">{log.error_code || log.error_summary || "—"}{(log.error_code || log.error_summary) && <CopyButton value={log.error_summary || log.error_code || ""} label="Copy error" />}</td>
+                            <td>{formatTime(log.created_at)}</td>
+                            <td><button className="text-button" type="button" onClick={() => setSelectedTrafficLog(log)}><Icon name="arrow-up-right-from-square" /> Inspect</button></td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                ) : <EmptyState>{trafficLoaded ? "No traffic logs match the selected filters." : "No traffic logs are recorded."}</EmptyState>}
+              </CollapsibleSection>
             </>
           )}
         </Panel>
       )}
 
-      {activeTab === "history" && (
+      {section === "providers" && activeTab === "history" && (
         <Panel title="Global History">
           <form className="noyau-filter-form" onSubmit={confirmHistoryFilter}>
             <label className="field">
@@ -945,47 +1134,122 @@ export function AdsConfigFeature() {
         </Panel>
       )}
 
+      <DetailDrawer
+        title="Traffic log details"
+        open={Boolean(selectedTrafficLog)}
+        onOpenChange={(open) => { if (!open) setSelectedTrafficLog(null); }}
+      >
+        {selectedTrafficLog && (
+          <dl className="detail-list">
+            <div><dt>Provider</dt><dd>{selectedTrafficLog.provider_key}</dd></div>
+            <div><dt>Account / session</dt><dd>{selectedTrafficLog.account_or_session || "—"}</dd></div>
+            <div><dt>Direction</dt><dd>{selectedTrafficLog.direction}</dd></div>
+            <div><dt>Operation</dt><dd>{selectedTrafficLog.operation}</dd></div>
+            <div><dt>Status</dt><dd>{selectedTrafficLog.success ? "Success" : "Error"}</dd></div>
+            <div><dt>HTTP status</dt><dd>{selectedTrafficLog.http_status ?? "—"}</dd></div>
+            <div><dt>Latency</dt><dd>{selectedTrafficLog.latency_ms == null ? "—" : `${selectedTrafficLog.latency_ms} ms`}</dd></div>
+            <div><dt>Error code</dt><dd>{selectedTrafficLog.error_code || "—"}</dd></div>
+            <div><dt>Error detail</dt><dd>{selectedTrafficLog.error_summary || "—"}</dd></div>
+            <div><dt>Reported</dt><dd>{formatTime(selectedTrafficLog.created_at)}</dd></div>
+          </dl>
+        )}
+      </DetailDrawer>
+
       {providerModalOpen && (
-        <div className="provider-modal-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeProviderModal();
-        }}>
-          <section className="provider-modal" role="dialog" aria-modal="true" aria-labelledby="provider-form-title">
-            <div className="provider-modal-heading">
-              <div><p className="panel-kicker">PROVIDER SETTINGS</p><h2 id="provider-form-title">{editingProviderId === null ? "Add Provider" : "Edit Provider"}</h2></div>
-              <button className="button button-secondary" type="button" onClick={closeProviderModal}>Close</button>
-            </div>
-            {error && <ErrorMessage>{error}</ErrorMessage>}
-            <form className="provider-form" onSubmit={(event) => void saveProvider(event)}>
-              {editingProviderId === null && (
-                <label className="field">
-                  <span>Quick Preset</span>
-                  <select
-                    value={presets.some((preset) => preset.slug === providerDraft.slug) ? providerDraft.slug : ""}
-                    onChange={(event) => {
-                      const preset = presets.find((item) => item.slug === event.target.value);
-                      setCustomAuthVarKey(false);
-                      if (!preset) {
-                        setProviderDraft(EMPTY_PROVIDER_DRAFT);
-                        return;
-                      }
-                      setProviderDraft((current) => ({
-                        ...current,
-                        slug: preset.slug,
-                        name: preset.name,
-                        category: preset.category,
-                        base_url: preset.base_url,
-                        test_endpoint: preset.test_endpoint,
-                        auth_method: preset.auth_method,
-                        auth_param_name: preset.auth_param_name,
-                        auth_var_key: preset.auth_var_key,
-                      }));
-                    }}
-                  >
-                    <option value="">Start from scratch</option>
-                    {presets.map((preset) => <option key={preset.slug} value={preset.slug}>{preset.name}</option>)}
-                  </select>
-                </label>
+        <Modal
+          title={editingProviderId === null ? "Add Connection" : "Edit Provider"}
+          description={editingProviderId === null
+            ? "Follow a few simple steps to connect a service."
+            : "Configure the provider connection and its authentication method."}
+          onClose={() => { if (!savingProvider) closeProviderModal(); }}
+          className={`provider-modal ${editingProviderId === null ? "guided-connection-modal" : ""}`}
+        >
+          {error && <ErrorMessage>{error}</ErrorMessage>}
+          {editingProviderId === null ? (
+            <div className="guided-connection">
+              {!selectedConnectionPreset ? (
+                <section aria-labelledby="guided-connection-heading">
+                  <p className="guided-connection-step">Step 1 of 2</p>
+                  <h3 id="guided-connection-heading">What do you want to connect?</h3>
+                  <p className="guided-connection-intro">Choose a preset. Technical settings are filled in for you and can be reviewed under Advanced (Optional).</p>
+                  {(["META", "AI", "CUSTOM"] as const).map((family) => {
+                    const familyPresets = connectionPresets.filter((preset) => preset.family === family);
+                    if (!familyPresets.length) return null;
+                    return (
+                      <section className="guided-connection-family" key={family} aria-label={`${family} connection presets`}>
+                        <h4>{family === "META" ? "Meta connections" : family === "AI" ? "AI providers" : "Other services"}</h4>
+                        {family === "META" && (
+                          <p className="guided-connection-intro">Meta hierarchy: Profile → Business → Ad Account → Page → WhatsApp Cloud.</p>
+                        )}
+                        <div className="guided-connection-cards">
+                          {familyPresets.map((preset) => (
+                            <button
+                              key={preset.id}
+                              className="guided-connection-card"
+                              type="button"
+                              onClick={() => {
+                                setSelectedConnectionPresetId(preset.id);
+                                setConnectionValues(Object.fromEntries(
+                                  preset.fields
+                                    .filter((field) => field.default_value)
+                                    .map((field) => [field.key, field.default_value ?? ""]),
+                                ));
+                                setRevealedConnectionFields({});
+                                setError("");
+                              }}
+                            >
+                              <Icon name={preset.icon} type={preset.icon_type} />
+                              <span><strong>{preset.title}</strong><small>{preset.description}</small></span>
+                              <Icon name="chevron-right" />
+                            </button>
+                          ))}
+                        </div>
+                      </section>
+                    );
+                  })}
+                </section>
+              ) : (
+                <form className="guided-connection-form" onSubmit={(event) => void saveGuidedConnection(event)}>
+                  <div className="guided-connection-step-heading">
+                    <div>
+                      <p className="guided-connection-step">Step 2 of 2</p>
+                      <h3>Connect {selectedConnectionPreset.title}</h3>
+                    </div>
+                    <button className="text-button" type="button" disabled={savingProvider} onClick={() => { setSelectedConnectionPresetId(null); setError(""); }}>
+                      <Icon name="arrow-left" /> Choose another
+                    </button>
+                  </div>
+
+                  {selectedConnectionPreset.fields
+                    .filter((field) => !field.advanced)
+                    .map(renderConnectionField)}
+                  <details className="guided-connection-advanced">
+                    <summary>Advanced (Optional)</summary>
+                    <div className="guided-connection-advanced-fields">
+                      {selectedConnectionPreset.fields
+                        .filter((field) => field.advanced)
+                        .map(renderConnectionField)}
+                      <dl className="guided-connection-settings">
+                        <div><dt>Base URL</dt><dd><code>{connectionPresetBaseUrl(selectedConnectionPreset, connectionValues)}</code></dd></div>
+                        <div><dt>Authentication</dt><dd>{connectionPresetAuth(selectedConnectionPreset, connectionValues)}</dd></div>
+                        <div><dt>Headers</dt><dd><code>{connectionPresetHeaders(selectedConnectionPreset, connectionValues)}</code></dd></div>
+                        <div><dt>Test Endpoint</dt><dd><code>{connectionPresetEndpoint(selectedConnectionPreset, connectionValues)}</code></dd></div>
+                      </dl>
+                    </div>
+                  </details>
+
+                  {connectionSaveStage && <p className="guided-connection-saving" role="status"><Icon name="spinner" className="fa-spin" /> {connectionSaveStage}</p>}
+                  <div className="provider-form-actions">
+                    <button className="button button-secondary" type="button" disabled={savingProvider} onClick={closeProviderModal}>Cancel</button>
+                    <button className="button button-primary" type="submit" disabled={savingProvider}>
+                      {savingProvider ? connectionSaveStage || "Saving..." : "Save Connection"}
+                    </button>
+                  </div>
+                </form>
               )}
+            </div>
+          ) : (
+            <form className="provider-form" onSubmit={(event) => void saveProvider(event)}>
               <label className="field"><span>Provider slug</span><input required maxLength={128} value={providerDraft.slug} onChange={(event) => setProviderDraft((current) => ({ ...current, slug: event.target.value }))} /></label>
               <label className="field"><span>Provider name</span><input required maxLength={255} value={providerDraft.name} onChange={(event) => setProviderDraft((current) => ({ ...current, name: event.target.value, slug: !current.slug || current.slug === slugFrom(current.name) ? slugFrom(event.target.value) : current.slug }))} /></label>
               <label className="field"><span>Category</span><select value={providerDraft.category} onChange={(event) => setProviderDraft((current) => ({ ...current, category: event.target.value as ProviderCategory }))}>{CATEGORIES.map((category) => <option key={category} value={category}>{category}</option>)}</select></label>
@@ -1029,19 +1293,17 @@ export function AdsConfigFeature() {
                 <button className="button button-primary" type="submit" disabled={savingProvider}>{savingProvider ? "Saving…" : "Confirm & Save"}</button>
               </div>
             </form>
-          </section>
-        </div>
+          )}
+        </Modal>
       )}
 
       {variableModalOpen && expandedProvider && (
-        <div className="provider-modal-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeVariableModal();
-        }}>
-          <section className="provider-modal provider-variable-modal" role="dialog" aria-modal="true" aria-labelledby="variable-form-title">
-            <div className="provider-modal-heading">
-              <div><p className="panel-kicker">{expandedProvider.name}</p><h2 id="variable-form-title">{editingVariableId === null ? "Add Variable" : "Edit Variable"}</h2></div>
-              <button className="button button-secondary" type="button" onClick={closeVariableModal}>Close</button>
-            </div>
+        <Modal
+          title={editingVariableId === null ? "Add Variable" : "Edit Variable"}
+          description={`Manage a masked credential for ${expandedProvider.name}.`}
+          onClose={closeVariableModal}
+          className="provider-modal provider-variable-modal"
+        >
             {error && <ErrorMessage>{error}</ErrorMessage>}
             <form className="provider-form" onSubmit={(event) => void saveVariable(event)}>
               <label className="field"><span>Variable key{variableDraft.var_name ? ` — ${variableDraft.var_name}` : ""}</span><input required maxLength={128} value={variableDraft.var_key} onChange={(event) => setVariableDraft((current) => ({ ...current, var_key: event.target.value }))} /></label>
@@ -1058,19 +1320,16 @@ export function AdsConfigFeature() {
                 <button className="button button-primary" type="submit" disabled={savingVariable}>{savingVariable ? "Saving…" : "Confirm & Save"}</button>
               </div>
             </form>
-          </section>
-        </div>
+        </Modal>
       )}
 
       {rotationTarget && expandedProvider && (
-        <div className="provider-modal-backdrop" onMouseDown={(event) => {
-          if (event.target === event.currentTarget) closeRotateModal();
-        }}>
-          <section className="provider-modal provider-variable-modal" role="dialog" aria-modal="true" aria-labelledby="rotate-form-title">
-            <div className="provider-modal-heading">
-              <div><p className="panel-kicker">{expandedProvider.name} · {rotationTarget.var_key}</p><h2 id="rotate-form-title">Rotate Credential</h2></div>
-              <button className="button button-secondary" type="button" onClick={closeRotateModal}>Close</button>
-            </div>
+        <Modal
+          title="Rotate Credential"
+          description={`Replace a secret for ${expandedProvider.name}.`}
+          onClose={closeRotateModal}
+          className="provider-modal provider-variable-modal"
+        >
             {error && <ErrorMessage>{error}</ErrorMessage>}
             <form className="provider-form" onSubmit={(event) => void rotateVariable(event)}>
               <label className="field"><span>New value</span><input required type="password" autoComplete="new-password" maxLength={8192} value={rotationDraft.new_value} onChange={(event) => setRotationDraft((current) => ({ ...current, new_value: event.target.value }))} /></label>
@@ -1082,17 +1341,20 @@ export function AdsConfigFeature() {
                 <button className="button button-primary" type="submit" disabled={savingRotation}>{savingRotation ? "Rotating…" : "Confirm Rotation"}</button>
               </div>
             </form>
-          </section>
-        </div>
+        </Modal>
       )}
     </>
   );
 }
 
 export function Kpi({ label, value, risk }: { label: string; value: number | undefined; risk: "neutral" | "good" | "critical" | "warning" | "muted" }) {
+  const icon = label === "Total Providers" ? "server"
+    : label === "Active" ? "circle-check"
+      : label === "Failed" ? "circle-exclamation"
+        : "gauge-high";
   return (
     <article className={`noyau-kpi noyau-risk-${risk}`}>
-      <span>{label}</span>
+      <span><Icon name={icon} /> {label}</span>
       <strong>{value ?? "—"}</strong>
     </article>
   );
@@ -1123,24 +1385,65 @@ export function ProviderRows({
   onToggle: () => void;
   children: ReactNode;
 }) {
+  const capabilityLabels: Record<string, string> = {
+    ai_chat: "AI Chat",
+    meta_ads_read: "Meta Ads",
+    meta_pages: "Meta Pages",
+    whatsapp_cloud: "WhatsApp Cloud",
+    custom_http: "Custom API",
+  };
+  const categoryIcon: Record<ProviderCategory, string> = {
+    META: "bullhorn",
+    AI: "brain",
+    MESSAGING: "comments",
+    ANALYTICS: "chart-line",
+    CUSTOM: "plug",
+  };
+  const statusIcon = status === "ACTIVE" ? "circle-check"
+    : status === "FAILED" ? "circle-exclamation"
+      : status === "RATE_LIMITED" ? "gauge-high"
+        : status === "DISABLED" ? "circle-minus"
+          : "circle-question";
   return (
-    <>
-      <tr>
-        <td><strong>{provider.name}</strong><small>{provider.slug}</small></td>
-        <td>{provider.category}</td>
-        <td className="noyau-message-cell">{provider.description || "—"}</td>
-        <td>{provider.job || "—"}</td>
-        <td className="noyau-endpoint-cell"><span>{provider.base_url || "—"}</span><small>{provider.test_endpoint || "No test endpoint"}</small></td>
-        <td><span className={`status-tag ${providerStatusClass(status)}`}>{status.replaceAll("_", " ")}</span></td>
-        <td><button className="text-button" type="button" aria-expanded={expanded} onClick={onToggleVariables}>{expanded ? "Hide" : "Show"} ({provider.variables?.length ?? 0})</button></td>
-        <td><button className="text-button" type="button" disabled={busyProvider || !provider.enabled} onClick={onTest}>{busyProvider ? "Testing…" : "Test Connection"}</button></td>
-        <td><button className="text-button" type="button" onClick={onHistory}>History</button></td>
-        <td><button className="text-button" type="button" onClick={onEdit}>Edit</button></td>
-        <td><button className="text-button text-danger" type="button" disabled={busyProvider} onClick={onDelete}>Delete</button></td>
-        <td><button className="text-button" type="button" disabled={busyProvider} aria-pressed={provider.enabled} onClick={onToggle}>{provider.enabled ? "Disable" : "Enable"}</button></td>
-      </tr>
-      {expanded && <tr className="noyau-variable-row"><td colSpan={12}>{children}</td></tr>}
-    </>
+    <article className={`provider-card ${expanded ? "is-expanded" : ""}`}>
+      <header className="provider-card-header">
+        <span className="provider-brand-icon"><Icon name={categoryIcon[provider.category]} /></span>
+        <div className="provider-card-title">
+          <h3>{provider.name}</h3>
+          <span>{provider.category.toLowerCase()} provider</span>
+        </div>
+        <span className={`status-tag ${providerStatusClass(status)}`}><Icon name={statusIcon} /> {status.replaceAll("_", " ")}</span>
+      </header>
+      <p className="provider-card-description">{provider.description || "No provider description has been added."}</p>
+      {provider.capabilities?.length > 0 && (
+        <div className="provider-capability-list" aria-label="Where this connection can be used">
+          <span>Usable in</span>
+          {provider.capabilities.map((capability) => (
+            <span className="provider-capability-badge" key={capability}>
+              {capabilityLabels[capability] ?? capability.replaceAll("_", " ")}
+            </span>
+          ))}
+        </div>
+      )}
+      <dl className="provider-card-meta">
+        <div><dt>Endpoint</dt><dd>{provider.base_url || "—"}</dd></div>
+        <div><dt>Connection</dt><dd>{provider.last_tested_at ? formatTime(provider.last_tested_at) : "Not tested"}</dd></div>
+      </dl>
+      <details className="provider-technical-details">
+        <summary><Icon name="circle-info" /> Technical details</summary>
+        <p>Provider ID {provider.id} <CopyButton value={String(provider.id)} /></p>
+        <p>Provider key {provider.slug} <CopyButton value={provider.slug} /></p>
+      </details>
+      <div className="provider-card-actions">
+        <button className="button button-secondary" type="button" aria-expanded={expanded} onClick={onToggleVariables}><Icon name={expanded ? "eye-slash" : "key"} /> {expanded ? "Hide keys" : `Manage keys${provider.variables ? ` (${provider.variables.length})` : ""}`}</button>
+        <button className="button button-secondary" type="button" disabled={busyProvider || !provider.enabled} onClick={onTest}>{busyProvider ? <><Icon name="spinner" className="fa-spin" /> Testing…</> : <><Icon name="plug" /> Test Connection</>}</button>
+        <button className="button button-secondary" type="button" onClick={onHistory}><Icon name="clock-rotate-left" /> History</button>
+        <button className="button button-secondary" type="button" onClick={onEdit}><Icon name="pen" /> Edit</button>
+        <button className="button button-danger" type="button" disabled={busyProvider} onClick={onDelete}><Icon name="trash-can" /> Delete</button>
+        <button className="button button-secondary" type="button" disabled={busyProvider} aria-pressed={provider.enabled} onClick={onToggle}><Icon name={provider.enabled ? "pause" : "play"} /> {provider.enabled ? "Disable" : "Enable"}</button>
+      </div>
+      {expanded && <div className="provider-card-variables">{children}</div>}
+    </article>
   );
 }
 
@@ -1229,7 +1532,7 @@ export function VariableDetails({
         <strong>{preset ? "Additional Registered Variables" : "Registered Variables"}</strong>
         <button className="button button-secondary" type="button" onClick={onAdd}>+ Add Variable</button>
       </div>
-      {loading ? <EmptyState>Loading provider variables…</EmptyState> : additionalVariables.length ? (
+      {loading ? <LoadingSkeleton rows={3} /> : additionalVariables.length ? (
         <div className="table-wrap">
           <table className="provider-table provider-variable-table">
             <thead><tr><th>Variable</th><th>Type</th><th>Description</th><th>Value</th><th>Status</th><th>Actions</th></tr></thead>
@@ -1307,6 +1610,69 @@ function historyAction(entry: ProviderHistoryEntry) {
   if (entry.action === "TEST_FAIL") return "Connection test failed";
   if (entry.action === "ENV_IMPORT") return "Environment import";
   return `${entry.var_key ? "Credential" : "Provider"} ${entry.action.toLowerCase()}`;
+}
+
+function connectionPresetBaseUrl(
+  preset: ConnectionPreset,
+  values: Record<string, string>,
+) {
+  if (preset.id === "custom-api") return values.base_url?.trim() || "https://api.example.com";
+  if (preset.id === "qwen-dashscope") {
+    const region = preset.fields.find((field) => field.key === "region")
+      ?.options?.find((option) => option.value === values.region);
+    return values.custom_base_url?.trim() || region?.base_url || preset.base_url;
+  }
+  if (preset.id.startsWith("meta-") || preset.id === "whatsapp-cloud-api") {
+    const version = values.api_version?.trim() || "v26.0";
+    return `https://graph.facebook.com/${version.replace(/^\/+/, "")}`;
+  }
+  return preset.base_url;
+}
+
+function connectionPresetAuth(
+  preset: ConnectionPreset,
+  values: Record<string, string>,
+) {
+  if (preset.id === "custom-api") {
+    return (values.auth_method || "BEARER_HEADER").replaceAll("_", " ");
+  }
+  return preset.auth_method.replaceAll("_", " ");
+}
+
+function connectionPresetHeaders(
+  preset: ConnectionPreset,
+  values: Record<string, string>,
+) {
+  const authMethod = preset.id === "custom-api"
+    ? values.auth_method || "BEARER_HEADER"
+    : preset.id === "anthropic-claude"
+      ? values.anthropic_auth_method || preset.auth_method
+    : preset.auth_method;
+  const authName = preset.id === "custom-api"
+    ? values.auth_param_name || "Authorization"
+    : preset.id === "anthropic-claude" && authMethod === "BEARER_HEADER"
+      ? "Authorization"
+    : preset.auth_param_name;
+  const authHeader = authMethod === "BEARER_HEADER"
+    ? `${authName}: Bearer <API Key>`
+    : authMethod === "CUSTOM_HEADER"
+      ? `${authName}: <API Key>`
+      : authMethod === "QUERY_PARAM"
+        ? `Query parameter: ${authName}`
+        : "None";
+  if (preset.id !== "anthropic-claude") return authHeader;
+  const version = values.anthropic_version || "2026-10-21";
+  return `${authHeader}; anthropic-version: ${version}${values.anthropic_workspace_id ? "; anthropic-workspace-id: <Workspace ID>" : ""}`;
+}
+
+function connectionPresetEndpoint(
+  preset: ConnectionPreset,
+  values: Record<string, string>,
+) {
+  const endpoint = preset.id === "custom-api"
+    ? values.test_endpoint?.trim() || ""
+    : preset.test_endpoint;
+  return endpoint.replace(/\{([^}]+)\}/g, (_match, key: string) => values[key] || `{${key}}`);
 }
 
 function slugFrom(value: string) {

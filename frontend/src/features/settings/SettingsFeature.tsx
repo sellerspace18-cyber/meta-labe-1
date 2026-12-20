@@ -2,12 +2,12 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 
-import { EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
+import { CollapsibleSection, CopyButton, EmptyState, ErrorMessage, PageHeading, Panel } from "@/components/ui";
 import { authApi } from "@/features/auth/api";
 import { useAuth } from "@/features/auth/AuthProvider";
 import type { ManagedUser } from "@/features/auth/types";
 import { settingsApi } from "./api";
-import type { Account, SettingsData } from "./types";
+import type { SettingsData } from "./types";
 
 type SettingsDraft = Pick<
   SettingsData,
@@ -18,8 +18,6 @@ export function SettingsFeature() {
   const { user, updateUser } = useAuth();
   const [settings, setSettings] = useState<SettingsData | null>(null);
   const [draft, setDraft] = useState<SettingsDraft | null>(null);
-  const [accounts, setAccounts] = useState<Account[]>([]);
-  const [accountDraft, setAccountDraft] = useState<Record<string, boolean>>({});
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
@@ -35,13 +33,11 @@ export function SettingsFeature() {
 
   useEffect(() => {
     let active = true;
-    Promise.all([settingsApi.settings(), settingsApi.accounts()])
-      .then(([settingsResult, accountResult]) => {
+    settingsApi.settings()
+      .then((settingsResult) => {
         if (!active) return;
         setSettings(settingsResult);
         setDraft(toDraft(settingsResult));
-        setAccounts(accountResult.accounts);
-        setAccountDraft(Object.fromEntries(accountResult.accounts.map((account) => [account.account_id, account.enabled])));
       })
       .catch((requestError: unknown) => {
         if (active) setError(messageFor(requestError, "Project settings could not be loaded."));
@@ -79,14 +75,7 @@ export function SettingsFeature() {
       const saved = await settingsApi.save(draft);
       setSettings(saved);
       setDraft(toDraft(saved));
-      for (const account of accounts) {
-        const enabled = accountDraft[account.account_id] ?? account.enabled;
-        if (enabled === account.enabled) continue;
-        const result = await settingsApi.toggleAccount(account.account_id, enabled);
-        setAccounts((current) => current.map((item) => item.account_id === result.account_id ? { ...item, enabled: result.enabled } : item));
-        setAccountDraft((current) => ({ ...current, [result.account_id]: result.enabled }));
-      }
-      setNotice("Project controls and account changes are saved.");
+      setNotice("Project settings saved.");
     } catch (requestError) {
       setError(messageFor(requestError, "Project settings could not be saved."));
     } finally {
@@ -180,28 +169,6 @@ export function SettingsFeature() {
               </div>
             </Panel>
 
-            <Panel title="MySQL ad accounts" action={<span className="count-tag">{accounts.length} accounts</span>}>
-              {accounts.length ? (
-                <div className="account-list">
-                  {accounts.map((account) => (
-                    <div className="account-row" key={account.account_id}>
-                      <div><strong>{account.name || "Ad account"}</strong><small>{account.account_id}</small></div>
-                      <label className="toggle-control">
-                        <span>{accountDraft[account.account_id] ? "Enabled" : "Disabled"}</span>
-                        <input
-                          type="checkbox"
-                          checked={accountDraft[account.account_id] ?? account.enabled}
-                          onChange={(event) => setAccountDraft((current) => ({ ...current, [account.account_id]: event.target.checked }))}
-                          aria-label={`Enable ${account.name || account.account_id}`}
-                        />
-                      </label>
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <EmptyState>No MySQL ad accounts are configured.</EmptyState>
-              )}
-            </Panel>
           </div>
           <div className="save-bar">
             <span className="muted">Changes stay local until saved.</span>
@@ -214,14 +181,16 @@ export function SettingsFeature() {
         <EmptyState>Settings are unavailable. Use the notification bell for the API error trace.</EmptyState>
       )}
       {settings && (
-        <Panel title="Current configuration" action={<span className="panel-kicker">READ ONLY</span>}>
-          <div className="config-grid">
-            <div className="config-item"><span>Safety mode</span><strong>{settings.safety_mode.replace("_", "-")}</strong></div>
-            <div className="config-item"><span>Default date range</span><strong>{settings.default_date_preset.replaceAll("_", " ")}</strong></div>
-            <div className="config-item"><span>Maximum CPA alert</span><strong>{settings.alert_max_cpa.toLocaleString("en", { style: "currency", currency: "USD" })}</strong></div>
-            <div className="config-item"><span>Minimum spend alert</span><strong>{settings.alert_min_spend.toLocaleString("en", { style: "currency", currency: "USD" })}</strong></div>
-          </div>
-        </Panel>
+        <CollapsibleSection title="Current configuration" description="Read-only reference values" >
+          <Panel title="Current configuration" action={<span className="panel-kicker">READ ONLY</span>}>
+            <div className="config-grid">
+              <div className="config-item"><span>Safety mode</span><strong>{settings.safety_mode.replace("_", "-")}</strong></div>
+              <div className="config-item"><span>Default date range</span><strong>{settings.default_date_preset.replaceAll("_", " ")}</strong></div>
+              <div className="config-item"><span>Maximum CPA alert</span><strong>{settings.alert_max_cpa.toLocaleString("en", { style: "currency", currency: "USD" })}</strong></div>
+              <div className="config-item"><span>Minimum spend alert</span><strong>{settings.alert_min_spend.toLocaleString("en", { style: "currency", currency: "USD" })}</strong></div>
+            </div>
+          </Panel>
+        </CollapsibleSection>
       )}
       <Panel title="User & Access Management">
         {accessError && <ErrorMessage>{accessError}</ErrorMessage>}
@@ -286,7 +255,7 @@ export function SettingsFeature() {
             <div className="user-list" aria-label="Users">
               {managedUsers.length ? managedUsers.map((managedUser) => (
                 <div className="user-row" key={managedUser.id}>
-                  <div><strong>{managedUser.username}</strong><small>User ID {managedUser.id}</small></div>
+                  <div><strong>{managedUser.username}</strong><small>User ID {managedUser.id} <CopyButton value={String(managedUser.id)} label="Copy ID" /></small></div>
                   <span className="role-badge">{managedUser.role}</span>
                 </div>
               )) : <EmptyState>No users are available.</EmptyState>}

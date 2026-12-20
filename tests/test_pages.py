@@ -120,7 +120,7 @@ def test_publish_and_reply_endpoints_return_non_secret_results(
     monkeypatch.setattr(
         pages_router.pages_service,
         "publish_page_post",
-        lambda page_id, message: {
+        lambda page_id, message, _workspace_owner_id: {
             "page_id": page_id,
             "post_id": "published-post-id",
             "platform": "FACEBOOK",
@@ -129,7 +129,7 @@ def test_publish_and_reply_endpoints_return_non_secret_results(
     monkeypatch.setattr(
         pages_router.pages_service,
         "reply_to_page_comment",
-        lambda comment_id, message: {
+        lambda comment_id, message, _workspace_owner_id: {
             "comment_id": comment_id,
             "replied": True,
         },

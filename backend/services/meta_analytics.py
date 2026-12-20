@@ -130,6 +130,7 @@ def get_performance_breakdown(
     ad_account_id: str | None = None,
     date_start: str | None = None,
     date_stop: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     if entity_level not in meta_hierarchy_repo.ENTITY_LEVELS:
         raise ValueError("entity_level must be account, campaign, adset, or ad")
@@ -140,6 +141,7 @@ def get_performance_breakdown(
         ad_account_id=ad_account_id,
         date_start=date_start,
         date_stop=date_stop,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
     )
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in source_rows:
@@ -222,6 +224,7 @@ def get_breakdown_summary(
     entity_id: str | None = None,
     business_id: str | None = None,
     ad_account_id: str | None = None,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
     if breakdown_group not in meta_hierarchy_repo.BREAKDOWN_GROUPS:
         raise ValueError("Unsupported Meta Insights breakdown group.")
@@ -234,6 +237,7 @@ def get_breakdown_summary(
         entity_id=entity_id,
         business_id=business_id,
         ad_account_id=ad_account_id,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
     )
     grouped: dict[tuple[str, Any], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
@@ -299,16 +303,31 @@ def get_breakdown_summary(
     )
 
 
-def _active_entity_keys(environment: str) -> set[tuple[str, str]]:
+def _active_entity_keys(
+    environment: str,
+    owner_user_id: int | None = None,
+) -> set[tuple[str, str]]:
     keys: set[tuple[str, str]] = set()
-    for row in meta_hierarchy_repo.list_ad_accounts(environment):
+    owner_filter = (
+        {"owner_user_id": owner_user_id}
+        if owner_user_id is not None else {}
+    )
+    for row in meta_hierarchy_repo.list_ad_accounts(environment, **owner_filter):
         status = row.get("account_status")
         if str(status).upper() in {"1", "ACTIVE"}:
             keys.add(("account", str(row["ad_account_id"])))
     for level, rows, id_field in (
-        ("campaign", meta_hierarchy_repo.list_campaigns(environment), "campaign_id"),
-        ("adset", meta_hierarchy_repo.list_adsets(environment), "adset_id"),
-        ("ad", meta_hierarchy_repo.list_ads(environment), "ad_id"),
+        (
+            "campaign",
+            meta_hierarchy_repo.list_campaigns(environment, **owner_filter),
+            "campaign_id",
+        ),
+        (
+            "adset",
+            meta_hierarchy_repo.list_adsets(environment, **owner_filter),
+            "adset_id",
+        ),
+        ("ad", meta_hierarchy_repo.list_ads(environment, **owner_filter), "ad_id"),
     ):
         for row in rows:
             status = row.get("effective_status", row.get("status"))
@@ -321,9 +340,16 @@ def _normalized_account_id(account_id: str) -> str:
     return account_id if account_id.startswith("act_") else f"act_{account_id}"
 
 
-def diagnose_hierarchy_data(environment: str = "demo") -> dict[str, Any]:
-    rows = meta_hierarchy_repo.list_insights(environment)
-    active = _active_entity_keys(environment)
+def diagnose_hierarchy_data(
+    environment: str = "demo",
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
+    owner_filter = (
+        {"owner_user_id": owner_user_id}
+        if owner_user_id is not None else {}
+    )
+    rows = meta_hierarchy_repo.list_insights(environment, **owner_filter)
+    active = _active_entity_keys(environment, owner_user_id)
     alerts: list[dict[str, Any]] = []
     insight_keys: set[tuple[str, str]] = set()
     account_rollups: dict[tuple[str, str, str], Decimal] = {}
@@ -426,7 +452,7 @@ def diagnose_hierarchy_data(environment: str = "demo") -> dict[str, Any]:
         })
 
     currencies_by_business: dict[str, set[str]] = defaultdict(set)
-    for account in meta_hierarchy_repo.list_ad_accounts(environment):
+    for account in meta_hierarchy_repo.list_ad_accounts(environment, **owner_filter):
         currency = account.get("currency")
         if currency:
             currencies_by_business[str(account["business_id"])].add(str(currency))

@@ -12,6 +12,7 @@ from database.database import fetch_all, run_transaction
 _PROVIDERS = {"GEMINI", "OPENAI", "ANTHROPIC", "OPENROUTER", "CUSTOM"}
 _STATUSES = {"ACTIVE", "FAILED", "RATE_LIMITED", "PAUSED"}
 _FIELDS = {
+    "owner_user_id",
     "provider_name",
     "token_name",
     "model_name",
@@ -102,12 +103,16 @@ def _unset_default_connections(
     excluded_id: int | None,
     timestamp: datetime,
     changed_by: str | None,
+    owner_user_id: int | None = None,
 ) -> None:
     sql = "SELECT * FROM ai_connections WHERE is_default = TRUE"
-    parameters: tuple[int, ...] = ()
+    parameters: tuple[Any, ...] = ()
+    if owner_user_id is not None:
+        sql += " AND owner_user_id = %s"
+        parameters = (owner_user_id,)
     if excluded_id is not None:
         sql += " AND id != %s"
-        parameters = (excluded_id,)
+        parameters += (excluded_id,)
     cursor.execute(sql + " FOR UPDATE", parameters)
     for row in cursor.fetchall():
         _archive_connection(
@@ -120,35 +125,59 @@ def _unset_default_connections(
         )
     cursor.execute(
         "UPDATE ai_connections SET is_default = FALSE WHERE is_default = TRUE"
+        + (" AND owner_user_id = %s" if owner_user_id is not None else "")
         + (" AND id != %s" if excluded_id is not None else ""),
         parameters,
     )
 
 
-def list_ai_connections() -> list[dict[str, Any]]:
+def list_ai_connections(owner_user_id: int | None = None) -> list[dict[str, Any]]:
     return [
         _public_connection(row)
-        for row in fetch_all("ai_connections", order_by="created_at DESC, id DESC")
+        for row in fetch_all(
+            "ai_connections",
+            {"owner_user_id": owner_user_id} if owner_user_id is not None else None,
+            order_by="created_at DESC, id DESC",
+        )
     ]
 
 
-def get_ai_connection(connection_id: int) -> dict[str, Any] | None:
-    rows = fetch_all("ai_connections", {"id": connection_id}, limit=1)
+def get_ai_connection(
+    connection_id: int,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {"id": connection_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("ai_connections", filters, limit=1)
     return _public_connection(rows[0]) if rows else None
 
 
-def get_default_active_ai_connection() -> dict[str, Any] | None:
+def get_default_active_ai_connection(
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    filters: dict[str, Any] = {
+        "status": "ACTIVE",
+        "enabled": True,
+        "is_default": True,
+    }
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
     rows = fetch_all(
         "ai_connections",
-        {"status": "ACTIVE", "enabled": True, "is_default": True},
+        filters,
         order_by="updated_at DESC, id DESC",
         limit=1,
     )
     return rows[0] if rows else None
 
 
-def create_ai_connection(values: dict[str, Any]) -> dict[str, Any]:
+def create_ai_connection(
+    values: dict[str, Any],
+    owner_user_id: int | None = None,
+) -> dict[str, Any]:
     data = dict(values)
+    data["owner_user_id"] = owner_user_id
     api_key = str(data.pop("api_key", "") or "")
     if not api_key:
         raise ValueError("An AI provider API key is required.")
@@ -177,6 +206,7 @@ def create_ai_connection(values: dict[str, Any]) -> dict[str, Any]:
                 excluded_id=None,
                 timestamp=timestamp,
                 changed_by=None,
+                owner_user_id=owner_user_id,
             )
         columns = list(data)
         cursor.execute(
@@ -200,6 +230,7 @@ def update_ai_connection(
     *,
     change_reason: str | None = None,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     data = dict(values)
     api_key = data.pop("api_key", None)
@@ -216,10 +247,12 @@ def update_ai_connection(
     timestamp = _now()
 
     def persist(cursor: Any) -> dict[str, Any] | None:
-        cursor.execute(
-            "SELECT * FROM ai_connections WHERE id = %s FOR UPDATE",
-            (connection_id,),
-        )
+        where = "id = %s"
+        parameters: tuple[Any, ...] = (connection_id,)
+        if owner_user_id is not None:
+            where += " AND owner_user_id = %s"
+            parameters += (owner_user_id,)
+        cursor.execute(f"SELECT * FROM ai_connections WHERE {where} FOR UPDATE", parameters)
         current = cursor.fetchone()
         if current is None:
             return None
@@ -244,15 +277,16 @@ def update_ai_connection(
                 excluded_id=connection_id,
                 timestamp=timestamp,
                 changed_by=changed_by,
+                owner_user_id=owner_user_id,
             )
         if data:
             data["updated_at"] = timestamp
             assignments = ", ".join(f"`{key}` = %s" for key in data)
             cursor.execute(
-                f"UPDATE ai_connections SET {assignments} WHERE id = %s",
-                [*data.values(), connection_id],
+                f"UPDATE ai_connections SET {assignments} WHERE {where}",
+                [*data.values(), *parameters],
             )
-        cursor.execute("SELECT * FROM ai_connections WHERE id = %s", (connection_id,))
+        cursor.execute(f"SELECT * FROM ai_connections WHERE {where}", parameters)
         updated = cursor.fetchone()
         return _public_connection(updated) if updated else None
 
@@ -263,14 +297,17 @@ def delete_ai_connection(
     connection_id: int,
     *,
     changed_by: str | None = None,
+    owner_user_id: int | None = None,
 ) -> bool:
     timestamp = _now()
 
     def persist(cursor: Any) -> bool:
-        cursor.execute(
-            "SELECT * FROM ai_connections WHERE id = %s FOR UPDATE",
-            (connection_id,),
-        )
+        where = "id = %s"
+        parameters: tuple[Any, ...] = (connection_id,)
+        if owner_user_id is not None:
+            where += " AND owner_user_id = %s"
+            parameters += (owner_user_id,)
+        cursor.execute(f"SELECT * FROM ai_connections WHERE {where} FOR UPDATE", parameters)
         current = cursor.fetchone()
         if current is None:
             return False
@@ -282,14 +319,20 @@ def delete_ai_connection(
             changed_by=changed_by,
             timestamp=timestamp,
         )
-        cursor.execute("DELETE FROM ai_connections WHERE id = %s", (connection_id,))
+        cursor.execute(f"DELETE FROM ai_connections WHERE {where}", parameters)
         return True
 
     return run_transaction(persist)
 
 
-def reveal_ai_connection(connection_id: int) -> dict[str, str] | None:
-    rows = fetch_all("ai_connections", {"id": connection_id}, limit=1)
+def reveal_ai_connection(
+    connection_id: int,
+    owner_user_id: int | None = None,
+) -> dict[str, str] | None:
+    filters: dict[str, Any] = {"id": connection_id}
+    if owner_user_id is not None:
+        filters["owner_user_id"] = owner_user_id
+    rows = fetch_all("ai_connections", filters, limit=1)
     if not rows:
         return None
     row = rows[0]
@@ -314,7 +357,11 @@ def list_ai_connection_history(connection_id: int) -> list[dict[str, Any]]:
     ]
 
 
-def import_env_ai_connections(*, changed_by: str | None = None) -> list[dict[str, Any]]:
+def import_env_ai_connections(
+    *,
+    changed_by: str | None = None,
+    owner_user_id: int | None = None,
+) -> list[dict[str, Any]]:
     config.reload_config()
     requested_default = _PROVIDER_ALIASES.get(
         os.getenv("AI_PROVIDER", "").strip().upper(),
@@ -327,6 +374,7 @@ def import_env_ai_connections(*, changed_by: str | None = None) -> list[dict[str
             continue
         base_url = config.AI_ENDPOINTS.get(config_provider)
         values = {
+            "owner_user_id": owner_user_id,
             "provider_name": provider_name,
             "token_name": token_name,
             "model_name": model_name,
@@ -338,12 +386,23 @@ def import_env_ai_connections(*, changed_by: str | None = None) -> list[dict[str
         }
         rows = fetch_all(
             "ai_connections",
-            {"provider_name": provider_name, "token_name": token_name},
+            {
+                "provider_name": provider_name,
+                "token_name": token_name,
+                **(
+                    {"owner_user_id": owner_user_id}
+                    if owner_user_id is not None else {}
+                ),
+            },
             order_by="id ASC",
             limit=1,
         )
         if not rows:
-            imported.append(create_ai_connection(values))
+            imported.append(
+                create_ai_connection(values)
+                if owner_user_id is None
+                else create_ai_connection(values, owner_user_id)
+            )
             continue
         current = rows[0]
         comparable = {
@@ -379,13 +438,26 @@ def import_env_ai_connections(*, changed_by: str | None = None) -> list[dict[str
             }
             if requested_default is not None:
                 updates["is_default"] = should_be_default
-            updated = update_ai_connection(
-                int(current["id"]),
+            update_values = (
                 {**updates, "api_key": api_key}
                 if comparable["api_key"] != api_key
-                else updates,
-                change_reason="Updated from environment import.",
-                changed_by=changed_by,
+                else updates
+            )
+            updated = (
+                update_ai_connection(
+                    int(current["id"]),
+                    update_values,
+                    change_reason="Updated from environment import.",
+                    changed_by=changed_by,
+                )
+                if owner_user_id is None
+                else update_ai_connection(
+                    int(current["id"]),
+                    update_values,
+                    change_reason="Updated from environment import.",
+                    changed_by=changed_by,
+                    owner_user_id=owner_user_id,
+                )
             )
             if updated is not None:
                 imported.append(updated)

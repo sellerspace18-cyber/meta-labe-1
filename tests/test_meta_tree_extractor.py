@@ -380,6 +380,146 @@ def test_account_extraction_persists_children_and_insights_with_real_signatures(
     }
 
 
+def test_profile_extraction_skips_insights_and_explains_empty_businesses(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stored: list[dict[str, Any]] = []
+    service_errors: list[tuple[str, str, BaseException | str]] = []
+
+    class ProfileClient:
+        def fetch_node(self, node_type: str, target_id: str | None) -> dict[str, Any]:
+            assert node_type == "profile"
+            assert target_id is None
+            return {"id": "profile-1", "name": "Example profile"}
+
+        def fetch_node_children(
+            self,
+            node_type: str,
+            target_id: str,
+            edge: str,
+            parent: dict[str, Any],
+        ) -> list[dict[str, Any]]:
+            assert (node_type, target_id, edge) == ("profile", "profile-1", "businesses")
+            return []
+
+        def fetch_node_insights(self, *_args: Any) -> list[dict[str, Any]]:
+            raise AssertionError("Profile Insights must not be requested.")
+
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "check_extraction_readiness",
+        lambda *_args, **_kwargs: {"ready": True, "issues": []},
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "_resolve_credentials",
+        lambda *_args: {
+            "provider_id": 9,
+            "access_token": "fixture-token",
+            "api_version": "v26.0",
+            "app_id": "",
+            "owner_user_id": 5,
+        },
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "_graph_client",
+        lambda _credentials: ProfileClient(),
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "_context_for",
+        lambda *_args: {},
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "upsert_extracted_node",
+        lambda node: stored.append(node),
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "record_service_error",
+        lambda *args: service_errors.append(args),
+    )
+
+    result = meta_tree_extractor.extract_meta_node(
+        "profile",
+        provider_id=9,
+        include_children=True,
+        include_insights=True,
+        owner_user_id=5,
+    )
+
+    assert result["status"] == "ok"
+    assert result["counts"]["profiles"] == 1
+    assert result["counts"]["businesses"] == 0
+    assert {issue["code"] for issue in result["errors"]} == {
+        "empty_profile_businesses",
+        "profile_insights_unsupported",
+    }
+    assert all(issue["severity"] == "INFO" for issue in result["errors"])
+    assert stored[0]["owner_user_id"] == 5
+    assert service_errors == []
+
+
+def test_business_extraction_skips_insights_without_partial_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service_errors: list[tuple[str, str, BaseException | str]] = []
+
+    class BusinessClient:
+        def fetch_node(self, node_type: str, target_id: str | None) -> dict[str, Any]:
+            assert node_type == "business"
+            assert target_id == "business-1"
+            return {"id": target_id, "name": "Example Business"}
+
+        def fetch_node_insights(self, *_args: Any) -> list[dict[str, Any]]:
+            raise AssertionError("Business Insights must not be requested.")
+
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "check_extraction_readiness",
+        lambda *_args, **_kwargs: {"ready": True, "issues": []},
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "_resolve_credentials",
+        lambda *_args: {
+            "provider_id": 9,
+            "access_token": "fixture-token",
+            "api_version": "v26.0",
+            "app_id": "",
+        },
+    )
+    monkeypatch.setattr(meta_tree_extractor, "_graph_client", lambda _credentials: BusinessClient())
+    monkeypatch.setattr(meta_tree_extractor, "_context_for", lambda *_args: {})
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "_store_hierarchy_node",
+        lambda *_args: {"business_id": "business-1"},
+    )
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "record_service_error",
+        lambda *args: service_errors.append(args),
+    )
+
+    result = meta_tree_extractor.extract_meta_node(
+        "business",
+        target_id="business-1",
+        provider_id=9,
+        include_insights=True,
+    )
+
+    assert result["status"] == "ok"
+    assert result["counts"]["businesses"] == 1
+    assert result["counts"]["insights"] == 0
+    assert len(result["errors"]) == 1
+    assert result["errors"][0]["code"] == "business_insights_unsupported"
+    assert result["errors"][0]["severity"] == "INFO"
+    assert service_errors == []
+
+
 def test_stored_tree_is_nested_and_keeps_zero_and_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

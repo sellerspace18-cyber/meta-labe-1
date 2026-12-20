@@ -345,12 +345,12 @@ def test_meta_hierarchy_endpoints_require_auth_and_cover_demo_actions(
     monkeypatch.setattr(
         hierarchy_router.meta_demo_seeder,
         "seed_meta_demo_data",
-        lambda: {"environment": "demo", "counts": {"businesses": 2}},
+        lambda *_args: {"environment": "demo", "counts": {"businesses": 2}},
     )
     monkeypatch.setattr(
         hierarchy_router.meta_demo_seeder,
         "reset_meta_demo_data",
-        lambda: {"environment": "demo", "deleted_rows": 7},
+        lambda *_args: {"environment": "demo", "deleted_rows": 7},
     )
 
     endpoints = (

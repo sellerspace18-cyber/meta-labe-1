@@ -190,6 +190,73 @@ def _migrate_whatsapp_session_columns(cursor: Any) -> None:
         )
 
 
+def _owner_unique_identity_columns(
+    specification: dict[str, Any],
+) -> list[tuple[str, ...]]:
+    create_sql = str(specification.get("create_sql") or "")
+    indexes = re.findall(
+        r"\bUNIQUE\s+(?:KEY|INDEX)\s+`?[A-Za-z0-9_]+`?\s*\(([^)]*)\)",
+        create_sql,
+        flags=re.IGNORECASE | re.DOTALL,
+    )
+    identities: list[tuple[str, ...]] = []
+    for index_columns in indexes:
+        columns = tuple(
+            column.strip().strip("`")
+            for column in index_columns.split(",")
+        )
+        if "owner_user_id" in columns:
+            identity = tuple(
+                column for column in columns if column != "owner_user_id"
+            )
+            if identity and identity not in identities:
+                identities.append(identity)
+    return identities
+
+
+def _deduplicate_legacy_tenant_rows(
+    cursor: Any,
+    table: str,
+    specification: dict[str, Any],
+    owner_user_id: int,
+) -> None:
+    if not _column_exists(cursor, table, "id"):
+        return
+    for identity_columns in _owner_unique_identity_columns(specification):
+        non_null_columns = " AND ".join(
+            f"legacy.`{column}` IS NOT NULL"
+            for column in identity_columns
+        )
+        same_identity = " AND ".join(
+            f"legacy.`{column}` <=> existing.`{column}`"
+            for column in identity_columns
+        )
+        cursor.execute(
+            f"""
+            DELETE legacy
+            FROM `{table}` AS legacy
+            INNER JOIN `{table}` AS existing
+                ON legacy.`id` < existing.`id`
+               AND legacy.`owner_user_id` IS NULL
+               AND existing.`owner_user_id` IS NULL
+               AND {same_identity}
+            WHERE {non_null_columns}
+            """
+        )
+        cursor.execute(
+            f"""
+            DELETE legacy
+            FROM `{table}` AS legacy
+            INNER JOIN `{table}` AS existing
+                ON existing.`owner_user_id` = %s
+               AND legacy.`owner_user_id` IS NULL
+               AND {same_identity}
+            WHERE {non_null_columns}
+            """,
+            (owner_user_id,),
+        )
+
+
 def _initialize_database() -> None:
     try:
         config.reload_config()
@@ -230,8 +297,61 @@ def _initialize_database() -> None:
     try:
         cursor = _cursor(connection)
         try:
+            legacy_owner_user_id: int | None = None
             for table, specification in TABLES.items():
                 cursor.execute(specification["create_sql"])
+                if table == "users":
+                    cursor.execute(
+                        """
+                        SELECT `id` FROM `users`
+                        WHERE LOWER(`username`) = 'bibich'
+                          AND UPPER(`role`) = 'ADMIN'
+                        ORDER BY `id` LIMIT 1
+                        """
+                    )
+                    alpha_admin = cursor.fetchone()
+                    legacy_owner_user_id = (
+                        int(alpha_admin[0]) if alpha_admin else None
+                    )
+                if specification.get("tenant_owned"):
+                    if not _column_exists(cursor, table, "owner_user_id"):
+                        cursor.execute(
+                            f"ALTER TABLE `{table}` "
+                            "ADD COLUMN `owner_user_id` INT NULL"
+                        )
+                    if legacy_owner_user_id is not None:
+                        _deduplicate_legacy_tenant_rows(
+                            cursor,
+                            table,
+                            specification,
+                            legacy_owner_user_id,
+                        )
+                        cursor.execute(
+                            f"UPDATE `{table}` SET `owner_user_id` = %s "
+                            "WHERE `owner_user_id` IS NULL",
+                            (legacy_owner_user_id,),
+                        )
+                primary_key_migration = specification.get("primary_key_migrations")
+                if primary_key_migration:
+                    marker_column = str(primary_key_migration["marker_column"])
+                    if not _column_exists(cursor, table, marker_column):
+                        cursor.execute(
+                            """
+                            SELECT column_name
+                            FROM information_schema.statistics
+                            WHERE table_schema = %s AND table_name = %s
+                              AND index_name = 'PRIMARY'
+                            ORDER BY seq_in_index
+                            """,
+                            (config.MYSQL_DATABASE, table),
+                        )
+                        primary_key = tuple(
+                            str(row[0]) for row in cursor.fetchall()
+                        )
+                        if primary_key == tuple(
+                            primary_key_migration["old_columns"]
+                        ):
+                            cursor.execute(primary_key_migration["statement"])
                 if table == "wa_messages":
                     _migrate_whatsapp_media_columns(cursor)
                 if table == "wa_customer_profiles":
@@ -267,7 +387,7 @@ def _initialize_database() -> None:
                             cursor.execute(statement)
                             existing_indexes.add(index_name)
                     for old_name, (new_name, statement) in index_migrations.items():
-                        if old_name in existing_indexes:
+                        if old_name in existing_indexes and old_name != new_name:
                             cursor.execute(
                                 f"ALTER TABLE `{table}` DROP INDEX `{old_name}`"
                             )

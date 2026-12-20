@@ -67,6 +67,29 @@ def test_messaging_variables_map_uses_value_fallback_and_top_level_keys() -> Non
     }
 
 
+def test_outbound_messaging_resolves_owner_scoped_noyau_socket(monkeypatch) -> None:
+    monkeypatch.setattr(
+        messaging_service,
+        "resolve_provider_runtime",
+        lambda owner, capability: {
+            "provider_id": 58,
+            "decrypted_vars": {
+                "WHATSAPP_ACCESS_TOKEN": "synthetic-noyau-whatsapp-token",
+                "WHATSAPP_PHONE_NUMBER_ID": "phone-58",
+                "WHATSAPP_WEBHOOK_VERIFY_TOKEN": "synthetic-verify-token",
+                "META_API_VERSION": "v26.0",
+            },
+        } if (owner, capability) == (58, "whatsapp_cloud") else None,
+    )
+
+    credentials = messaging_service.resolve_messaging_credentials("WHATSAPP", 58)
+
+    assert credentials["provider_id"] == 58
+    assert credentials["access_token"] == "synthetic-noyau-whatsapp-token"
+    assert credentials["phone_number_ids"] == ["phone-58"]
+    assert credentials["verify_token"] == "synthetic-verify-token"
+
+
 def test_webhook_challenge_verification(monkeypatch) -> None:
     monkeypatch.setattr(
         messaging_service,
@@ -139,7 +162,7 @@ def test_outbound_whatsapp_send_is_mocked_and_stored(monkeypatch) -> None:
     monkeypatch.setattr(
         messaging_service,
         "resolve_messaging_credentials",
-        lambda platform: {
+        lambda platform, _owner_user_id=None: {
             "provider_id": 9,
             "access_token": "synthetic-whatsapp-token",
             "phone_number_ids": ["phone-123"],
@@ -187,7 +210,7 @@ def test_outbound_facebook_send_is_mocked(monkeypatch) -> None:
     monkeypatch.setattr(
         messaging_service,
         "resolve_messaging_credentials",
-        lambda platform: {
+        lambda platform, _owner_user_id=None: {
             "provider_id": 10,
             "access_token": "synthetic-page-token",
         },

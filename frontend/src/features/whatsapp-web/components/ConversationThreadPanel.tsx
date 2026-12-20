@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useRef, useState, type FormEvent } from "react";
 
-import { EmptyState, Panel } from "@/components/ui";
+import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, Icon, Panel } from "@/components/ui";
 import { whatsappMediaUrl } from "../api";
 import styles from "../WhatsAppWebFeature.module.css";
 import type {
@@ -187,14 +187,18 @@ export function ConversationThreadPanel({
         <>
           <div className={styles.customerHeader}>
             <div>
-              <h2>{customer.phone_number}</h2>
+              <h2>{customer.phone_number} <CopyButton value={customer.phone_number} label="Copy phone" /></h2>
               <div className={styles.customerSummary}>
                 <span>{missingValue(customer.extracted_name)}</span>
                 <span>Product: {missingValue(customer.last_product)}</span>
                 <span>Intent: {missingValue(customer.last_intent)}</span>
-                <span>Tone: {missingValue(customer.last_tone)}</span>
-                <span>Anomaly reason: {missingValue(customer.anomaly_reason)}</span>
                 {customer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
+                <CollapsibleSection title="Customer details">
+                  <div className={styles.customerSummary}>
+                    <span>Tone: {missingValue(customer.last_tone)}</span>
+                    <span>Anomaly reason: {missingValue(customer.anomaly_reason)}</span>
+                  </div>
+                </CollapsibleSection>
               </div>
             </div>
             <div className={styles.headerActions}>
@@ -227,7 +231,11 @@ export function ConversationThreadPanel({
             </div>
           </div>
 
-          {editingProfile && (
+          <DetailDrawer
+            title={`Edit customer profile · ${customer.phone_number}`}
+            open={editingProfile}
+            onOpenChange={setEditingProfile}
+          >
             <form className={styles.profileForm} onSubmit={(event) => void saveProfile(event)}>
               <label className="field">
                 <span>Extracted name</span>
@@ -277,7 +285,7 @@ export function ConversationThreadPanel({
                 <button className="button button-secondary" type="button" disabled={busy} onClick={() => setEditingProfile(false)}>Cancel</button>
               </div>
             </form>
-          )}
+          </DetailDrawer>
 
           {localError && <p className="error-message" role="alert">{localError}</p>}
           {loading ? (
@@ -294,7 +302,10 @@ export function ConversationThreadPanel({
                       <strong>{message.direction}</strong>
                       <time dateTime={message.message_timestamp}>{formatTime(message.message_timestamp)}</time>
                     </div>
-                    <p>{linkedText(missingValue(message.text))}</p>
+                    <div className={styles.messageTextRow}>
+                      <p>{linkedText(missingValue(message.text))}</p>
+                      {message.text && <CopyButton value={message.text} label="Copy message" />}
+                    </div>
                     {message.message_type === "image" && message.media_filename && (
                       <Image
                         className={styles.messageMedia}
@@ -365,6 +376,7 @@ export function ConversationThreadPanel({
                     />
                   </label>
                   <div className={styles.draftActions}>
+                    <CopyButton value={draftText} label="Copy draft" />
                     <button
                       className="button button-primary"
                       type="button"
@@ -386,7 +398,8 @@ export function ConversationThreadPanel({
               )}
 
               <section className={styles.replyBox}>
-                <h3>Manual Reply · {sessionId}</h3>
+                <h3>Manual reply</h3>
+                <details className="record-details"><summary><Icon name="circle-info" /> Session details</summary>{sessionId} <CopyButton value={sessionId} /></details>
                 <form onSubmit={(event) => void sendText(event)}>
                   <label className={`field ${styles.field}`}>
                     <span>Message</span>
@@ -417,7 +430,7 @@ export function ConversationThreadPanel({
                       type="submit"
                       disabled={!replyText.trim() || !canSend || busy}
                     >
-                      {working === "send" ? "Sending…" : "Send"}
+                      {working === "send" ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="paper-plane" /> Send</>}
                     </button>
                     <button
                       className="button button-secondary"
@@ -425,7 +438,7 @@ export function ConversationThreadPanel({
                       disabled={!mediaFile || !canSend || busy}
                       onClick={() => void sendMedia()}
                     >
-                      {mediaSending || working === "send-media" ? "Sending…" : "Send Media"}
+                      {mediaSending || working === "send-media" ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="paperclip" /> Send Media</>}
                     </button>
                     {working === "send" || working === "send-media" || mediaSending ? (
                       <span role="status">Sending...</span>

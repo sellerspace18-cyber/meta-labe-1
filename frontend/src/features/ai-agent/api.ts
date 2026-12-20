@@ -5,6 +5,7 @@ import type {
   AiChatMessages,
   AiChatMessagesResponse,
   AccountOption,
+  AiProviderOption,
   ChatResponse,
   SendAiChatPayload,
 } from "./types";
@@ -20,6 +21,10 @@ function mapMessage(message: AiChatMessageResponse): AiChatMessage {
 export async function fetchAiMessages(): Promise<AiChatMessages> {
   const result = await baseRequest<AiChatMessagesResponse>("/api/ai-agent/messages");
   return { messages: result.messages.map(mapMessage) };
+}
+
+export function fetchAiProviders(): Promise<{ providers: AiProviderOption[] }> {
+  return baseRequest<{ providers: AiProviderOption[] }>("/api/ai-connections/available");
 }
 
 export function sendAiChat(payload: SendAiChatPayload): Promise<ChatResponse> {
@@ -50,5 +55,16 @@ export function deleteAiMessage(messageId: number): Promise<{ deleted: boolean }
 }
 
 export function fetchAiAccounts(): Promise<{ accounts: AccountOption[] }> {
-  return baseRequest<{ accounts: AccountOption[] }>("/api/accounts");
+  return baseRequest<Record<string, unknown>[]>(
+    "/api/meta-hierarchy/ad-accounts?environment=production",
+  ).then((records) => ({
+    accounts: records.flatMap((record) => {
+      const accountId = record.ad_account_id;
+      if (typeof accountId !== "string" || !accountId) return [];
+      return [{
+        account_id: accountId,
+        name: typeof record.name === "string" ? record.name : accountId,
+      }];
+    }),
+  }));
 }

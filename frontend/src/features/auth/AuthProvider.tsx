@@ -55,7 +55,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = useCallback(async (username: string, password: string) => {
     const currentUser = await authApi.login(username, password);
     setUser(currentUser);
-    router.replace("/ads");
+    router.replace("/meta-hierarchy/tree");
   }, [router]);
 
   const logout = useCallback(async () => {

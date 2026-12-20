@@ -1,6 +1,5 @@
-"""Focused tests for Step 2 snapshot, settings, metrics, and Sandbox features."""
+"""Focused tests for Step 2 snapshot, settings, and metrics features."""
 
-import json
 from decimal import Decimal
 from unittest.mock import Mock
 
@@ -8,14 +7,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
-from backend.services import sandbox as sandbox_service
 from backend.services import settings as settings_service
 from backend.services import snapshots as snapshots_service
-from providers.meta import ads, sandbox
-from providers.meta.client import MetaAPIError
+from providers.meta import ads
 
 
-def test_snapshot_and_sandbox_routes_use_isolated_services(
+def test_snapshot_routes_use_isolated_services(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
@@ -38,19 +35,6 @@ def test_snapshot_and_sandbox_routes_use_isolated_services(
         lambda item_id, updates: {"id": item_id, **updates},
     )
     monkeypatch.setattr("backend.routers.snapshots.remove_snapshot_item", lambda _: True)
-    monkeypatch.setattr(
-        "backend.routers.sandbox.sandbox_status",
-        lambda: {"token_configured": True, "sandbox_ads_enabled": True},
-    )
-    monkeypatch.setattr(
-        "backend.routers.sandbox.create_sandbox_ad",
-        lambda: {
-            "campaign_id": "c1",
-            "ad_set_id": "s1",
-            "creative_id": "cr1",
-            "ad_id": "a1",
-        },
-    )
     client = TestClient(app)
 
     assert client.get("/api/snapshots").json()[0]["id"] == 4
@@ -58,11 +42,6 @@ def test_snapshot_and_sandbox_routes_use_isolated_services(
     patched = client.patch("/api/snapshots/items/7", json={"user_note": "Reviewed"})
     assert patched.json() == {"id": 7, "user_note": "Reviewed"}
     assert client.delete("/api/snapshots/items/7").json() == {"deleted": True}
-    assert client.get("/api/sandbox/status").json() == {
-        "token_configured": True,
-        "sandbox_ads_enabled": True,
-    }
-    assert client.post("/api/sandbox/ads").json()["ad_id"] == "a1"
 
 
 def test_snapshot_comparison_returns_metric_deltas(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -192,163 +171,3 @@ def test_campaign_metrics_are_normalized_from_actions_and_purchase_roas(
     assert campaign["conversions"] == 2
     assert campaign["roas"] == 3.75
     assert result["account"]["name"] == "Test [REDACTED]"
-
-
-def test_sandbox_ad_creation_uses_dedicated_token_and_paused_objects(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sandbox_token = "synthetic-sandbox-token"
-    monkeypatch.setattr(sandbox.config, "META_GRAPH_BASE_URL", "https://graph.test")
-    ids = iter(("campaign_1", "adset_1", "creative_1", "ad_1"))
-    requests: list[tuple[str, dict[str, object]]] = []
-
-    class Response:
-        ok = True
-        status_code = 200
-
-        def __init__(self, object_id: str) -> None:
-            self.object_id = object_id
-
-        def json(self) -> dict[str, str]:
-            return {"id": self.object_id}
-
-    def post(url: str, **kwargs: object) -> Response:
-        requests.append((url, kwargs))
-        return Response(next(ids))
-
-    monkeypatch.setattr("providers.meta.sandbox.requests.post", post)
-    before_request = Mock()
-
-    result = sandbox.create_test_ad(
-        token=sandbox_token,
-        account_id="act_123",
-        page_id="456",
-        before_request=before_request,
-        api_version="v20.0",
-        app_id="synthetic-meta-app-id",
-    )
-
-    assert result == {
-        "campaign_id": "campaign_1",
-        "ad_set_id": "adset_1",
-        "creative_id": "creative_1",
-        "ad_id": "ad_1",
-    }
-    assert len(requests) == 4
-    assert before_request.call_count == 4
-    assert all(
-        kwargs["headers"]["Authorization"] == f"Bearer {sandbox_token}"
-        for _, kwargs in requests
-    )
-    assert all("/act_123/" in url for url, _ in requests)
-    assert all("/v20.0/" in url for url, _ in requests)
-    assert all(
-        kwargs["headers"]["User-Agent"] == "MetaLab/synthetic-meta-app-id"
-        for _, kwargs in requests
-    )
-    assert (
-        requests[0][1]["data"]["is_adset_budget_sharing_enabled"]
-        == "false"
-    )
-    assert requests[0][1]["data"]["status"] == "PAUSED"
-    assert requests[1][1]["data"]["status"] == "PAUSED"
-    assert requests[3][1]["data"]["status"] == "PAUSED"
-    creative = json.loads(requests[2][1]["data"]["object_story_spec"])
-    assert creative["page_id"] == "456"
-    assert sandbox_token not in repr(result)
-
-
-def test_sandbox_post_400_error_includes_endpoint_and_safe_meta_diagnostics(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    sandbox_token = "synthetic-sandbox-token"
-    monkeypatch.setattr(sandbox.config, "META_GRAPH_BASE_URL", "https://graph.test")
-    monkeypatch.setattr(sandbox, "check_and_record", lambda *_: None)
-
-    class Response:
-        ok = False
-        status_code = 400
-
-        def json(self) -> dict[str, object]:
-            return {
-                "error": {
-                    "code": 100,
-                    "error_subcode": 33,
-                    "error_user_msg": "Invalid campaign parameter",
-                    "message": "Detailed internal message",
-                }
-            }
-
-    monkeypatch.setattr(
-        "providers.meta.sandbox.requests.post",
-        lambda *_args, **_kwargs: Response(),
-    )
-
-    with pytest.raises(MetaAPIError) as error:
-        sandbox._post(
-            "act_123/campaigns",
-            sandbox_token,
-            {"name": "Test"},
-            api_version="v20.0",
-        )
-
-    diagnostic = str(error.value)
-    assert "act_123/campaigns" in diagnostic
-    assert "Invalid campaign parameter" in diagnostic
-    assert "code=100" in diagnostic
-    assert "error_subcode=33" in diagnostic
-    assert sandbox_token not in diagnostic
-
-
-def test_sandbox_creation_is_refused_when_emergency_stop_is_active(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sandbox_service,
-        "control_settings",
-        lambda: {"EMERGENCY_STOP": True, "SANDBOX_ADS_ENABLED": True},
-    )
-    create = Mock()
-    monkeypatch.setattr(sandbox_service, "create_test_ad", create)
-
-    with pytest.raises(sandbox_service.EmergencyStopError):
-        sandbox_service.create_sandbox_ad()
-
-    create.assert_not_called()
-
-
-def test_sandbox_creation_requires_the_explicit_enable_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sandbox_service,
-        "control_settings",
-        lambda: {"EMERGENCY_STOP": False, "SANDBOX_ADS_ENABLED": False},
-    )
-    create = Mock()
-    monkeypatch.setattr(sandbox_service, "create_test_ad", create)
-
-    with pytest.raises(sandbox_service.SandboxAdsDisabledError):
-        sandbox_service.create_sandbox_ad()
-
-    create.assert_not_called()
-
-
-def test_sandbox_creation_requires_registry_token_even_when_environment_has_one(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(
-        sandbox_service,
-        "control_settings",
-        lambda: {"EMERGENCY_STOP": False, "SANDBOX_ADS_ENABLED": True},
-    )
-    monkeypatch.setattr(
-        "backend.services.connections.get_provider_runtime_config",
-        lambda _slug: None,
-    )
-    monkeypatch.setenv("META_SANDBOX_ADS_TOKEN", "synthetic-env-sandbox-token")
-
-    with pytest.raises(MetaAPIError, match="configured in MySQL") as error:
-        sandbox_service.create_sandbox_ad()
-
-    assert error.value.error_code == "META_API_ERR"

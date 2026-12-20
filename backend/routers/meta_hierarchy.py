@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
 from backend.schemas.meta_hierarchy import (
     MetaBreakdownAnalyticsRow,
@@ -29,6 +29,7 @@ from backend.services import (
     meta_hierarchy,
     meta_hierarchy_sync,
 )
+from backend.services.auth import require_auth, resolve_workspace_owner_id
 from backend.services.meta_requirements import (
     check_extraction_readiness,
     get_meta_requirements_catalog,
@@ -39,6 +40,13 @@ from backend.services.meta_tree_extractor import (
 )
 router = APIRouter(prefix="/meta-hierarchy", tags=["Meta Hierarchy"])
 _DECIMAL_BREAKDOWN_FIELDS = ("spend", "ctr", "cpc", "cpm")
+
+
+def _workspace_owner_id(
+    owner_user_id: int | None = Query(default=None, ge=1),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> int:
+    return resolve_workspace_owner_id(current_user, owner_user_id)
 
 
 def _decimal_text(value: Any) -> str | None:
@@ -53,6 +61,7 @@ def requirements(
     target_id: str | None = Query(default=None, max_length=128),
     provider_id: int | None = Query(default=None, ge=1),
     environment: MetaEnvironment = "production",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     catalog = get_meta_requirements_catalog()
     result: dict[str, Any] = {"requirements": catalog}
@@ -62,6 +71,7 @@ def requirements(
             target_id,
             provider_id,
             environment=environment,
+            owner_user_id=workspace_owner_id,
         )
     return result
 
@@ -69,6 +79,7 @@ def requirements(
 @router.post("/extract", response_model=MetaTreeExtractionResponse)
 def extract_node(
     request: MetaTreeExtractRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     result = extract_meta_node(
         node_type=request.node_type,
@@ -78,6 +89,7 @@ def extract_node(
         include_children=request.include_children,
         include_insights=request.include_insights,
         date_preset=request.date_preset,
+        owner_user_id=workspace_owner_id,
     )
     return {
         "status": result["status"],
@@ -93,31 +105,48 @@ def stored_tree(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
-    return get_stored_meta_tree(environment, business_id, ad_account_id)
+    return get_stored_meta_tree(
+        environment,
+        business_id,
+        ad_account_id,
+        workspace_owner_id,
+    )
 
 
 @router.get("/businesses")
 def businesses(
     environment: MetaEnvironment = "production",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy.list_businesses(environment)
+    return meta_hierarchy.list_businesses(environment, workspace_owner_id)
 
 
 @router.get("/ad-accounts")
 def ad_accounts(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy.list_ad_accounts(environment, business_id)
+    return meta_hierarchy.list_ad_accounts(
+        environment,
+        business_id,
+        workspace_owner_id,
+    )
 
 
 @router.get("/pages")
 def pages(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy.list_pages(environment, business_id)
+    return meta_hierarchy.list_pages(
+        environment,
+        business_id,
+        workspace_owner_id,
+    )
 
 
 @router.get("/campaigns")
@@ -125,8 +154,14 @@ def campaigns(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return meta_hierarchy.list_campaigns(environment, business_id, ad_account_id)
+    return meta_hierarchy.list_campaigns(
+        environment,
+        business_id,
+        ad_account_id,
+        workspace_owner_id,
+    )
 
 
 @router.get("/adsets")
@@ -135,12 +170,14 @@ def adsets(
     campaign_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     return meta_hierarchy.list_adsets(
         environment,
         campaign_id,
         ad_account_id,
         business_id,
+        workspace_owner_id,
     )
 
 
@@ -151,6 +188,7 @@ def ads(
     campaign_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     return meta_hierarchy.list_ads(
         environment,
@@ -158,6 +196,7 @@ def ads(
         campaign_id,
         ad_account_id,
         business_id,
+        workspace_owner_id,
     )
 
 
@@ -170,6 +209,7 @@ def insights(
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
     date_start: str | None = Query(default=None, min_length=10, max_length=10),
     date_stop: str | None = Query(default=None, min_length=10, max_length=10),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     return meta_hierarchy.list_insights(
         environment,
@@ -179,6 +219,7 @@ def insights(
         ad_account_id,
         date_start,
         date_stop,
+        owner_user_id=workspace_owner_id,
     )
 
 
@@ -193,6 +234,7 @@ def breakdowns(
     date_start: str | None = Query(default=None, min_length=10, max_length=10),
     date_stop: str | None = Query(default=None, min_length=10, max_length=10),
     limit: int = Query(default=500, ge=1, le=500),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     rows = meta_hierarchy.list_insight_breakdowns(
         environment,
@@ -204,6 +246,7 @@ def breakdowns(
         date_start=date_start,
         date_stop=date_stop,
         limit=limit,
+        owner_user_id=workspace_owner_id,
     )
     return [
         {
@@ -222,27 +265,38 @@ def summary(
     environment: MetaEnvironment = "production",
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
     entity_level: MetaEntityLevel = "campaign",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     return meta_hierarchy.get_hierarchy_summary(
         environment,
         business_id,
         entity_level,
+        workspace_owner_id,
     )
 
 
 @router.post("/demo/seed", response_model=MetaDemoSeedResponse)
-def seed_demo() -> MetaDemoSeedResponse:
-    return MetaDemoSeedResponse(**meta_demo_seeder.seed_meta_demo_data())
+def seed_demo(
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> MetaDemoSeedResponse:
+    return MetaDemoSeedResponse(
+        **meta_demo_seeder.seed_meta_demo_data(workspace_owner_id),
+    )
 
 
 @router.delete("/demo/reset", response_model=MetaDemoResetResponse)
-def reset_demo() -> MetaDemoResetResponse:
-    return MetaDemoResetResponse(**meta_demo_seeder.reset_meta_demo_data())
+def reset_demo(
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> MetaDemoResetResponse:
+    return MetaDemoResetResponse(
+        **meta_demo_seeder.reset_meta_demo_data(workspace_owner_id),
+    )
 
 
 @router.post("/sync", response_model=MetaHierarchySyncResponse)
 def sync_hierarchy(
     request: MetaHierarchySyncRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     return meta_hierarchy_sync.sync_meta_hierarchy(
         environment=request.environment,
@@ -251,6 +305,7 @@ def sync_hierarchy(
         date_preset=request.date_preset,
         levels=request.levels,
         breakdown_groups=request.breakdown_groups,
+        owner_user_id=workspace_owner_id,
     )
 
 
@@ -265,6 +320,7 @@ def performance(
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
     date_start: str | None = Query(default=None, min_length=10, max_length=10),
     date_stop: str | None = Query(default=None, min_length=10, max_length=10),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     return meta_analytics.get_performance_breakdown(
         environment,
@@ -273,6 +329,7 @@ def performance(
         ad_account_id,
         date_start,
         date_stop,
+        workspace_owner_id,
     )
 
 
@@ -287,6 +344,7 @@ def breakdown_analytics(
     entity_id: str | None = Query(default=None, min_length=1, max_length=128),
     business_id: str | None = Query(default=None, min_length=1, max_length=128),
     ad_account_id: str | None = Query(default=None, min_length=1, max_length=128),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
     rows = meta_analytics.get_breakdown_summary(
         environment,
@@ -295,6 +353,7 @@ def breakdown_analytics(
         entity_id,
         business_id,
         ad_account_id,
+        workspace_owner_id,
     )
     return [
         {
@@ -314,6 +373,7 @@ def breakdown_analytics(
 )
 def extract_breakdowns(
     request: MetaBreakdownExtractRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     return meta_hierarchy_sync.extract_meta_breakdowns(
         environment=request.environment,
@@ -323,6 +383,7 @@ def extract_breakdowns(
         breakdown_groups=request.breakdown_groups,
         provider_id=request.provider_id,
         date_preset=request.date_preset,
+        owner_user_id=workspace_owner_id,
     )
 
 
@@ -332,5 +393,9 @@ def extract_breakdowns(
 )
 def diagnostics(
     environment: MetaEnvironment = "demo",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
-    return meta_analytics.diagnose_hierarchy_data(environment)
+    return meta_analytics.diagnose_hierarchy_data(
+        environment,
+        workspace_owner_id,
+    )

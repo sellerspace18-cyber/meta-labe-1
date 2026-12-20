@@ -28,6 +28,15 @@ def test_registered_module_manifests_are_valid() -> None:
     assert len(keys) == len(set(keys))
 
 
+def test_redundant_ads_and_data_noyau_routes_are_unregistered() -> None:
+    module_keys = {manifest.key for manifest in MODULES}
+    assert not {"ads", "sandbox", "data_noyau"} & module_keys
+
+    client = TestClient(app)
+    for path in ("/api/ads/campaigns", "/api/sandbox/status", "/api/data-noyau/snapshots"):
+        assert client.get(path).status_code == 404
+
+
 def test_system_modules_route_returns_registered_modules() -> None:
     client = TestClient(app)
     response = client.get("/api/system/modules")

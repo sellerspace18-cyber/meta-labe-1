@@ -3,6 +3,11 @@
 from typing import Any
 
 from backend.services.gateway import execute_external_call
+from backend.services.capability_hub import (
+    CapabilityHubError,
+    list_active_for_capability,
+    resolve_provider_runtime,
+)
 from database import meta_hierarchy_repo
 from database.providers_repo import (
     get_provider,
@@ -76,16 +81,69 @@ def resolve_meta_credentials(
     missing_token_message: str,
     registry_missing_token_message: str | None = None,
     include_context: bool = False,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
+    if owner_user_id is not None:
+        capability = "meta_pages" if "META_PAGE_TOKEN" in token_keys else "meta_ads_read"
+        selected_id = provider_id
+        if selected_id is None:
+            candidates = list_active_for_capability(owner_user_id, capability)
+            sandbox = environment == "sandbox"
+            candidates = [
+                candidate
+                for candidate in candidates
+                if (
+                    str(candidate["slug"]) == "meta-sandbox"
+                    or str(candidate["slug"]).startswith("meta-sandbox-")
+                ) == sandbox
+                and candidate["ready"]
+            ]
+            if not candidates:
+                raise RuntimeError(
+                    "No enabled Meta provider is available for this environment. "
+                    "Configure it in Noyau Connections."
+                )
+            selected_id = int(candidates[0]["provider_id"])
+        try:
+            runtime = resolve_provider_runtime(
+                owner_user_id,
+                capability,
+                selected_id,
+            )
+        except CapabilityHubError as error:
+            raise RuntimeError(str(error)) from error
+        resolved_variables = runtime["decrypted_vars"]
+        registry = {
+            "provider": {"id": runtime["provider_id"]},
+            "variables": resolved_variables,
+            **resolved_variables,
+        }
+        credentials = credentials_from_registry(
+            registry,
+            token_keys,
+            missing_token_message=missing_token_message,
+            include_context=include_context,
+        )
+        credentials["owner_user_id"] = owner_user_id
+        return credentials
+
     if provider_id is None:
-        registry = get_provider_runtime_config(provider_slug)
+        registry = (
+            get_provider_runtime_config(provider_slug)
+            if owner_user_id is None
+            else get_provider_runtime_config(provider_slug, owner_user_id)
+        )
         if not registry:
             raise RuntimeError(unavailable_message)
         provider = registry.get("provider", registry)
         resolved_provider_id = provider.get("id") if isinstance(provider, dict) else None
         variables = variables_map(registry)
     else:
-        provider = get_provider(provider_id)
+        provider = (
+            get_provider(provider_id)
+            if owner_user_id is None
+            else get_provider(provider_id, owner_user_id)
+        )
         if not provider or not provider.get("enabled") or provider.get("status") == "DISABLED":
             raise RuntimeError(
                 f"Meta provider {provider_id} is unavailable."
@@ -94,10 +152,23 @@ def resolve_meta_credentials(
             )
         resolved_provider_id = provider_id
         variables = {}
-        for variable in list_provider_variables(provider_id):
+        variables_list = (
+            list_provider_variables(provider_id)
+            if owner_user_id is None
+            else list_provider_variables(provider_id, owner_user_id)
+        )
+        for variable in variables_list:
             if variable.get("status") != "ACTIVE":
                 continue
-            revealed = reveal_variable(provider_id, int(variable["id"]))
+            revealed = (
+                reveal_variable(provider_id, int(variable["id"]))
+                if owner_user_id is None
+                else reveal_variable(
+                    provider_id,
+                    int(variable["id"]),
+                    owner_user_id,
+                )
+            )
             if revealed:
                 variables[str(revealed["var_key"])] = str(revealed.get("value") or "")
 
@@ -125,6 +196,7 @@ def resolve_meta_credentials(
         "access_token": token,
         "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
         "app_id": str(variables.get("META_APP_ID") or ""),
+        "owner_user_id": owner_user_id,
     }
     if include_context:
         credentials["business_id"] = variables.get("META_BUSINESS_ID")
@@ -173,10 +245,12 @@ def persist_business(
     environment: str,
     business: dict[str, Any],
     provider_id: int | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     business_id = normalize_entity_id(business, "business_id")
     meta_hierarchy_repo.upsert_businesses({
         "environment": environment,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "business_id": business_id,
         "name": business.get("name"),
         "status": business.get("status", business.get("verification_status")),
@@ -190,10 +264,12 @@ def persist_account(
     environment: str,
     business_id: str,
     raw: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     account_id = normalize_account_id(normalize_entity_id(raw, "ad_account_id"))
     meta_hierarchy_repo.upsert_ad_accounts({
         "environment": environment,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "ad_account_id": account_id,
         "business_id": business_id,
         "name": raw.get("name"),
@@ -215,10 +291,12 @@ def persist_campaign(
     account_id: str,
     raw: dict[str, Any],
     currency: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     campaign_id = normalize_entity_id(raw, "campaign_id")
     meta_hierarchy_repo.upsert_campaigns({
         "environment": environment,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "campaign_id": campaign_id,
         "ad_account_id": account_id,
         "business_id": business_id,
@@ -241,10 +319,12 @@ def persist_adset(
     campaign_id: str,
     raw: dict[str, Any],
     currency: str | None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     adset_id = normalize_entity_id(raw, "adset_id")
     meta_hierarchy_repo.upsert_adsets({
         "environment": environment,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "adset_id": adset_id,
         "campaign_id": campaign_id,
         "ad_account_id": account_id,
@@ -269,6 +349,7 @@ def persist_ad(
     campaign_id: str | None,
     adset_id: str | None,
     raw: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> None:
     campaign_id = str(raw.get("campaign_id") or campaign_id or "")
     adset_id = str(raw.get("adset_id") or adset_id or "")
@@ -280,6 +361,7 @@ def persist_ad(
         creative = {}
     meta_hierarchy_repo.upsert_ads({
         "environment": environment,
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "ad_id": ad_id,
         "adset_id": adset_id,
         "campaign_id": campaign_id,

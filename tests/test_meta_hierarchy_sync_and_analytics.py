@@ -709,7 +709,11 @@ def test_analytics_and_sync_routes_are_authenticated(
     monkeypatch.setattr(
         meta_analytics,
         "diagnose_hierarchy_data",
-        lambda _environment: {"environment": "demo", "alerts": [], "alert_count": 0},
+        lambda _environment, *_args: {
+            "environment": "demo",
+            "alerts": [],
+            "alert_count": 0,
+        },
     )
 
     sync_response = client.post(

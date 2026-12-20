@@ -270,15 +270,46 @@ TABLES: dict[str, dict[str, Any]] = {
     "accounts": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS accounts (
-                account_id VARCHAR(64) PRIMARY KEY,
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                owner_user_id INT NULL,
+                account_id VARCHAR(64) NOT NULL,
                 name VARCHAR(255) NOT NULL,
                 enabled BOOLEAN NOT NULL DEFAULT FALSE,
                 rate_limit_per_hour INT UNSIGNED NOT NULL DEFAULT 30,
-                updated_at VARCHAR(64) NOT NULL
+                updated_at VARCHAR(64) NOT NULL,
+                UNIQUE KEY uq_accounts_owner_account (owner_user_id, account_id),
+                INDEX idx_accounts_owner (owner_user_id)
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
-        "columns": ("account_id", "name", "enabled", "rate_limit_per_hour", "updated_at"),
-        "primary_key": ("account_id",),
+        "columns": (
+            "id", "owner_user_id", "account_id", "name", "enabled",
+            "rate_limit_per_hour", "updated_at",
+        ),
+        "primary_key": ("owner_user_id", "account_id"),
+        "tenant_owned": True,
+        "add_columns": {
+            "owner_user_id": "ALTER TABLE accounts ADD COLUMN owner_user_id INT NULL",
+        },
+        "add_indexes": {
+            "idx_accounts_owner": (
+                "ALTER TABLE accounts ADD INDEX idx_accounts_owner (owner_user_id)"
+            ),
+        },
+        "primary_key_migrations": {
+            "marker_column": "id",
+            "old_columns": ("account_id",),
+            "statement": (
+                "ALTER TABLE accounts DROP PRIMARY KEY, "
+                "ADD COLUMN id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY"
+            ),
+        },
+        "index_migrations": {
+            "uq_accounts_owner_account": (
+                "uq_accounts_owner_account",
+                "ALTER TABLE accounts ADD UNIQUE KEY "
+                "uq_accounts_owner_account (owner_user_id, account_id)",
+            ),
+        },
     },
     "snapshot_adsets": {
         "create_sql": """

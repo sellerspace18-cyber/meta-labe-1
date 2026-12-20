@@ -194,8 +194,12 @@ def test_ai_connection_routes_support_crud_without_returning_key(monkeypatch) ->
     }
     item["has_api_key"] = True
     service = ai_connections_router.ai_connections_service
-    monkeypatch.setattr(service, "list_ai_connections", lambda: [dict(item)])
-    monkeypatch.setattr(service, "create_ai_connection", lambda _values: dict(item))
+    monkeypatch.setattr(service, "list_ai_connections", lambda *_args: [dict(item)])
+    monkeypatch.setattr(
+        service,
+        "create_ai_connection",
+        lambda _values, *_args: dict(item),
+    )
     monkeypatch.setattr(
         service,
         "update_ai_connection",
@@ -230,12 +234,12 @@ def test_authenticated_ai_reveal_and_history_routes(monkeypatch) -> None:
     monkeypatch.setattr(
         ai_connections_router.ai_connections_service,
         "reveal_ai_connection_secrets",
-        lambda _id: {"api_key": "synthetic-explicit-ai-key"},
+        lambda _id, *_args: {"api_key": "synthetic-explicit-ai-key"},
     )
     monkeypatch.setattr(
         ai_connections_router.ai_connections_service,
         "get_ai_connection_history",
-        lambda _id: [{
+        lambda _id, *_args: [{
             "id": 4,
             "connection_id": 12,
             "provider_name": "OPENAI",
@@ -276,33 +280,63 @@ def test_ai_reveal_requires_authentication(monkeypatch) -> None:
     assert response.status_code == 401
 
 
-def test_ai_agent_uses_only_enabled_provider_registry_credentials(monkeypatch) -> None:
-    monkeypatch.setattr(ai_agent.config, "reload_config", lambda: None)
-    monkeypatch.setattr(ai_agent.config, "DEFAULT_DATE_PRESET", "last_7d")
-    monkeypatch.setattr(ai_agent, "get_accounts", lambda **_kwargs: [])
-    monkeypatch.setattr(
-        ai_agent,
-        "load_ads_data",
-        lambda **_kwargs: {"campaigns": [], "ads": []},
-    )
-    monkeypatch.setenv("DEEPSEEK_API_KEY", "synthetic-env-deepseek-key")
-    monkeypatch.setattr(ai_agent, "get_provider_runtime_config", lambda _slug: None)
-
-    unavailable = ai_agent.chat("Summarize")
-    assert unavailable.metrics_used["external_llm_configured"] is False
-    assert unavailable.metrics_used["external_llm_error"] == {
-        "error_code": "CONFIG_ERR",
-        "message": "No enabled AI provider with an active API key is configured in MySQL.",
+def test_ai_agent_resolves_and_uses_deepseek_from_noyau(monkeypatch) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-workspace",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "base_url": "https://api.deepseek.com",
+        "headers": {
+            "Authorization": "Bearer synthetic-noyau-deepseek-key",
+            "Content-Type": "application/json",
+        },
+        "params": {},
+        "decrypted_vars": {
+            "DEEPSEEK_API_KEY": "synthetic-noyau-deepseek-key",
+            "AI_MODEL_NAME": "deepseek-chat",
+        },
+        "capabilities": ["ai_chat"],
     }
-
+    resolve = Mock(return_value=runtime)
+    monkeypatch.setattr(ai_agent, "resolve_provider_runtime", resolve)
     monkeypatch.setattr(
         ai_agent,
-        "get_provider_runtime_config",
-        lambda slug: (
-            {"DEEPSEEK_API_KEY": "synthetic-mysql-deepseek-key"}
-            if slug == "deepseek-ai"
-            else None
-        ),
+        "execute_external_call",
+        lambda _provider, _operation, action, **_kwargs: action(),
     )
-    configured = ai_agent.chat("Summarize")
-    assert configured.metrics_used["external_llm_configured"] is True
+    saved_messages = []
+
+    def create_message(provider_slug, model_name, role, content, status="SENT", error_detail=None):
+        saved = {
+            "id": len(saved_messages) + 1,
+            "provider_slug": provider_slug,
+            "model_name": model_name,
+            "role": role,
+            "content": content,
+            "status": status,
+            "error_detail": error_detail,
+        }
+        saved_messages.append(saved)
+        return saved
+
+    monkeypatch.setattr(ai_agent.ai_messages_repo, "create_message", create_message)
+    response = Mock()
+    response.raise_for_status = Mock()
+    response.json.return_value = {
+        "choices": [{"message": {"content": "DeepSeek reply"}}],
+    }
+    post = Mock(return_value=response)
+    monkeypatch.setattr(ai_agent.httpx, "post", post)
+
+    result = ai_agent.chat("Hello", owner_user_id=23, provider_id=41)
+
+    resolve.assert_called_once_with(23, "ai_chat", 41)
+    assert result.reply == "DeepSeek reply"
+    assert result.mode == "deepseek"
+    assert result.model == "deepseek-chat"
+    assert [row["role"] for row in saved_messages] == ["user", "assistant"]
+    assert post.call_args.args[0] == "https://api.deepseek.com/chat/completions"
+    assert post.call_args.kwargs["headers"]["Authorization"] == (
+        "Bearer synthetic-noyau-deepseek-key"
+    )
