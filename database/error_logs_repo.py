@@ -33,16 +33,26 @@ def list_service_errors(
     service_name: str | None = None,
     resolved: bool | None = None,
     limit: int = 100,
+    error_id: int | None = None,
 ) -> list[dict[str, Any]]:
     conditions = []
     parameters: list[Any] = []
+    if error_id is not None:
+        conditions.append("id = %s")
+        parameters.append(error_id)
     if service_name is not None:
         conditions.append("service_name = %s")
         parameters.append(service_name)
     if resolved is not None:
         conditions.append("resolved = %s")
         parameters.append(resolved)
-    query = "SELECT * FROM service_error_logs"
+    columns = (
+        "id, service_name, operation, error_type, error_message, severity, "
+        "request_id, created_at"
+        if error_id is not None
+        else "*"
+    )
+    query = f"SELECT {columns} FROM service_error_logs"
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
     query += " ORDER BY created_at DESC, id DESC LIMIT %s"

@@ -4,12 +4,14 @@ from datetime import datetime, timezone
 import re
 from unittest.mock import Mock
 
+import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.routers import ai_connections as ai_connections_router
-from backend.services import ai_agent
+from backend.services import ai_agent, ai_analyzer, error_diagnosis
 from backend.services.auth import require_auth
+from backend.services.capability_hub import CapabilityHubError
 from database import ai_connections_repo, crypto
 
 
@@ -340,3 +342,209 @@ def test_ai_agent_resolves_and_uses_deepseek_from_noyau(monkeypatch) -> None:
     assert post.call_args.kwargs["headers"]["Authorization"] == (
         "Bearer synthetic-noyau-deepseek-key"
     )
+
+
+def test_error_diagnosis_uses_owned_runtime_and_scrubs_log_secrets(monkeypatch) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-team",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "decrypted_vars": {"DEEPSEEK_API_KEY": "synthetic-provider-key"},
+    }
+    resolve = Mock(return_value=runtime)
+    send = Mock(return_value='{"cause":"A configuration issue","fix_steps":["Check settings"],"suggested_prompt":null}')
+    monkeypatch.setattr(error_diagnosis, "resolve_provider_runtime", resolve)
+    monkeypatch.setattr(error_diagnosis, "_send_runtime_chat", send)
+    monkeypatch.setattr(
+        error_diagnosis,
+        "execute_external_call",
+        lambda _provider, _operation, action: action(),
+    )
+
+    result = error_diagnosis.diagnose_service_error(
+        {
+            "service_name": "backend",
+            "operation": "request",
+            "error_type": "ServiceError",
+            "error_message": (
+                "Authorization: Bearer synthetic-log-secret "
+                "API_KEY=synthetic-key-value token=synthetic-token-value"
+            ),
+            "severity": "ERROR",
+            "request_id": "request-1",
+            "created_at": "2026-12-20T12:00:00",
+            "ignored_secret_field": "synthetic-extra-secret",
+        },
+        owner_user_id=23,
+        provider_id=41,
+    )
+
+    resolve.assert_called_once_with(23, "ai_chat", 41)
+    prompt_message = send.call_args.args[1]
+    assert "synthetic-log-secret" not in prompt_message
+    assert "synthetic-key-value" not in prompt_message
+    assert "synthetic-token-value" not in prompt_message
+    assert "synthetic-extra-secret" not in prompt_message
+    assert result == {
+        "provider_name": "DeepSeek",
+        "diagnosis": {
+            "cause": "A configuration issue",
+            "fix_steps": ["Check settings"],
+            "suggested_prompt": None,
+        },
+    }
+
+
+@pytest.mark.parametrize(
+    "scope",
+    ["meta_ads", "meta_breakdowns", "system_error", "whatsapp_thread", "orders"],
+)
+def test_ai_analysis_uses_deepseek_runtime_for_each_scope(monkeypatch, scope: str) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-team",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "decrypted_vars": {"DEEPSEEK_API_KEY": "synthetic-provider-key"},
+    }
+    resolve = Mock(return_value=runtime)
+    send = Mock(return_value=(
+        '{"summary":"Campaigns are stable.","whats_good":["Spend is 0."],'
+        '"whats_bad":[],"suggestions":["Review again tomorrow."]}'
+    ))
+    monkeypatch.setattr(ai_analyzer, "resolve_provider_runtime", resolve)
+    monkeypatch.setattr(ai_analyzer, "_send_runtime_chat", send)
+    monkeypatch.setattr(
+        ai_analyzer,
+        "execute_external_call",
+        lambda _provider, _operation, action: action(),
+    )
+
+    response = TestClient(app).post(
+        "/api/ai-agent/analyze",
+        json={
+            "scope": scope,
+            "title": "Analysis",
+            "data": {"spend": "0.00000001", "reach": 0},
+            "provider_id": 41,
+        },
+    )
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "scope": scope,
+        "provider_name": "DeepSeek",
+        "result": {
+            "summary": "Campaigns are stable.",
+            "whats_good": ["Spend is 0."],
+            "whats_bad": [],
+            "suggestions": ["Review again tomorrow."],
+        },
+        "raw_text": (
+            '{"summary":"Campaigns are stable.","whats_good":["Spend is 0."],'
+            '"whats_bad":[],"suggestions":["Review again tomorrow."]}'
+        ),
+    }
+    resolve.assert_called_once_with(1, "ai_chat", 41)
+    assert "deepseek" in send.call_args.args[0]["preset"]
+
+
+def test_ai_analysis_removes_secret_keys_and_values_before_provider_call(monkeypatch) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-team",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "decrypted_vars": {"DEEPSEEK_API_KEY": "synthetic-provider-key"},
+    }
+    send = Mock(return_value='{"summary":"Safe.","whats_good":[],"whats_bad":[],"suggestions":[]}')
+    monkeypatch.setattr(ai_analyzer, "resolve_provider_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(ai_analyzer, "_send_runtime_chat", send)
+    monkeypatch.setattr(
+        ai_analyzer,
+        "execute_external_call",
+        lambda _provider, _operation, action: action(),
+    )
+
+    response = TestClient(app).post(
+        "/api/ai-agent/analyze",
+        json={
+            "scope": "system_error",
+            "title": "System error",
+            "data": {
+                "error_message": "Authorization: Bearer synthetic-header-secret token=synthetic-token-secret",
+                "nested": {
+                    "api_key": "synthetic-api-key",
+                    "safe_metric": "0.00000001",
+                },
+                "access_token": "synthetic-access-secret",
+            },
+        },
+    )
+
+    assert response.status_code == 200
+    provider_prompt = send.call_args.args[1]
+    for secret in (
+        "synthetic-header-secret",
+        "synthetic-token-secret",
+        "synthetic-api-key",
+        "synthetic-access-secret",
+    ):
+        assert secret not in provider_prompt
+    assert '"api_key"' not in provider_prompt
+    assert '"access_token"' not in provider_prompt
+    assert "0.00000001" in provider_prompt
+
+
+def test_ai_analysis_returns_structured_capability_unavailable_error(monkeypatch) -> None:
+    def no_provider(*_args, **_kwargs):
+        raise CapabilityHubError(
+            "capability_unavailable",
+            "No enabled provider is available for ai_chat.",
+            capability="ai_chat",
+        )
+
+    monkeypatch.setattr(ai_analyzer, "resolve_provider_runtime", no_provider)
+
+    response = TestClient(app).post(
+        "/api/ai-agent/analyze",
+        json={"scope": "meta_ads", "title": "Campaign Analysis", "data": {}},
+    )
+
+    assert response.status_code == 503
+    assert response.json() == {
+        "error_code": "capability_unavailable",
+        "message": "No enabled provider is available for ai_chat.",
+    }
+
+
+def test_ai_analysis_preserves_plain_text_provider_response(monkeypatch) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-team",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "decrypted_vars": {"DEEPSEEK_API_KEY": "synthetic-provider-key"},
+    }
+    monkeypatch.setattr(ai_analyzer, "resolve_provider_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(ai_analyzer, "_send_runtime_chat", Mock(return_value="Plain-text insight."))
+    monkeypatch.setattr(
+        ai_analyzer,
+        "execute_external_call",
+        lambda _provider, _operation, action: action(),
+    )
+
+    response = TestClient(app).post(
+        "/api/ai-agent/analyze",
+        json={"scope": "orders", "title": "Orders", "data": {"count": 0}},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["result"] == {
+        "summary": "Plain-text insight.",
+        "whats_good": [],
+        "whats_bad": [],
+        "suggestions": [],
+    }
+    assert response.json()["raw_text"] == "Plain-text insight."

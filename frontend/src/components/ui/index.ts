@@ -1,5 +1,6 @@
 export { CollapsibleSection } from "./CollapsibleSection";
 export type { CollapsibleSectionProps } from "./CollapsibleSection";
+export { AskAIButton } from "./AskAIButton";
 export { CopyButton } from "./CopyButton";
 export type { CopyButtonProps } from "./CopyButton";
 export { DataCard } from "./DataCard";

@@ -83,6 +83,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.sectionActions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
   margin-bottom: 14px;
 }
 

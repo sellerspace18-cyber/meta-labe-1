@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { CopyButton, DataCard, DetailDrawer, EmptyState, Icon, PageHeading } from "@/components/ui";
+import { AskAIButton, CopyButton, DataCard, DetailDrawer, EmptyState, Icon, PageHeading } from "@/components/ui";
 import { metaHierarchyApi } from "./api";
 import styles from "./MetaHierarchyFeature.module.css";
 import type {
@@ -706,7 +706,50 @@ export function MetaHierarchyFeature() {
         <button type="button" className={styles.diagnosticLink} onClick={() => setLevel("diagnostics")}>View diagnostics <Icon name="arrow-right" /></button>
       </section>
 
-      <DataCard title="Your ad hierarchy" description="Follow the levels from business to individual ads. Performance and health are shown on every row." action={<button className={styles.exportButton} type="button" disabled={loading || displayRows.length === 0 || level === "diagnostics"} onClick={() => downloadCsv(displayRows, `meta-${level}.csv`)}><Icon name="download" /> Export CSV</button>}>
+      <DataCard title="Your ad hierarchy" description="Follow the levels from business to individual ads. Performance and health are shown on every row." action={<div className={styles.cardActions}>
+        <AskAIButton
+          scope="meta_ads"
+          title="Campaign Analysis"
+          data={{
+            environment,
+            level,
+            rows: displayRows.slice(0, 20).map((row) => ({
+              entity: recordName(row.entity),
+              entity_id: recordId(row.entity),
+              status: row.status,
+              performance: {
+                currency: row.metrics.currency,
+                spend: row.metrics.spend,
+                reach: row.metrics.reach,
+                impressions: row.metrics.impressions,
+                clicks: row.metrics.clicks,
+                messages: row.metrics.messages,
+                purchases: row.metrics.purchases,
+                ctr: row.metrics.ctr,
+                cpc: row.metrics.cpc,
+                cpm: row.metrics.cpm,
+                cost_per_result: row.metrics.costPerResult,
+              },
+              source_records: rowPerformance(row.entity, level, data.performance)
+                .slice(0, 5)
+                .map((item) => ({
+                  date_start: item.date_start,
+                  date_stop: item.date_stop,
+                  currency: item.currency,
+                  spend: item.spend,
+                  reach: item.reach,
+                  impressions: item.impressions,
+                  clicks: item.clicks,
+                  messaging_conversations_started: item.messaging_conversations_started,
+                  purchases: item.purchases,
+                  link_clicks: item.link_clicks,
+                  leads: item.leads,
+                })),
+            })),
+          }}
+        />
+        <button className={styles.exportButton} type="button" disabled={loading || displayRows.length === 0 || level === "diagnostics"} onClick={() => downloadCsv(displayRows, `meta-${level}.csv`)}><Icon name="download" /> Export CSV</button>
+      </div>}>
         <nav className={styles.levelPath} aria-label="Hierarchy levels">
           {LEVELS.map((item, index) => (
             <span className={styles.pathItem} key={item.key}>

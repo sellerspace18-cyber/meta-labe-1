@@ -112,6 +112,12 @@
   gap: 14px;
 }
 
+.panelActions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .panelHeading h2 {
   margin: 0;
   color: #2f2b3d;

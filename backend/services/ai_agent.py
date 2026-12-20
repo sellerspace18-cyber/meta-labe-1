@@ -22,6 +22,8 @@ def _send_runtime_chat(
     runtime: dict[str, Any],
     message: str,
     model: str,
+    *,
+    system_prompt: str | None = None,
 ) -> str:
     preset = str(runtime["preset"])
     base_url = str(runtime["base_url"]).rstrip("/")
@@ -31,16 +33,26 @@ def _send_runtime_chat(
         payload = {
             "model": model,
             "max_tokens": 1024,
+            **({"system": system_prompt} if system_prompt else {}),
             "messages": [{"role": "user", "content": message}],
         }
     elif preset == "google-gemini":
         url = f"{base_url}/models/{quote(model, safe='')}:generateContent"
-        payload = {"contents": [{"role": "user", "parts": [{"text": message}]}]}
+        payload = {
+            **(
+                {"systemInstruction": {"parts": [{"text": system_prompt}]}}
+                if system_prompt else {}
+            ),
+            "contents": [{"role": "user", "parts": [{"text": message}]}],
+        }
     else:
         url = f"{base_url}/chat/completions"
         payload = {
             "model": model,
-            "messages": [{"role": "user", "content": message}],
+            "messages": [
+                *([{"role": "system", "content": system_prompt}] if system_prompt else []),
+                {"role": "user", "content": message},
+            ],
             "temperature": 0.3,
         }
     try:

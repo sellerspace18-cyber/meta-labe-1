@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react";
 
-import { CopyButton, DetailDrawer, EmptyState, Icon, Modal, PageHeader } from "@/components/ui";
+import { AskAIButton, CopyButton, DetailDrawer, EmptyState, Icon, Modal, PageHeader } from "@/components/ui";
 import { ApiError } from "@/services/api";
 import { metaHierarchyApi } from "./api";
 import styles from "./MetaBreakdownsFeature.module.css";
@@ -263,7 +263,32 @@ export function MetaBreakdownsFeature() {
       <section className={styles.panel}>
         <div className={styles.panelHeading}>
           <div><h2>Insight breakdowns</h2><p>Filter and export stored rows; reading this view does not contact Meta.</p></div>
-          <button className={styles.exportButton} type="button" onClick={() => exportCsv(rows, group)} disabled={!hasLoaded || rows.length === 0}><Icon name="file-export" /> Export CSV</button>
+          <div className={styles.panelActions}>
+            <AskAIButton
+              scope="meta_breakdowns"
+              title={`${GROUPS.find((item) => item.value === group)?.label ?? "Meta"} Breakdown`}
+              data={{
+                environment,
+                breakdown_group: group,
+                entity: selected?.label ?? "All stored entities",
+                date_start: dateStart || null,
+                date_stop: dateStop || null,
+                rows: rows.slice(0, 12).map((row) => ({
+                  breakdown_group: row.breakdown_group,
+                  dimension_key: row.dimension_key,
+                  currency: row.currency,
+                  spend: row.spend,
+                  impressions: row.impressions,
+                  reach: row.reach,
+                  clicks: row.clicks,
+                  ctr: row.ctr,
+                  cpc: row.cpc,
+                  cpm: row.cpm,
+                })),
+              }}
+            />
+            <button className={styles.exportButton} type="button" onClick={() => exportCsv(rows, group)} disabled={!hasLoaded || rows.length === 0}><Icon name="file-export" /> Export CSV</button>
+          </div>
         </div>
         <div className={styles.tabs} role="tablist" aria-label="Breakdown groups">
           {GROUPS.map((item) => <button className={styles.tab} type="button" role="tab" aria-selected={item.value === group} key={item.value} onClick={() => { setGroup(item.value); setRows([]); setHasLoaded(false); }}>{item.label}</button>)}

@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { baseRequest } from "@/services/api";
-import { DetailDrawer, EmptyState, ErrorMessage, Icon, LoadingSkeleton, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
+import { AskAIButton, DetailDrawer, EmptyState, ErrorMessage, Icon, LoadingSkeleton, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
 
 interface SystemHealth {
   status: string;
@@ -155,7 +155,22 @@ export function SystemHealthFeature() {
                     <td><span className={`status-tag ${item.severity.toLowerCase() === "critical" ? "status-failed" : "status-warning"}`}><Icon name={item.severity.toLowerCase() === "critical" ? "circle-exclamation" : "triangle-exclamation"} /> {item.severity}</span></td>
                     <td>{errorCounts[item.service_name] ?? "—"}</td>
                     <td>{item.created_at ? new Date(item.created_at).toLocaleString() : "—"}</td>
-                    <td><button className="text-button" type="button" onClick={() => setSelectedError(item)}><Icon name="arrow-up-right-from-square" /> Inspect</button></td>
+                    <td>
+                      <button className="text-button" type="button" onClick={() => setSelectedError(item)}><Icon name="arrow-up-right-from-square" /> Inspect</button>
+                      <AskAIButton
+                        scope="system_error"
+                        title={`Explain error · ${item.service_name}`}
+                        buttonLabel="Explain with AI"
+                        data={{
+                          service_name: item.service_name,
+                          operation: item.operation,
+                          error_type: item.error_type,
+                          error_message: item.error_message,
+                          severity: item.severity,
+                          created_at: item.created_at,
+                        }}
+                      />
+                    </td>
                   </tr>
                 ))}
               </tbody>

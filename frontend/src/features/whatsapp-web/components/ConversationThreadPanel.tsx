@@ -3,7 +3,7 @@
 import Image from "next/image";
 import { useRef, useState, type FormEvent } from "react";
 
-import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, Icon, Panel } from "@/components/ui";
+import { AskAIButton, CollapsibleSection, CopyButton, DetailDrawer, EmptyState, Icon, Panel } from "@/components/ui";
 import { whatsappMediaUrl } from "../api";
 import styles from "../WhatsAppWebFeature.module.css";
 import type {
@@ -179,7 +179,28 @@ export function ConversationThreadPanel({
   return (
     <Panel
       title={`Conversation · ${sessionId || "Select a session"}`}
-      action={customer ? <span className="panel-kicker">SESSION-ISOLATED THREAD</span> : undefined}
+      action={customer ? (
+        <div className={styles.headerActions}>
+          <span className="panel-kicker">SESSION-ISOLATED THREAD</span>
+          <AskAIButton
+            scope="whatsapp_thread"
+            title="Conversation Summary"
+            questionPlaceholder="Ask about intent or a possible reply (never sent)"
+            data={{
+              customer_context: {
+                product: customer.last_product,
+                intent: customer.last_intent,
+                tone: customer.last_tone,
+              },
+              recent_messages: messages.slice(-20).map((message) => ({
+                direction: message.direction,
+                timestamp: message.message_timestamp,
+                text: message.text.slice(0, 800),
+              })),
+            }}
+          />
+        </div>
+      ) : undefined}
     >
       {!customer ? (
         <EmptyState>Select a customer profile to load its conversation.</EmptyState>

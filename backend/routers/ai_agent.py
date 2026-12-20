@@ -3,8 +3,11 @@
 from typing import Any
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import JSONResponse
 
 from backend.schemas import (
+    AIAnalysisRequest,
+    AIAnalysisResponse,
     AIChatMessage,
     AIChatMessageListResponse,
     AIChatMessageUpdate,
@@ -13,6 +16,7 @@ from backend.schemas import (
 )
 from backend.services.auth import require_auth, resolve_workspace_owner_id
 from backend.services.ai_agent import AIAgentProviderError, chat
+from backend.services.ai_analyzer import analyze
 from backend.services.capability_hub import CapabilityHubError
 from database import ai_messages_repo
 
@@ -51,6 +55,32 @@ def ai_agent_chat(
             status_code=502,
             detail={"error_code": "META_API_ERR", "message": str(error)},
         ) from error
+
+
+@router.post("/ai-agent/analyze", response_model=AIAnalysisResponse)
+def ai_agent_analyze(
+    request: AIAnalysisRequest,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> AIAnalysisResponse | JSONResponse:
+    try:
+        return AIAnalysisResponse(**analyze(
+            scope=request.scope,
+            title=request.title,
+            data=request.data,
+            question=request.question,
+            owner_user_id=workspace_owner_id,
+            provider_id=request.provider_id,
+        ))
+    except CapabilityHubError as error:
+        return JSONResponse(
+            status_code=503,
+            content={"error_code": error.error_code, "message": str(error)},
+        )
+    except AIAgentProviderError as error:
+        return JSONResponse(
+            status_code=502,
+            content={"error_code": "META_API_ERR", "message": str(error)},
+        )
 
 
 @router.get("/ai-agent/messages", response_model=AIChatMessageListResponse)

@@ -4,7 +4,7 @@ import Link from "next/link";
 import { createPortal } from "react-dom";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 
-import { CopyButton, DetailDrawer, EmptyState, Icon, PageHeader } from "@/components/ui";
+import { AskAIButton, CopyButton, DetailDrawer, EmptyState, Icon, PageHeader } from "@/components/ui";
 import { providersApi } from "@/features/ads-configuration/api";
 import type { Provider } from "@/features/ads-configuration/types";
 import { ApiError } from "@/services/api";
@@ -119,6 +119,34 @@ function treeEntries(tree: MetaTreeResponse | null): TreeEntry[] {
     .filter((page) => !nestedPageIds.has(nodeId(page, "page")))
     .forEach((page) => entries.push({ node: page, type: "page", children: [] }));
   return entries;
+}
+
+function compactTreeSnapshot(tree: MetaTreeResponse | null) {
+  const entities: Array<Record<string, unknown>> = [];
+  const metricFields = ["currency", "spend", "impressions", "reach", "clicks", "ctr", "cpc", "cpm"];
+  const visit = (entry: TreeEntry) => {
+    if (entities.length >= 30) return;
+    const node = entry.node;
+    const metrics = Object.fromEntries(
+      metricFields
+        .filter((field) => Object.prototype.hasOwnProperty.call(node, field))
+        .map((field) => [field, node[field]]),
+    );
+    entities.push({
+      type: entry.type,
+      name: nodeName(node, entry.type),
+      id: nodeId(node, entry.type),
+      status: node.status ?? null,
+      metrics,
+    });
+    entry.children.forEach(visit);
+  };
+  treeEntries(tree).forEach(visit);
+  return {
+    environment: tree?.environment ?? null,
+    entity_count: entities.length,
+    entities,
+  };
 }
 
 function displayValue(value: unknown): string {
@@ -512,7 +540,14 @@ export function MetaTreeFeature() {
             <h2>Stored hierarchy</h2>
             <p>Expand a branch to inspect its children. Extraction is always a separate, confirmed action.</p>
           </div>
-          <span className={styles.count}>{businessCount} {businessCount === 1 ? "business" : "businesses"}</span>
+          <div className={styles.sectionActions}>
+            <span className={styles.count}>{businessCount} {businessCount === 1 ? "business" : "businesses"}</span>
+            <AskAIButton
+              scope="meta_ads"
+              title="Meta Tree Analysis"
+              data={compactTreeSnapshot(tree)}
+            />
+          </div>
         </div>
         {tree?.environment !== environment ? <EmptyState>{treeError ? "The stored tree is unavailable for this environment." : "Loading stored tree…"}</EmptyState> : treeLoading && !tree ? <EmptyState>Loading stored tree…</EmptyState> : showFirstRun ? (
           <FirstRunGuide onExtract={openExtractionModal} />
