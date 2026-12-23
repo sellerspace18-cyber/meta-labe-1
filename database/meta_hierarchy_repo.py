@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
+from uuid import uuid4
 
 from database.database import fetch_all, run_query, run_transaction, upsert_rows
 
@@ -87,6 +88,539 @@ _IDENTIFIERS = {
     ),
     "meta_extracted_nodes": ("node_type", "node_id"),
 }
+
+LOCAL_NODE_SPECS: dict[str, dict[str, str | None]] = {
+    "business": {
+        "table": "meta_businesses",
+        "id_field": "business_id",
+        "parent_type": None,
+        "parent_field": None,
+    },
+    "ad_account": {
+        "table": "meta_ad_accounts",
+        "id_field": "ad_account_id",
+        "parent_type": "business",
+        "parent_field": "business_id",
+    },
+    "campaign": {
+        "table": "meta_campaigns",
+        "id_field": "campaign_id",
+        "parent_type": "ad_account",
+        "parent_field": "ad_account_id",
+    },
+    "adset": {
+        "table": "meta_adsets",
+        "id_field": "adset_id",
+        "parent_type": "campaign",
+        "parent_field": "campaign_id",
+    },
+    "ad": {
+        "table": "meta_ads",
+        "id_field": "ad_id",
+        "parent_type": "adset",
+        "parent_field": "adset_id",
+    },
+}
+_LOCAL_NODE_FIELDS: dict[str, dict[str, str]] = {
+    "business": {"name": "name", "status": "status"},
+    "ad_account": {
+        "name": "name",
+        "currency": "currency",
+        "status": "account_status",
+    },
+    "campaign": {
+        "name": "name",
+        "objective": "objective",
+        "status": "status",
+        "effective_status": "effective_status",
+        "daily_budget": "daily_budget",
+        "lifetime_budget": "lifetime_budget",
+    },
+    "adset": {
+        "name": "name",
+        "status": "status",
+        "effective_status": "effective_status",
+        "daily_budget": "daily_budget",
+        "lifetime_budget": "lifetime_budget",
+    },
+    "ad": {
+        "name": "name",
+        "status": "status",
+        "effective_status": "effective_status",
+    },
+}
+_LOCAL_CHILDREN: dict[str, tuple[str, str]] = {
+    "business": ("ad_account", "business_id"),
+    "ad_account": ("campaign", "ad_account_id"),
+    "campaign": ("adset", "campaign_id"),
+    "adset": ("ad", "adset_id"),
+}
+_LOCAL_DELETE_ORDER = ("ad", "adset", "campaign", "ad_account", "business")
+
+
+class MetaHierarchyNodeNotFoundError(LookupError):
+    """Raised when a node or its parent is outside the requested workspace."""
+
+
+def _local_spec(node_type: str) -> dict[str, str | None]:
+    try:
+        return LOCAL_NODE_SPECS[node_type]
+    except KeyError as error:
+        raise ValueError("Unsupported local Meta hierarchy node type.") from error
+
+
+def _select_local_node(
+    cursor: Any,
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    *,
+    lock: bool = False,
+) -> dict[str, Any] | None:
+    spec = _local_spec(node_type)
+    suffix = " FOR UPDATE" if lock else ""
+    cursor.execute(
+        f"SELECT * FROM `{spec['table']}` "
+        f"WHERE `owner_user_id` = %s AND `environment` = %s "
+        f"AND `{spec['id_field']}` = %s{suffix}",
+        (owner_user_id, _validate_environment(environment), node_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    decoded = _decode_rows([dict(row)])
+    return decoded[0]
+
+
+def _select_local_children(
+    cursor: Any,
+    parent_type: str,
+    parent_id: str,
+    environment: str,
+    owner_user_id: int,
+    *,
+    lock: bool = False,
+) -> list[dict[str, Any]]:
+    child_type, parent_field = _LOCAL_CHILDREN[parent_type]
+    spec = _local_spec(child_type)
+    suffix = " FOR UPDATE" if lock else ""
+    cursor.execute(
+        f"SELECT * FROM `{spec['table']}` "
+        f"WHERE `owner_user_id` = %s AND `environment` = %s "
+        f"AND `{parent_field}` = %s{suffix}",
+        (owner_user_id, _validate_environment(environment), parent_id),
+    )
+    return _decode_rows([dict(row) for row in cursor.fetchall()])
+
+
+def _validated_budget(value: Any, field: str) -> Decimal | None:
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        raise ValueError(f"{field} must be a non-negative decimal or null.")
+    try:
+        amount = Decimal(str(value))
+    except (InvalidOperation, ValueError) as error:
+        raise ValueError(
+            f"{field} must be a non-negative decimal or null."
+        ) from error
+    if (
+        not amount.is_finite()
+        or amount < 0
+        or amount >= Decimal("1000000000000")
+        or amount.scaleb(8) != amount.scaleb(8).to_integral_value()
+    ):
+        raise ValueError(f"{field} cannot be stored exactly as DECIMAL(20,8).")
+    return amount
+
+
+def _normalize_local_fields(
+    node_type: str,
+    fields: dict[str, Any],
+    *,
+    require_name: bool = False,
+) -> dict[str, Any]:
+    allowed = _LOCAL_NODE_FIELDS[node_type]
+    if not fields.keys() <= allowed.keys():
+        raise ValueError("One or more fields are not editable for this node type.")
+    normalized: dict[str, Any] = {}
+    for field, value in fields.items():
+        if field in {"name", "currency"}:
+            if value is None:
+                raise ValueError(f"{field} cannot be null.")
+            text = str(value).strip()
+            if not text:
+                raise ValueError(f"{field} cannot be empty.")
+            maximum = 8 if field == "currency" else 255
+            if len(text) > maximum:
+                raise ValueError(f"{field} exceeds its maximum length.")
+            normalized[allowed[field]] = text.upper() if field == "currency" else text
+        elif field in {"daily_budget", "lifetime_budget"}:
+            normalized[allowed[field]] = _validated_budget(value, field)
+        else:
+            if value is not None and len(str(value)) > 64:
+                raise ValueError(f"{field} exceeds its maximum length.")
+            normalized[allowed[field]] = value
+    if require_name and not normalized.get("name"):
+        raise ValueError("name is required.")
+    if node_type == "ad_account" and require_name and not normalized.get("currency"):
+        raise ValueError("currency is required for an ad_account.")
+    return normalized
+
+
+def _insert_local_row(
+    cursor: Any,
+    node_type: str,
+    row: dict[str, Any],
+) -> None:
+    spec = _local_spec(node_type)
+    columns = list(row)
+    cursor.execute(
+        f"INSERT INTO `{spec['table']}` "
+        f"({', '.join(f'`{column}`' for column in columns)}) "
+        f"VALUES ({', '.join(['%s'] * len(columns))})",
+        tuple(
+            json.dumps(row[column], separators=(",", ":"))
+            if isinstance(row[column], (dict, list))
+            else row[column]
+            for column in columns
+        ),
+    )
+
+
+def _new_local_row(
+    node_type: str,
+    owner_user_id: int,
+    environment: str,
+    fields: dict[str, Any],
+    parent: dict[str, Any] | None,
+) -> dict[str, Any]:
+    spec = _local_spec(node_type)
+    normalized = _normalize_local_fields(
+        node_type,
+        fields,
+        require_name=True,
+    )
+    if node_type == "business":
+        if parent is not None:
+            raise ValueError("A business node cannot have a parent.")
+    elif parent is None:
+        raise MetaHierarchyNodeNotFoundError("A valid parent node is required.")
+    row: dict[str, Any] = {
+        "owner_user_id": owner_user_id,
+        "environment": _validate_environment(environment),
+        str(spec["id_field"]): f"local_{node_type}_{uuid4().hex[:8]}",
+        **normalized,
+        "raw_json": {"local_crud": True},
+        "synced_at": _now(),
+    }
+    if parent is not None:
+        row[str(spec["parent_field"])] = parent[str(_local_spec(str(spec["parent_type"]))["id_field"])]
+        if node_type == "campaign":
+            row["business_id"] = parent["business_id"]
+        elif node_type == "adset":
+            row["ad_account_id"] = parent["ad_account_id"]
+            row["business_id"] = parent["business_id"]
+        elif node_type == "ad":
+            row["campaign_id"] = parent["campaign_id"]
+            row["ad_account_id"] = parent["ad_account_id"]
+            row["business_id"] = parent["business_id"]
+    return row
+
+
+def get_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+) -> dict[str, Any] | None:
+    spec = _local_spec(node_type)
+    rows = fetch_all(
+        str(spec["table"]),
+        {
+            "owner_user_id": owner_user_id,
+            "environment": _validate_environment(environment),
+            str(spec["id_field"]): node_id,
+        },
+    )
+    decoded = _decode_rows(rows)
+    return decoded[0] if decoded else None
+
+
+def create_local_node(
+    node_type: str,
+    environment: str,
+    owner_user_id: int,
+    parent_id: str | None,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    spec = _local_spec(node_type)
+
+    def operation(cursor: Any) -> dict[str, Any]:
+        parent = None
+        if spec["parent_type"] is None:
+            if parent_id is not None:
+                raise ValueError("A business node cannot have a parent.")
+        else:
+            if not parent_id:
+                raise ValueError("parent_id is required for this node type.")
+            parent_spec = _local_spec(str(spec["parent_type"]))
+            parent = _select_local_node(
+                cursor,
+                str(spec["parent_type"]),
+                parent_id,
+                environment,
+                owner_user_id,
+                lock=True,
+            )
+            if parent is None:
+                raise MetaHierarchyNodeNotFoundError(
+                    "The parent node was not found in this workspace."
+                )
+            if parent_spec["id_field"] is None:
+                raise ValueError("The parent type is not valid.")
+        row = _new_local_row(
+            node_type,
+            owner_user_id,
+            environment,
+            fields,
+            parent,
+        )
+        _insert_local_row(cursor, node_type, row)
+        return row
+
+    return run_transaction(operation)
+
+
+def update_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    fields: dict[str, Any],
+) -> dict[str, Any] | None:
+    def operation(cursor: Any) -> dict[str, Any] | None:
+        current = _select_local_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        if current is None:
+            return None
+        changes = _normalize_local_fields(node_type, fields)
+        if not changes:
+            raise ValueError("At least one editable field is required.")
+        changes["synced_at"] = _now()
+        spec = _local_spec(node_type)
+        assignments = ", ".join(f"`{field}` = %s" for field in changes)
+        cursor.execute(
+            f"UPDATE `{spec['table']}` SET {assignments} "
+            f"WHERE `owner_user_id` = %s AND `environment` = %s "
+            f"AND `{spec['id_field']}` = %s",
+            (
+                *(
+                    json.dumps(value, separators=(",", ":"))
+                    if isinstance(value, (dict, list))
+                    else value
+                    for value in changes.values()
+                ),
+                owner_user_id,
+                _validate_environment(environment),
+                node_id,
+            ),
+        )
+        return _select_local_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+        )
+
+    return run_transaction(operation)
+
+
+def _copyable_fields(node_type: str, source: dict[str, Any]) -> dict[str, Any]:
+    fields: dict[str, Any] = {}
+    for api_field, db_field in _LOCAL_NODE_FIELDS[node_type].items():
+        if db_field in source:
+            fields[api_field] = source[db_field]
+    return fields
+
+
+def _clone_subtree(
+    cursor: Any,
+    node_type: str,
+    source: dict[str, Any],
+    new_parent: dict[str, Any] | None,
+    environment: str,
+    owner_user_id: int,
+    counts: dict[str, int],
+) -> dict[str, Any]:
+    fields = _copyable_fields(node_type, source)
+    original_name = fields.get("name") or node_type.replace("_", " ").title()
+    fields["name"] = f"{original_name} (Copy)"
+    if "status" in _LOCAL_NODE_FIELDS[node_type]:
+        fields["status"] = "PAUSED"
+    cloned = _new_local_row(
+        node_type,
+        owner_user_id,
+        environment,
+        fields,
+        new_parent,
+    )
+    _insert_local_row(cursor, node_type, cloned)
+    counts[node_type] += 1
+    child_definition = _LOCAL_CHILDREN.get(node_type)
+    if child_definition is None:
+        return cloned
+    child_type, _ = child_definition
+    for child in _select_local_children(
+        cursor,
+        node_type,
+        str(source[str(_local_spec(node_type)["id_field"])]),
+        environment,
+        owner_user_id,
+        lock=True,
+    ):
+        _clone_subtree(
+            cursor,
+            child_type,
+            child,
+            cloned,
+            environment,
+            owner_user_id,
+            counts,
+        )
+    return cloned
+
+
+def duplicate_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    include_children: bool = True,
+) -> tuple[dict[str, Any] | None, dict[str, int]]:
+    def operation(cursor: Any) -> tuple[dict[str, Any] | None, dict[str, int]]:
+        source = _select_local_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        counts = {key: 0 for key in LOCAL_NODE_SPECS}
+        if source is None:
+            return None, counts
+        parent_type = _local_spec(node_type)["parent_type"]
+        parent = None
+        if parent_type is not None:
+            parent_id = source.get(str(_local_spec(node_type)["parent_field"]))
+            parent = _select_local_node(
+                cursor,
+                str(parent_type),
+                str(parent_id),
+                environment,
+                owner_user_id,
+                lock=True,
+            )
+            if parent is None:
+                raise MetaHierarchyNodeNotFoundError(
+                    "The parent node was not found in this workspace."
+                )
+        if include_children:
+            cloned = _clone_subtree(
+                cursor,
+                node_type,
+                source,
+                parent,
+                environment,
+                owner_user_id,
+                counts,
+            )
+        else:
+            fields = _copyable_fields(node_type, source)
+            fields["name"] = f"{fields.get('name') or node_type} (Copy)"
+            if "status" in _LOCAL_NODE_FIELDS[node_type]:
+                fields["status"] = "PAUSED"
+            cloned = _new_local_row(
+                node_type,
+                owner_user_id,
+                environment,
+                fields,
+                parent,
+            )
+            _insert_local_row(cursor, node_type, cloned)
+            counts[node_type] = 1
+        return cloned, counts
+
+    return run_transaction(operation)
+
+
+def delete_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+) -> dict[str, int] | None:
+    def operation(cursor: Any) -> dict[str, int] | None:
+        root = _select_local_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        if root is None:
+            return None
+        selected: dict[str, list[dict[str, Any]]] = {
+            key: [] for key in LOCAL_NODE_SPECS
+        }
+
+        def collect(current_type: str, current: dict[str, Any]) -> None:
+            selected[current_type].append(current)
+            if current_type not in _LOCAL_CHILDREN:
+                return
+            current_id = str(current[str(_local_spec(current_type)["id_field"])])
+            for child in _select_local_children(
+                cursor,
+                current_type,
+                current_id,
+                environment,
+                owner_user_id,
+                lock=True,
+            ):
+                collect(_LOCAL_CHILDREN[current_type][0], child)
+
+        collect(node_type, root)
+        counts = {key: 0 for key in LOCAL_NODE_SPECS}
+        for current_type in _LOCAL_DELETE_ORDER:
+            rows = selected[current_type]
+            if not rows:
+                continue
+            spec = _local_spec(current_type)
+            ids = [
+                row[str(spec["id_field"])]
+                for row in rows
+            ]
+            placeholders = ", ".join(["%s"] * len(ids))
+            cursor.execute(
+                f"DELETE FROM `{spec['table']}` "
+                f"WHERE `owner_user_id` = %s AND `environment` = %s "
+                f"AND `{spec['id_field']}` IN ({placeholders})",
+                (owner_user_id, _validate_environment(environment), *ids),
+            )
+            counts[current_type] = int(cursor.rowcount)
+        return counts
+
+    return run_transaction(operation)
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 

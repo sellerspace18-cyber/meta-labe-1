@@ -34,7 +34,7 @@ async function copyText(value: string): Promise<void> {
   if (!copied) throw new Error("Clipboard access is unavailable.");
 }
 
-export function CopyButton({ value, className = "", stopPropagation = false }: CopyButtonProps) {
+export function CopyButton({ value, label = "Copy", className = "", stopPropagation = false }: CopyButtonProps) {
   const [copied, setCopied] = useState(false);
   const { error } = useToast();
 
@@ -56,8 +56,8 @@ export function CopyButton({ value, className = "", stopPropagation = false }: C
         if (stopPropagation) event.stopPropagation();
         void handleCopy();
       }}
-      aria-label="Copy"
-      title="Copy"
+      aria-label={label}
+      title={label}
     >
       <Icon name={copied ? "check" : "copy"} type={copied ? "solid" : "regular"} className={copied ? "copy-button-success" : ""} />
     </button>

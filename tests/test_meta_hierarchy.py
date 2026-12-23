@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 
 from backend.main import app
 from backend.routers import meta_hierarchy as hierarchy_router
-from backend.services import meta_demo_seeder, meta_hierarchy
+from backend.services import meta_demo_seeder, meta_hierarchy, meta_tree_extractor
 from backend.services.auth import require_auth
 from database import meta_hierarchy_repo
 from database.schema import TABLES
@@ -398,3 +398,50 @@ def test_demo_reset_deletes_only_demo_environment(monkeypatch: pytest.MonkeyPatc
     assert len(statements) == 7
     assert all("WHERE `environment` = %s" in query for query, _ in statements)
     assert all(parameters == ("demo",) for _, parameters in statements)
+
+
+def test_stored_tree_includes_accounts_without_matching_business(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(meta_hierarchy_repo, "list_businesses", lambda *_args: [])
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_ad_accounts",
+        lambda *_args: [{
+            "ad_account_id": "act_direct",
+            "business_id": "missing-business",
+            "name": "Direct Account",
+        }],
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_campaigns",
+        lambda *_args, **_kwargs: [{
+            "campaign_id": "campaign-direct",
+            "ad_account_id": "act_direct",
+            "name": "Direct Campaign",
+        }],
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_adsets",
+        lambda *_args, **_kwargs: [{
+            "adset_id": "adset-direct",
+            "campaign_id": "campaign-direct",
+        }],
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "list_ads", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(meta_hierarchy_repo, "list_pages", lambda *_args: [])
+
+    tree = meta_tree_extractor.get_stored_meta_tree(owner_user_id=7)
+
+    group = next(
+        business for business in tree["businesses"]
+        if business.get("id") == "unassigned_accounts"
+    )
+    account = group["ad_accounts"][0]
+    campaign = account["campaigns"][0]
+    assert group["name"] == "Direct / Unassigned Ad Accounts"
+    assert account["ad_account_id"] == "act_direct"
+    assert campaign["campaign_id"] == "campaign-direct"
+    assert campaign["adsets"][0]["adset_id"] == "adset-direct"

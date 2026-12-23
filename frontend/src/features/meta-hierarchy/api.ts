@@ -5,12 +5,16 @@ import type {
   MetaBreakdownExtractionResponse,
   MetaBreakdownGroup,
   MetaBreakdownRow,
+  MetaCrudNodeType,
   MetaDiagnosticsResponse,
   MetaEnvironment,
   MetaEntityLevel,
   MetaExtractionResponse,
   MetaHierarchyFilters,
   MetaHierarchySyncResponse,
+  MetaLocalNodeDeleteResponse,
+  MetaLocalNodeFields,
+  MetaLocalNodeResponse,
   MetaNodeType,
   MetaPerformanceRow,
   MetaRequirementsResponse,
@@ -181,5 +185,45 @@ export const metaHierarchyApi = {
       method: "POST",
       body: JSON.stringify({ environment }),
     }),
+  createLocalNode: (
+    nodeType: MetaCrudNodeType,
+    values: MetaLocalNodeFields & { environment: MetaEnvironment },
+  ) =>
+    baseRequest<MetaLocalNodeResponse>(
+      `/api/meta-hierarchy/nodes/${encodeURIComponent(nodeType)}`,
+      { method: "POST", body: JSON.stringify(values) },
+    ),
+  updateLocalNode: (
+    nodeType: MetaCrudNodeType,
+    nodeId: string,
+    environment: MetaEnvironment,
+    values: MetaLocalNodeFields,
+  ) =>
+    baseRequest<MetaLocalNodeResponse>(
+      `/api/meta-hierarchy/nodes/${encodeURIComponent(nodeType)}/${encodeURIComponent(nodeId)}${queryString({ environment })}`,
+      { method: "PATCH", body: JSON.stringify(values) },
+    ),
+  duplicateLocalNode: (
+    nodeType: MetaCrudNodeType,
+    nodeId: string,
+    environment: MetaEnvironment,
+    includeChildren: boolean,
+  ) =>
+    baseRequest<MetaLocalNodeResponse>(
+      `/api/meta-hierarchy/nodes/${encodeURIComponent(nodeType)}/${encodeURIComponent(nodeId)}/duplicate${queryString({ environment })}`,
+      {
+        method: "POST",
+        body: JSON.stringify({ include_children: includeChildren }),
+      },
+    ),
+  deleteLocalNode: (
+    nodeType: MetaCrudNodeType,
+    nodeId: string,
+    environment: MetaEnvironment,
+  ) =>
+    baseRequest<MetaLocalNodeDeleteResponse>(
+      `/api/meta-hierarchy/nodes/${encodeURIComponent(nodeType)}/${encodeURIComponent(nodeId)}${queryString({ environment })}`,
+      { method: "DELETE" },
+    ),
 };
 

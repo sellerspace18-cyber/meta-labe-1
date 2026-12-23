@@ -15,6 +15,8 @@ import type {
 
 interface ConversationThreadPanelProps {
   sessionId: string;
+  sessionLabel: string;
+  sessionColor: string;
   customer: WhatsAppCustomer | null;
   thread: WhatsAppThreadResponse | null;
   canSend: boolean;
@@ -48,10 +50,16 @@ function analysisTags(message: WhatsAppMessage) {
 }
 
 function linkedText(text: string) {
-  return text.split(/(https?:\/\/[^\s<]+)/g).map((part, index) => {
-    if (/^https?:\/\//i.test(part)) {
+  return text.split(/(https?:\/\/[^\s<>"']+)/gi).map((part, index) => {
+    let safeUrl: URL | null = null;
+    try {
+      safeUrl = new URL(part);
+    } catch {
+      safeUrl = null;
+    }
+    if (safeUrl && (safeUrl.protocol === "http:" || safeUrl.protocol === "https:")) {
       return (
-        <a href={part} key={`${index}-${part}`} target="_blank" rel="noopener noreferrer">
+        <a href={safeUrl.href} key={`${index}-${part}`} target="_blank" rel="noopener noreferrer">
           {part}
         </a>
       );
@@ -88,6 +96,8 @@ async function compressImage(file: File): Promise<File> {
 
 export function ConversationThreadPanel({
   sessionId,
+  sessionLabel,
+  sessionColor,
   customer,
   thread,
   canSend,
@@ -178,7 +188,7 @@ export function ConversationThreadPanel({
 
   return (
     <Panel
-      title={`Conversation · ${sessionId || "Select a session"}`}
+      title={`Conversation · ${sessionLabel || sessionId || "Select a session"}`}
       action={customer ? (
         <div className={styles.headerActions}>
           <span className="panel-kicker">SESSION-ISOLATED THREAD</span>
@@ -203,12 +213,20 @@ export function ConversationThreadPanel({
       ) : undefined}
     >
       {!customer ? (
-        <EmptyState>Select a customer profile to load its conversation.</EmptyState>
+        <EmptyState>
+          {!sessionId
+            ? "Select a WhatsApp number and customer to open a conversation."
+            : "Select a customer profile to load its conversation."}
+        </EmptyState>
       ) : (
         <>
           <div className={styles.customerHeader}>
             <div>
               <h2>{customer.phone_number} <CopyButton value={customer.phone_number} label="Copy phone" /></h2>
+              <span className={styles.threadSession}>
+                <span className={styles.sessionColorDot} style={{ backgroundColor: sessionColor }} aria-hidden="true" />
+                {sessionLabel || sessionId}
+              </span>
               <div className={styles.customerSummary}>
                 <span>{missingValue(customer.extracted_name)}</span>
                 <span>Product: {missingValue(customer.last_product)}</span>
@@ -324,8 +342,26 @@ export function ConversationThreadPanel({
                       <time dateTime={message.message_timestamp}>{formatTime(message.message_timestamp)}</time>
                     </div>
                     <div className={styles.messageTextRow}>
-                      <p>{linkedText(missingValue(message.text))}</p>
-                      {message.text && <CopyButton value={message.text} label="Copy message" />}
+                      {(() => {
+                        const interactive = typeof message.interactive_reply === "string"
+                          ? message.interactive_reply
+                          : message.interactive_reply?.button_reply?.title
+                            || message.interactive_reply?.button_reply?.text
+                            || message.interactive_reply?.list_reply?.title
+                            || message.interactive_reply?.list_reply?.text
+                            || message.interactive_reply?.text
+                            || message.button_reply?.title
+                            || message.button_reply?.text
+                            || message.list_reply?.title
+                            || message.list_reply?.text;
+                        const text = message.text || interactive || "—";
+                        return (
+                          <>
+                            <p>{linkedText(text)}</p>
+                            {message.text && <CopyButton value={text} label="Copy message" />}
+                          </>
+                        );
+                      })()}
                     </div>
                     {message.message_type === "image" && message.media_filename && (
                       <Image
@@ -465,7 +501,7 @@ export function ConversationThreadPanel({
                       <span role="status">Sending...</span>
                     ) : null}
                   </div>
-                  {!canSend && <p className={styles.selectedFile}>Connect this session before sending.</p>}
+                  {!canSend && <p className={styles.selectedFile}>This number is disconnected. Reconnect it before sending.</p>}
                 </form>
               </section>
             </>

@@ -1,0 +1,225 @@
+.backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  overflow-y: auto;
+  padding: 20px;
+  background: rgba(31, 41, 58, 0.42);
+}
+
+.dialog {
+  width: min(680px, 100%);
+  max-height: min(88vh, 840px);
+  overflow: auto;
+  padding: 24px;
+  border: 1px solid #e6e9f0;
+  border-radius: 14px;
+  background: #fff;
+  color: #46516a;
+  box-shadow: 0 24px 80px rgba(48, 56, 75, 0.2);
+}
+
+.header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+
+.header h2,
+.choicePanel h3 {
+  margin: 0;
+  color: #394258;
+}
+
+.header > div > p:last-child,
+.choicePanel > p {
+  margin: 7px 0 0;
+  color: #788197;
+  font-size: 13px;
+  line-height: 1.5;
+}
+
+.eyebrow {
+  margin: 0 0 5px;
+  color: #3f8f79;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+}
+
+.tabs {
+  display: flex;
+  gap: 8px;
+  margin: 22px 0 18px;
+  border-bottom: 1px solid #e7e9f0;
+}
+
+.tabs button {
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid transparent;
+  border-radius: 8px 8px 0 0;
+  background: transparent;
+  color: #788197;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.tabs .activeTab {
+  border-color: #e7e9f0;
+  border-bottom-color: #fff;
+  background: #fff;
+  color: #246fbb;
+}
+
+.choicePanel {
+  display: grid;
+  gap: 14px;
+}
+
+.choicePanel h3 {
+  font-size: 17px;
+}
+
+.choicePanel > p {
+  margin-top: -8px;
+}
+
+.setupNote {
+  padding: 13px 15px;
+  border: 1px solid #e5eaf2;
+  border-radius: 9px;
+  background: #f7f9fc;
+  color: #59647a !important;
+}
+
+.results {
+  display: grid;
+  gap: 12px;
+  margin-top: 5px;
+}
+
+.assetGroup {
+  padding: 12px 14px;
+  border: 1px solid #e8ebf1;
+  border-radius: 9px;
+  background: #fbfcfe;
+}
+
+.assetGroup h4 {
+  margin: 0 0 9px;
+  color: #394258;
+  font-size: 12px;
+}
+
+.asset {
+  display: flex;
+  align-items: flex-start;
+  gap: 9px;
+  padding: 7px 0;
+  cursor: pointer;
+}
+
+.asset + .asset {
+  border-top: 1px solid #edf0f5;
+}
+
+.asset input {
+  margin-top: 3px;
+  accent-color: #2879c7;
+}
+
+.asset span {
+  display: grid;
+  gap: 2px;
+}
+
+.asset strong {
+  color: #46516a;
+  font-size: 12px;
+  font-weight: 650;
+}
+
+.asset small,
+.groupNote,
+.empty {
+  color: #8790a3;
+  font-size: 11px;
+}
+
+.groupNote,
+.empty {
+  margin: 0 0 7px;
+}
+
+.profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  color: #46516a;
+  font-size: 12px;
+}
+
+.profile span {
+  padding: 3px 7px;
+  border-radius: 20px;
+  background: #edf7f3;
+  color: #3b866f;
+  font-size: 10px;
+}
+
+.warnings {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 11px 14px 11px 30px;
+  border: 1px solid #f0e5c9;
+  border-radius: 9px;
+  background: #fffaf0;
+  color: #806b3e;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.error,
+.notice {
+  margin: 14px 0 0;
+  padding: 10px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.error {
+  border: 1px solid #f1d8dc;
+  background: #fff6f6;
+  color: #a84450;
+}
+
+.notice {
+  border: 1px solid #d5ece2;
+  background: #f2fbf7;
+  color: #34785f;
+}
+
+@media (max-width: 560px) {
+  .dialog {
+    padding: 18px;
+  }
+
+  .tabs {
+    flex-direction: column;
+    border-bottom: 0;
+  }
+
+  .tabs button,
+  .tabs .activeTab {
+    border: 1px solid #e7e9f0;
+    border-radius: 8px;
+    text-align: left;
+  }
+}

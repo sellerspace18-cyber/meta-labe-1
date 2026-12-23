@@ -128,6 +128,61 @@ def update_session_display_name(
     return get_session(session_id, owner_user_id)
 
 
+def delete_session(
+    session_id: str,
+    owner_user_id: int,
+    *,
+    delete_messages: bool = False,
+) -> dict[str, int] | None:
+    def operation(cursor: Any) -> dict[str, int] | None:
+        cursor.execute(
+            """
+            SELECT session_id FROM wa_web_sessions
+            WHERE owner_user_id = %s AND session_id = %s
+            LIMIT 1 FOR UPDATE
+            """,
+            (owner_user_id, session_id),
+        )
+        if cursor.fetchone() is None:
+            return None
+
+        deleted_messages = 0
+        deleted_drafts = 0
+        if delete_messages:
+            cursor.execute(
+                """
+                DELETE FROM wa_reply_drafts
+                WHERE owner_user_id = %s AND session_id = %s
+                """,
+                (owner_user_id, session_id),
+            )
+            deleted_drafts = cursor.rowcount
+            cursor.execute(
+                """
+                DELETE FROM wa_messages
+                WHERE owner_user_id = %s AND session_id = %s
+                """,
+                (owner_user_id, session_id),
+            )
+            deleted_messages = cursor.rowcount
+
+        cursor.execute(
+            """
+            DELETE FROM wa_web_sessions
+            WHERE owner_user_id = %s AND session_id = %s
+            """,
+            (owner_user_id, session_id),
+        )
+        if cursor.rowcount != 1:
+            raise RuntimeError("WhatsApp session changed during deletion.")
+        return {
+            "deleted_messages": deleted_messages,
+            "deleted_drafts": deleted_drafts,
+        }
+
+    return run_transaction(operation)
+
+
 def upsert_customer_profile(
     session_id: str,
     phone_number: str,
@@ -192,24 +247,35 @@ def list_customer_profiles(
     session_id: str | None = None,
     *,
     limit: int = 200,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
-    session_filter = "WHERE profiles.session_id = %s" if session_id is not None else ""
-    parameters: tuple[Any, ...] = (session_id, max(1, min(int(limit), 1000))) if session_id is not None else (
-        max(1, min(int(limit), 1000)),
-    )
+    filters = []
+    parameters: tuple[Any, ...] = (owner_user_id,) if owner_user_id is not None else ()
+    if session_id is not None:
+        filters.append("profiles.session_id = %s")
+        parameters += (session_id,)
+    if owner_user_id is not None:
+        filters.append("sessions.owner_user_id = %s")
+        parameters += (owner_user_id,)
+    where_clause = f"WHERE {' AND '.join(filters)}" if filters else ""
+    pending_owner_filter = "AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters += (max(1, min(int(limit), 1000)),)
     return run_query(
         f"""
         SELECT profiles.*,
                COALESCE(pending.pending_drafts_count, 0) AS pending_drafts_count
         FROM wa_customer_profiles AS profiles
+        INNER JOIN wa_web_sessions AS sessions
+                ON sessions.session_id = profiles.session_id
         LEFT JOIN (
             SELECT session_id, phone_number, COUNT(*) AS pending_drafts_count
             FROM wa_reply_drafts
             WHERE status IN ('PENDING_APPROVAL', 'EDITED')
+              {pending_owner_filter}
             GROUP BY session_id, phone_number
         ) AS pending ON pending.session_id = profiles.session_id
                     AND pending.phone_number = profiles.phone_number
-        {session_filter}
+        {where_clause}
         ORDER BY profiles.last_message_at DESC, profiles.phone_number ASC
         LIMIT %s
         """,
@@ -217,13 +283,25 @@ def list_customer_profiles(
     )
 
 
-def get_customer_profile(session_id: str, phone_number: str) -> dict[str, Any] | None:
+def get_customer_profile(
+    session_id: str,
+    phone_number: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    owner_filter = " AND sessions.owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, phone_number)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     rows = run_query(
-        """
-        SELECT * FROM wa_customer_profiles
-        WHERE session_id = %s AND phone_number = %s LIMIT 1
+        f"""
+        SELECT profiles.* FROM wa_customer_profiles AS profiles
+        INNER JOIN wa_web_sessions AS sessions
+                ON sessions.session_id = profiles.session_id
+        WHERE profiles.session_id = %s AND profiles.phone_number = %s
+        {owner_filter}
+        LIMIT 1
         """,
-        (session_id, phone_number),
+        parameters,
     )
     return rows[0] if rows else None
 
@@ -232,6 +310,7 @@ def update_customer_profile_manual(
     session_id: str,
     phone_number: str,
     fields: dict[str, Any],
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
     allowed_fields = {
         "extracted_name",
@@ -245,38 +324,67 @@ def update_customer_profile_manual(
         raise ValueError("Customer profile contains an unsupported field.")
 
     assignments = ", ".join(f"`{field}` = %s" for field in fields)
+    owner_filter = (
+        " AND EXISTS (SELECT 1 FROM wa_web_sessions AS sessions "
+        "WHERE sessions.session_id = wa_customer_profiles.session_id "
+        "AND sessions.owner_user_id = %s)"
+        if owner_user_id is not None
+        else ""
+    )
+    parameters: tuple[Any, ...] = (*fields.values(), _now(), session_id, phone_number)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     run_query(
         f"""
         UPDATE wa_customer_profiles
         SET {assignments}, updated_at = %s
         WHERE session_id = %s AND phone_number = %s
+        {owner_filter}
         """,
-        (*fields.values(), _now(), session_id, phone_number),
+        parameters,
         fetch=False,
     )
-    return get_customer_profile(session_id, phone_number)
+    return get_customer_profile(session_id, phone_number, owner_user_id)
 
 
 def delete_customer_thread_with_media(
     session_id: str,
     phone_number: str,
+    owner_user_id: int | None = None,
 ) -> tuple[bool, list[str]]:
     def operation(cursor: Any) -> tuple[bool, list[str]]:
+        owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+        owner_params: tuple[Any, ...] = (owner_user_id,) if owner_user_id is not None else ()
         cursor.execute(
-            """
+            f"""
             SELECT DISTINCT media_filename FROM wa_messages
             WHERE session_id = %s AND phone_number = %s
-              AND media_filename IS NOT NULL
+              AND media_filename IS NOT NULL{owner_filter}
             """,
-            (session_id, phone_number),
+            (session_id, phone_number, *owner_params),
         )
         filenames = [str(row["media_filename"]) for row in cursor.fetchall()]
         deleted = False
         for table in ("wa_reply_drafts", "wa_messages", "wa_customer_profiles"):
-            cursor.execute(
-                f"DELETE FROM {table} WHERE session_id = %s AND phone_number = %s",
-                (session_id, phone_number),
-            )
+            if table == "wa_customer_profiles" and owner_user_id is not None:
+                cursor.execute(
+                    """
+                    DELETE FROM wa_customer_profiles
+                    WHERE session_id = %s AND phone_number = %s
+                      AND EXISTS (
+                          SELECT 1 FROM wa_web_sessions AS sessions
+                          WHERE sessions.session_id = wa_customer_profiles.session_id
+                            AND sessions.owner_user_id = %s
+                      )
+                    """,
+                    (session_id, phone_number, owner_user_id),
+                )
+            else:
+                cursor.execute(
+                    f"DELETE FROM {table} WHERE session_id = %s AND phone_number = %s"
+                    + owner_filter,
+                    (session_id, phone_number, *owner_params),
+                )
             deleted = deleted or cursor.rowcount > 0
         orphaned = []
         for filename in filenames:
@@ -291,36 +399,48 @@ def delete_customer_thread_with_media(
     return run_transaction(operation)
 
 
-def delete_customer_thread(session_id: str, phone_number: str) -> bool:
-    deleted, _ = delete_customer_thread_with_media(session_id, phone_number)
+def delete_customer_thread(
+    session_id: str,
+    phone_number: str,
+    owner_user_id: int | None = None,
+) -> bool:
+    deleted, _ = delete_customer_thread_with_media(
+        session_id,
+        phone_number,
+        owner_user_id,
+    )
     return deleted
 
 
 def delete_message_with_media(
     session_id: str,
     message_id: int,
+    owner_user_id: int | None = None,
 ) -> tuple[bool, list[str]]:
     def operation(cursor: Any) -> tuple[bool, list[str]]:
+        owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+        owner_params: tuple[Any, ...] = (owner_user_id,) if owner_user_id is not None else ()
         cursor.execute(
-            """
+            f"""
             SELECT media_filename FROM wa_messages
             WHERE session_id = %s AND id = %s AND media_filename IS NOT NULL
-            LIMIT 1
+            {owner_filter} LIMIT 1
             """,
-            (session_id, message_id),
+            (session_id, message_id, *owner_params),
         )
         row = cursor.fetchone()
         filename = str(row["media_filename"]) if row else None
         cursor.execute(
-            """
+            f"""
             DELETE FROM wa_reply_drafts
             WHERE session_id = %s AND trigger_message_id = %s
+            {owner_filter}
             """,
-            (session_id, message_id),
+            (session_id, message_id, *owner_params),
         )
         cursor.execute(
-            "DELETE FROM wa_messages WHERE session_id = %s AND id = %s",
-            (session_id, message_id),
+            "DELETE FROM wa_messages WHERE session_id = %s AND id = %s" + owner_filter,
+            (session_id, message_id, *owner_params),
         )
         deleted = cursor.rowcount > 0
         if not deleted or filename is None:
@@ -334,8 +454,12 @@ def delete_message_with_media(
     return run_transaction(operation)
 
 
-def delete_message(session_id: str, message_id: int) -> bool:
-    deleted, _ = delete_message_with_media(session_id, message_id)
+def delete_message(
+    session_id: str,
+    message_id: int,
+    owner_user_id: int | None = None,
+) -> bool:
+    deleted, _ = delete_message_with_media(session_id, message_id, owner_user_id)
     return deleted
 
 
@@ -376,6 +500,10 @@ def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         raise ValueError("WhatsApp Web message contains an unsupported field.")
     external_message_id = str(row.get("external_message_id") or "").strip() or None
     row["external_message_id"] = external_message_id
+    duplicate_owner_filter = " AND owner_user_id = %s" if row.get("owner_user_id") is not None else ""
+    duplicate_owner_params: tuple[Any, ...] = (
+        (row["owner_user_id"],) if row.get("owner_user_id") is not None else ()
+    )
     columns = list(row)
     column_sql = ", ".join(f"`{column}`" for column in columns)
     placeholders = ", ".join(["%s"] * len(columns))
@@ -384,12 +512,13 @@ def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     def operation(cursor: Any) -> dict[str, Any]:
         if external_message_id:
             cursor.execute(
-                """
+                f"""
                 SELECT * FROM wa_messages
                 WHERE session_id = %s AND external_message_id = %s
+                {duplicate_owner_filter}
                 LIMIT 1
                 """,
-                (row["session_id"], external_message_id),
+                (row["session_id"], external_message_id, *duplicate_owner_params),
             )
             existing = cursor.fetchone()
             if existing:
@@ -403,12 +532,13 @@ def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         )
         if cursor.rowcount == 0 and external_message_id:
             cursor.execute(
-                """
+                f"""
                 SELECT * FROM wa_messages
                 WHERE session_id = %s AND external_message_id = %s
+                {duplicate_owner_filter}
                 LIMIT 1
                 """,
-                (row["session_id"], external_message_id),
+                (row["session_id"], external_message_id, *duplicate_owner_params),
             )
             existing = cursor.fetchone()
             if existing:
@@ -427,15 +557,22 @@ def list_customer_messages(
     phone_number: str,
     *,
     limit: int = 500,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, phone_number)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
+    parameters += (max(1, min(int(limit), 2000)),)
     rows = run_query(
-        """
+        f"""
         SELECT * FROM wa_messages
         WHERE session_id = %s AND phone_number = %s
+          {owner_filter}
         ORDER BY message_timestamp DESC, id DESC
         LIMIT %s
         """,
-        (session_id, phone_number, max(1, min(int(limit), 2000))),
+        parameters,
     )
     return list(reversed(rows))
 
@@ -443,15 +580,21 @@ def list_customer_messages(
 def get_latest_inbound_message(
     session_id: str,
     phone_number: str,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, phone_number)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     rows = run_query(
-        """
+        f"""
         SELECT * FROM wa_messages
         WHERE session_id = %s AND phone_number = %s AND direction = 'INBOUND'
+          {owner_filter}
         ORDER BY message_timestamp DESC, id DESC
         LIMIT 1
         """,
-        (session_id, phone_number),
+        parameters,
     )
     return rows[0] if rows else None
 
@@ -552,19 +695,26 @@ def update_customer_analysis(
 def list_recent_style_examples(
     session_id: str,
     limit: int = 5,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id,)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
+    parameters += (max(1, min(int(limit), 20)),)
     rows = run_query(
-        """
+        f"""
         SELECT original_draft, final_sent
         FROM wa_reply_drafts
         WHERE session_id = %s AND status = 'APPROVED_SENT'
           AND final_sent IS NOT NULL
+          {owner_filter}
         ORDER BY CASE WHEN edited_draft IS NOT NULL THEN 0 ELSE 1 END,
                  created_at DESC,
                  id DESC
         LIMIT %s
         """,
-        (session_id, max(1, min(int(limit), 20))),
+        parameters,
     )
     return [
         {
@@ -606,10 +756,19 @@ def create_reply_draft(draft: dict[str, Any]) -> dict[str, Any]:
     return run_transaction(operation)
 
 
-def get_reply_draft(draft_id: int, session_id: str) -> dict[str, Any] | None:
+def get_reply_draft(
+    draft_id: int,
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, draft_id)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     rows = run_query(
-        "SELECT * FROM wa_reply_drafts WHERE session_id = %s AND id = %s LIMIT 1",
-        (session_id, draft_id),
+        "SELECT * FROM wa_reply_drafts WHERE session_id = %s AND id = %s"
+        + owner_filter + " LIMIT 1",
+        parameters,
     )
     return rows[0] if rows else None
 
@@ -621,20 +780,28 @@ def update_reply_draft(
     status: str,
     edited_draft: str | None = None,
     final_sent: str | None = None,
+    owner_user_id: int | None = None,
 ) -> dict[str, Any] | None:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (
+        status, edited_draft, final_sent, _now(), session_id, draft_id
+    )
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     run_query(
-        """
+        f"""
         UPDATE wa_reply_drafts
         SET status = %s,
             edited_draft = COALESCE(%s, edited_draft),
             final_sent = COALESCE(%s, final_sent),
             updated_at = %s
         WHERE session_id = %s AND id = %s
+        {owner_filter}
         """,
-        (status, edited_draft, final_sent, _now(), session_id, draft_id),
+        parameters,
         fetch=False,
     )
-    return get_reply_draft(draft_id, session_id)
+    return get_reply_draft(draft_id, session_id, owner_user_id)
 
 
 def list_customer_drafts(
@@ -642,27 +809,42 @@ def list_customer_drafts(
     phone_number: str,
     *,
     limit: int = 100,
+    owner_user_id: int | None = None,
 ) -> list[dict[str, Any]]:
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, phone_number)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
+    parameters += (max(1, min(int(limit), 500)),)
     return run_query(
-        """
+        f"""
         SELECT * FROM wa_reply_drafts
         WHERE session_id = %s AND phone_number = %s
+          {owner_filter}
         ORDER BY created_at DESC, id DESC
         LIMIT %s
         """,
-        (session_id, phone_number, max(1, min(int(limit), 500))),
+        parameters,
     )
 
-
-def count_recent_outbound_messages(session_id: str, minutes: int = 60) -> int:
+def count_recent_outbound_messages(
+    session_id: str,
+    minutes: int = 60,
+    owner_user_id: int | None = None,
+) -> int:
     since = _now() - timedelta(minutes=max(1, int(minutes)))
+    owner_filter = " AND owner_user_id = %s" if owner_user_id is not None else ""
+    parameters: tuple[Any, ...] = (session_id, since)
+    if owner_user_id is not None:
+        parameters += (owner_user_id,)
     rows = run_query(
-        """
+        f"""
         SELECT COUNT(*) AS message_count
         FROM wa_messages
         WHERE session_id = %s AND direction = 'OUTBOUND'
           AND message_timestamp >= %s
+          {owner_filter}
         """,
-        (session_id, since),
+        parameters,
     )
     return int(rows[0]["message_count"]) if rows else 0

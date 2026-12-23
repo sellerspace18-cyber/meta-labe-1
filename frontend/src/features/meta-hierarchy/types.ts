@@ -9,6 +9,10 @@ export type MetaNodeType =
   | "adset"
   | "ad"
   | "creative";
+export type MetaCrudNodeType = Extract<
+  MetaNodeType,
+  "business" | "ad_account" | "campaign" | "adset" | "ad"
+>;
 export type MetaBreakdownGroup = "demographics" | "geo" | "placement" | "device" | "hourly";
 export type MetaRecord = Record<string, unknown>;
 
@@ -159,5 +163,30 @@ export interface MetaHierarchyFilters {
   ad_account_id?: string;
   campaign_id?: string;
   adset_id?: string;
+}
+
+export interface MetaLocalNodeFields {
+  name?: string;
+  parent_id?: string;
+  currency?: string;
+  status?: string | null;
+  effective_status?: string | null;
+  objective?: string | null;
+  daily_budget?: string | null;
+  lifetime_budget?: string | null;
+}
+
+export interface MetaLocalNodeResponse {
+  storage: "local_mysql";
+  node: MetaTreeNode;
+  include_children?: boolean;
+  created_counts?: Record<MetaCrudNodeType, number>;
+}
+
+export interface MetaLocalNodeDeleteResponse {
+  storage: "local_mysql";
+  node_type: MetaCrudNodeType;
+  node_id: string;
+  deleted_counts: Record<MetaCrudNodeType, number>;
 }
 

@@ -4,7 +4,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 MetaEnvironment = Literal["production", "sandbox", "demo"]
@@ -16,6 +16,9 @@ MetaSyncStatus = Literal["synced", "partial", "failed", "skipped"]
 MetaNodeType = Literal[
     "profile", "business", "ad_account", "page",
     "campaign", "adset", "ad", "creative",
+]
+MetaCrudNodeType = Literal[
+    "business", "ad_account", "campaign", "adset", "ad",
 ]
 MetaExtractionStatus = Literal["ok", "partial", "blocked", "failed"]
 
@@ -101,9 +104,61 @@ class MetaTreeExtractRequest(BaseModel):
 class MetaTreeExtractionResponse(BaseModel):
     status: MetaExtractionStatus
     counts: dict[str, int]
-    data: dict[str, Any] | None = None
-    extracted_node: dict[str, Any] | None = None
+    data: dict[str, Any] | list[dict[str, Any]] | None = None
+    extracted_node: dict[str, Any] | list[dict[str, Any]] | None = None
     errors: list[dict[str, Any]]
+
+
+class MetaLocalNodeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    environment: MetaEnvironment = "production"
+    name: str = Field(min_length=1, max_length=255)
+    parent_id: str | None = Field(default=None, min_length=1, max_length=128)
+    currency: str | None = Field(default=None, max_length=8)
+    status: str | None = Field(default=None, max_length=64)
+    effective_status: str | None = Field(default=None, max_length=64)
+    objective: str | None = Field(default=None, max_length=64)
+    daily_budget: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        max_digits=20,
+        decimal_places=8,
+    )
+    lifetime_budget: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        max_digits=20,
+        decimal_places=8,
+    )
+
+
+class MetaLocalNodeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    currency: str | None = Field(default=None, max_length=8)
+    status: str | None = Field(default=None, max_length=64)
+    effective_status: str | None = Field(default=None, max_length=64)
+    objective: str | None = Field(default=None, max_length=64)
+    daily_budget: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        max_digits=20,
+        decimal_places=8,
+    )
+    lifetime_budget: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0"),
+        max_digits=20,
+        decimal_places=8,
+    )
+
+
+class MetaLocalNodeDuplicate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    include_children: bool = True
 
 
 class MetaPerformanceRow(BaseModel):

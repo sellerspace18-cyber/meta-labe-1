@@ -3,6 +3,7 @@
 import asyncio
 
 from fastapi.testclient import TestClient
+import pytest
 
 from backend.main import app
 from backend.routers import whatsapp_web as whatsapp_web_router
@@ -75,6 +76,34 @@ def test_inbound_webhook_deduplicates_before_profile_upsert(monkeypatch) -> None
     assert profile_updates[0]["phone"] == "12345678901234567890"
 
 
+def test_inbound_interactive_reply_text_is_stored(monkeypatch) -> None:
+    stored: list[dict] = []
+    monkeypatch.setattr(whatsapp_web_router.config, "reload_config", lambda: None)
+    monkeypatch.setattr(whatsapp_web_router.config, "WA_BRIDGE_SECRET", "")
+    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: stored.append(dict(message)) or ({"id": 18, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+
+    response = TestClient(app).post(
+        "/api/whatsapp-web/webhook",
+        json={
+            "event_type": "inbound_message",
+            "session_id": "primary",
+            "message_id": "button-1",
+            "conversation_id": "15551234567@s.whatsapp.net",
+            "phone_number": "15551234567",
+            "button_reply": {"title": "Track my order"},
+        },
+    )
+
+    assert response.status_code == 200
+    assert stored[0]["text"] == "Track my order"
+
+
 def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypatch) -> None:
     statements: list[tuple[str, tuple]] = []
 
@@ -123,6 +152,7 @@ def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypat
 
 
 def test_send_route_returns_423_when_emergency_stop_is_active(monkeypatch) -> None:
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(whatsapp_web_service.config, "reload_config", lambda: None)
     monkeypatch.setattr(whatsapp_web_service.config, "EMERGENCY_STOP", False)
     monkeypatch.setattr(
@@ -162,11 +192,12 @@ def test_draft_approval_sends_edited_text_and_persists_outbound(monkeypatch) -> 
     updates: list[dict] = []
     sent: list[tuple[str, str, str]] = []
     messages: list[dict] = []
-    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda _session: None)
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args: None)
     monkeypatch.setattr(
         whatsapp_web_service,
         "get_reply_draft",
-        lambda _draft_id, _session_id: dict(draft),
+        lambda _draft_id, _session_id, _owner=None: dict(draft),
     )
 
     def update_draft(draft_id: int, _session_id: str, **values: object) -> dict:
@@ -331,7 +362,7 @@ def test_update_customer_route_passes_only_provided_fields(monkeypatch) -> None:
     monkeypatch.setattr(
         whatsapp_web_service,
         "update_customer",
-        lambda session, phone, fields: updates.append((session, phone, fields))
+        lambda session, phone, fields, _owner=None: updates.append((session, phone, fields))
         or {"phone_number": phone, **fields},
     )
 
@@ -354,7 +385,7 @@ def test_delete_customer_route_deletes_thread(monkeypatch) -> None:
     monkeypatch.setattr(
         whatsapp_web_service,
         "delete_customer",
-        lambda session, phone: deleted.append((session, phone)) or True,
+        lambda session, phone, _owner=None: deleted.append((session, phone)) or True,
     )
 
     response = TestClient(app).delete(
@@ -371,7 +402,7 @@ def test_delete_message_route_deletes_single_message(monkeypatch) -> None:
     monkeypatch.setattr(
         whatsapp_web_service,
         "delete_message",
-        lambda session, message_id: deleted.append((session, message_id)) or True,
+        lambda session, message_id, _owner=None: deleted.append((session, message_id)) or True,
     )
 
     response = TestClient(app).delete("/api/whatsapp-web/messages/42?session_id=primary")
@@ -382,16 +413,27 @@ def test_delete_message_route_deletes_single_message(monkeypatch) -> None:
 
 
 def test_session_display_name_can_be_updated(monkeypatch) -> None:
-    renamed: list[tuple[str, str | None]] = []
+    renamed: list[tuple[str, str | None, int | None]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner_user_id=None: {
+            "session_id": session_id,
+            "owner_user_id": owner_user_id,
+        },
+    )
     monkeypatch.setattr(
         whatsapp_web_service,
         "update_session_display_name",
-        lambda session_id, display_name: renamed.append((session_id, display_name))
+        lambda session_id, display_name, owner=None: renamed.append(
+            (session_id, display_name, owner),
+        )
         or {
             "session_id": session_id,
             "display_name": display_name,
             "status": "CONNECTED",
             "phone_number": "15551234567",
+            "owner_user_id": owner,
         },
     )
     monkeypatch.setattr(whatsapp_web_service, "publish_event", lambda *_args: None)
@@ -403,7 +445,144 @@ def test_session_display_name_can_be_updated(monkeypatch) -> None:
 
     assert response.status_code == 200
     assert response.json()["display_name"] == "Main phone"
-    assert renamed == [("wa_main", "Main phone")]
+    assert renamed == [("wa_main", "Main phone", 1)]
+
+
+@pytest.mark.parametrize(
+    ("delete_messages", "expected_messages", "expected_drafts"),
+    [(False, 0, 0), (True, 4, 3)],
+)
+def test_delete_session_transaction_is_scoped_and_optionally_removes_history(
+    monkeypatch,
+    delete_messages: bool,
+    expected_messages: int,
+    expected_drafts: int,
+) -> None:
+    statements: list[tuple[str, tuple]] = []
+
+    class Cursor:
+        rowcount = 0
+
+        def execute(self, sql, parameters=()):
+            statements.append((sql, tuple(parameters)))
+            if sql.lstrip().startswith("SELECT"):
+                self.rowcount = 1
+            elif "DELETE FROM wa_reply_drafts" in sql:
+                self.rowcount = 3
+            elif "DELETE FROM wa_messages" in sql:
+                self.rowcount = 4
+            else:
+                self.rowcount = 1
+
+        def fetchone(self):
+            return {"session_id": "wa_main"}
+
+    monkeypatch.setattr(
+        whatsapp_web_repo,
+        "run_transaction",
+        lambda operation: operation(Cursor()),
+    )
+
+    deleted = whatsapp_web_repo.delete_session(
+        "wa_main",
+        1,
+        delete_messages=delete_messages,
+    )
+
+    assert deleted == {
+        "deleted_messages": expected_messages,
+        "deleted_drafts": expected_drafts,
+    }
+    assert len(statements) == (4 if delete_messages else 2)
+    for sql, parameters in statements:
+        assert "owner_user_id = %s" in sql
+        assert parameters == (1, "wa_main")
+    assert any("DELETE FROM wa_messages" in sql for sql, _ in statements) is delete_messages
+
+
+def test_delete_session_continues_when_bridge_logout_fails(monkeypatch) -> None:
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner_user_id=None: {
+            "session_id": session_id,
+            "owner_user_id": owner_user_id,
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "logout_bridge_session",
+        lambda _session_id: (_ for _ in ()).throw(ConnectionError("bridge offline")),
+    )
+    deleted: list[tuple[str, int, bool]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "delete_session_record",
+        lambda session_id, owner_user_id, *, delete_messages: (
+            deleted.append((session_id, owner_user_id, delete_messages))
+            or {"deleted_messages": 0, "deleted_drafts": 0}
+        ),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "log_error", lambda *_args: None)
+
+    result = whatsapp_web_service.delete_session("wa_main", 1)
+
+    assert result == {
+        "deleted": True,
+        "session_id": "wa_main",
+        "deleted_messages": 0,
+        "deleted_drafts": 0,
+        "bridge_disconnected": False,
+    }
+    assert deleted == [("wa_main", 1, False)]
+
+
+@pytest.mark.parametrize("delete_messages", [False, True])
+def test_delete_session_route_passes_history_option_and_returns_counts(
+    monkeypatch,
+    delete_messages: bool,
+) -> None:
+    calls: list[tuple[str, int, bool]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "delete_session",
+        lambda session_id, owner_user_id, *, delete_messages: (
+            calls.append((session_id, owner_user_id, delete_messages))
+            or {
+                "deleted": True,
+                "session_id": session_id,
+                "deleted_messages": 4 if delete_messages else 0,
+                "deleted_drafts": 3 if delete_messages else 0,
+                "bridge_disconnected": False,
+            }
+        ),
+    )
+
+    response = TestClient(app).delete(
+        f"/api/whatsapp-web/sessions/wa_main?delete_messages={str(delete_messages).lower()}",
+    )
+
+    assert response.status_code == 200
+    assert response.json()["deleted_messages"] == (4 if delete_messages else 0)
+    assert calls == [("wa_main", 1, delete_messages)]
+
+
+def test_session_mutation_rejects_other_workspace_and_foreign_session(monkeypatch) -> None:
+    forbidden = TestClient(app).patch(
+        "/api/whatsapp-web/sessions/wa_main?owner_user_id=2",
+        json={"display_name": "Other user's session"},
+    )
+    assert forbidden.status_code == 403
+
+    monkeypatch.setattr(whatsapp_web_service, "get_session", lambda *_args: None)
+    not_found = TestClient(app).patch(
+        "/api/whatsapp-web/sessions/wa_main",
+        json={"display_name": "Foreign session"},
+    )
+    assert not_found.status_code == 404
+
+    delete_not_found = TestClient(app).delete("/api/whatsapp-web/sessions/wa_main")
+    assert delete_not_found.status_code == 404
 
 
 def test_inbound_storage_skips_automatic_analysis_by_default(monkeypatch) -> None:
@@ -436,44 +615,132 @@ def test_inbound_storage_skips_automatic_analysis_by_default(monkeypatch) -> Non
 
 def test_customer_data_is_scoped_by_session_and_phone(monkeypatch) -> None:
     profiles = {
-        "wa_main": {"session_id": "wa_main", "phone_number": "15551234567"},
-        "wa_backup_1": {"session_id": "wa_backup_1", "phone_number": "15551234567"},
+        (1, "wa_main", "15551234567"): {
+            "session_id": "wa_main", "phone_number": "15551234567",
+        },
+        (1, "wa_backup_1", "15551234567"): {
+            "session_id": "wa_backup_1", "phone_number": "15551234567",
+        },
     }
     messages = {
-        "wa_main": [{"session_id": "wa_main", "text": "main message"}],
-        "wa_backup_1": [{"session_id": "wa_backup_1", "text": "backup message"}],
+        (1, "wa_main", "15551234567"): [
+            {"session_id": "wa_main", "text": "main message"},
+        ],
+        (1, "wa_backup_1", "15551234567"): [
+            {"session_id": "wa_backup_1", "text": "backup message"},
+        ],
     }
     statements: list[tuple[str, tuple]] = []
 
     def run_query(sql: str, params=None, fetch=True, **_kwargs):
         bound = tuple(params or ())
         statements.append((sql, bound))
-        if "FROM wa_customer_profiles" in sql and "WHERE session_id = %s AND phone_number = %s" in sql:
-            return [profiles[bound[0]]] if bound[0] in profiles else []
+        if (
+            "FROM wa_customer_profiles AS profiles" in sql
+            and "WHERE profiles.session_id = %s AND profiles.phone_number = %s" in sql
+        ):
+            profile_key = (bound[2], bound[0], bound[1])
+            return [profiles[profile_key]] if profile_key in profiles else []
         if "FROM wa_messages" in sql:
-            return messages.get(bound[0], [])
+            message_key = (bound[2], bound[0], bound[1])
+            return messages.get(message_key, [])
         if "FROM wa_reply_drafts" in sql and "GROUP BY session_id, phone_number" not in sql:
             return []
         if "FROM wa_customer_profiles AS profiles" in sql:
-            return [profiles[bound[0]]]
+            return [profiles[(bound[0], bound[1], "15551234567")]]
         return []
 
     monkeypatch.setattr(whatsapp_web_repo, "run_query", run_query)
 
-    main_profile = whatsapp_web_repo.get_customer_profile("wa_main", "15551234567")
-    backup_profile = whatsapp_web_repo.get_customer_profile("wa_backup_1", "15551234567")
-    main_messages = whatsapp_web_repo.list_customer_messages("wa_main", "15551234567")
-    backup_messages = whatsapp_web_repo.list_customer_messages("wa_backup_1", "15551234567")
-    whatsapp_web_repo.list_customer_profiles("wa_main")
+    main_profile = whatsapp_web_repo.get_customer_profile("wa_main", "15551234567", 1)
+    backup_profile = whatsapp_web_repo.get_customer_profile("wa_backup_1", "15551234567", 1)
+    main_messages = whatsapp_web_repo.list_customer_messages(
+        "wa_main", "15551234567", owner_user_id=1
+    )
+    backup_messages = whatsapp_web_repo.list_customer_messages(
+        "wa_backup_1", "15551234567", owner_user_id=1
+    )
+    whatsapp_web_repo.list_customer_profiles("wa_main", owner_user_id=1)
 
     assert main_profile["session_id"] == "wa_main"
     assert backup_profile["session_id"] == "wa_backup_1"
     assert main_messages[0]["text"] == "main message"
     assert backup_messages[0]["text"] == "backup message"
+    assert main_messages[0]["session_id"] != backup_messages[0]["session_id"]
     profile_list_sql = statements[-1][0]
+    profile_list_params = statements[-1][1]
+    assert "sessions.owner_user_id = %s" in profile_list_sql
+    assert "owner_user_id = %s" in profile_list_sql
+    assert profile_list_params == (1, "wa_main", 1, 200)
     assert "pending.session_id = profiles.session_id" in profile_list_sql
     assert "pending.phone_number = profiles.phone_number" in profile_list_sql
     assert "GROUP BY session_id, phone_number" in profile_list_sql
+
+
+def test_customer_thread_rejects_cross_user_and_keeps_number_sessions_separate(monkeypatch) -> None:
+    phone = "15551234567"
+    profiles = {
+        (1, "session_1", phone): {"session_id": "session_1", "phone_number": phone},
+        (1, "session_2", phone): {"session_id": "session_2", "phone_number": phone},
+    }
+    messages = {
+        (1, "session_1", phone): [{"session_id": "session_1", "text": "Session one"}],
+        (1, "session_2", phone): [{"session_id": "session_2", "text": "Session two"}],
+    }
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner_user_id=None: (
+            {"owner_user_id": 1}
+            if owner_user_id == 1 and session_id in {"session_1", "session_2"}
+            else None
+        ),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_customer_profile",
+        lambda session_id, phone_number, owner: profiles.get((owner, session_id, phone_number)),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "list_customer_messages",
+        lambda session_id, phone_number, owner_user_id=None: messages.get(
+            (owner_user_id, session_id, phone_number),
+            [],
+        ),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "list_customer_drafts",
+        lambda *_args, **_kwargs: [],
+    )
+
+    session_one = whatsapp_web_service.customer_thread("session_1", phone, owner_user_id=1)
+    session_two = whatsapp_web_service.customer_thread("session_2", phone, owner_user_id=1)
+
+    assert session_one["customer"] != session_two["customer"]
+    assert session_one["messages"] == [{"session_id": "session_1", "text": "Session one"}]
+    assert session_two["messages"] == [{"session_id": "session_2", "text": "Session two"}]
+    with pytest.raises(LookupError):
+        whatsapp_web_service.customer_thread("session_1", phone, owner_user_id=2)
+
+
+def test_customer_listing_route_passes_workspace_owner(monkeypatch) -> None:
+    calls: list[tuple[str, int, int]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "customers",
+        lambda session_id, *, limit, owner_user_id: calls.append(
+            (session_id, limit, owner_user_id),
+        ) or [],
+    )
+
+    response = TestClient(app).get(
+        "/api/whatsapp-web/customers?session_id=session_1",
+    )
+
+    assert response.status_code == 200
+    assert calls == [("session_1", 200, 1)]
 
 
 def test_send_rate_limit_is_per_session_and_returns_429(monkeypatch) -> None:
@@ -482,10 +749,11 @@ def test_send_rate_limit_is_per_session_and_returns_429(monkeypatch) -> None:
     monkeypatch.setattr(whatsapp_web_service.config, "is_emergency_stopped", lambda: False)
     monkeypatch.setattr(whatsapp_web_service.config, "WA_MAX_SENDS_PER_HOUR", 30)
     monkeypatch.setattr(whatsapp_web_service, "get_system_state", lambda *_args: "false")
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
         whatsapp_web_service,
         "count_recent_outbound_messages",
-        lambda session_id, minutes=60: 30 if session_id == "wa_main" else 0,
+        lambda session_id, minutes=60, owner_user_id=None: 30 if session_id == "wa_main" else 0,
     )
     monkeypatch.setattr(
         whatsapp_web_service,
@@ -619,7 +887,8 @@ def test_media_webhook_stores_media_metadata_and_publishes(monkeypatch) -> None:
 def test_media_send_stores_outbound_and_emergency_stop_blocks_first(monkeypatch) -> None:
     sent: list[tuple] = []
     stored: list[dict] = []
-    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda _session: None)
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args: None)
     monkeypatch.setattr(
         whatsapp_web_service,
         "send_bridge_message",
@@ -655,7 +924,7 @@ def test_media_send_stores_outbound_and_emergency_stop_blocks_first(monkeypatch)
     monkeypatch.setattr(
         whatsapp_web_service,
         "_ensure_session_send_allowed",
-        lambda _session: (_ for _ in ()).throw(EmergencyStopError("Emergency stop")),
+        lambda *_args: (_ for _ in ()).throw(EmergencyStopError("Emergency stop")),
     )
     response = TestClient(app).post(
         "/api/whatsapp-web/messages/send-media",

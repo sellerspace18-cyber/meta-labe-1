@@ -3,6 +3,7 @@
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+from backend.services.auth import assert_workspace_write_access
 from database import meta_hierarchy_repo
 
 
@@ -338,3 +339,143 @@ def get_hierarchy_summary(
         entity_level,
         owner_user_id,
     )
+
+
+def create_local_node(
+    node_type: str,
+    environment: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    parent_id: str | None,
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    assert_workspace_write_access(current_user, owner_user_id)
+    normalized_fields = dict(fields)
+    for field in ("daily_budget", "lifetime_budget"):
+        if field in normalized_fields:
+            normalized_fields[field] = _decimal_metric(
+                normalized_fields[field],
+                field,
+            )
+    return meta_hierarchy_repo.create_local_node(
+        node_type,
+        environment,
+        owner_user_id,
+        parent_id,
+        normalized_fields,
+    )
+
+
+def _assert_local_node_write_access(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+) -> None:
+    record = meta_hierarchy_repo.get_local_node(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+    )
+    if record is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The node was not found in this workspace."
+        )
+    assert_workspace_write_access(
+        current_user,
+        record.get("owner_user_id"),
+    )
+
+
+def update_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    fields: dict[str, Any],
+) -> dict[str, Any]:
+    _assert_local_node_write_access(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+        current_user,
+    )
+    normalized_fields = dict(fields)
+    for field in ("daily_budget", "lifetime_budget"):
+        if field in normalized_fields:
+            normalized_fields[field] = _decimal_metric(
+                normalized_fields[field],
+                field,
+            )
+    updated = meta_hierarchy_repo.update_local_node(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+        normalized_fields,
+    )
+    if updated is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The node was not found in this workspace."
+        )
+    return updated
+
+
+def duplicate_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    include_children: bool = True,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    _assert_local_node_write_access(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+        current_user,
+    )
+    duplicated, counts = meta_hierarchy_repo.duplicate_local_node(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+        include_children,
+    )
+    if duplicated is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The node was not found in this workspace."
+        )
+    return duplicated, counts
+
+
+def delete_local_node(
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+) -> dict[str, int]:
+    _assert_local_node_write_access(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+        current_user,
+    )
+    deleted = meta_hierarchy_repo.delete_local_node(
+        node_type,
+        node_id,
+        environment,
+        owner_user_id,
+    )
+    if deleted is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The node was not found in this workspace."
+        )
+    return deleted

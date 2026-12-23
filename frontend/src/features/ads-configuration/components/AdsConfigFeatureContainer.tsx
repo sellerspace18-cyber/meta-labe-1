@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
 import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, ErrorMessage, Icon, InlineBarChart, LoadingSkeleton, Modal, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
 import { gatewayApi, providersApi } from "../api";
+import { ConnectMetaCard } from "./ConnectMetaCard";
 import type {
   NoyauEvent,
   NoyauSeverity,
@@ -855,6 +856,7 @@ export function AdsConfigFeature({ section = "providers" }: { section?: "provide
           title="Providers & Credentials"
           action={(
             <div className="provider-top-actions">
+              <ConnectMetaCard onSaved={refreshControlData} />
               <button className="button button-secondary" type="button" disabled={importing} onClick={() => void importFromEnv()}>
                 {importing ? "Importing…" : "Import from .env"}
               </button>

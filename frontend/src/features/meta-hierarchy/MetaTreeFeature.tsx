@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { createPortal } from "react-dom";
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 
 import { AskAIButton, CopyButton, DetailDrawer, EmptyState, Icon, PageHeader } from "@/components/ui";
 import { providersApi } from "@/features/ads-configuration/api";
@@ -12,7 +12,9 @@ import { metaHierarchyApi } from "./api";
 import styles from "./MetaTreeFeature.module.css";
 import type {
   MetaEnvironment,
+  MetaCrudNodeType,
   MetaExtractionResponse,
+  MetaLocalNodeFields,
   MetaNodeType,
   MetaReadiness,
   MetaReadinessIssue,
@@ -22,6 +24,10 @@ import type {
 } from "./types";
 
 type TreeEntry = { node: MetaTreeNode; type: MetaNodeType; children: TreeEntry[] };
+type LocalActionMode = "edit" | "duplicate" | "delete";
+type LocalAction =
+  | { mode: "create"; nodeType: MetaCrudNodeType }
+  | { mode: LocalActionMode; entry: TreeEntry };
 
 const NODE_TYPES: Array<{ value: MetaNodeType; label: string }> = [
   { value: "profile", label: "Profile" },
@@ -50,6 +56,13 @@ const ICON_BY_TYPE: Record<MetaNodeType, string> = {
   ad: "rectangle-ad",
   creative: "image",
 };
+const CRUD_NODE_TYPES: Array<{ value: MetaCrudNodeType; label: string }> = [
+  { value: "business", label: "Business" },
+  { value: "ad_account", label: "Ad Account" },
+  { value: "campaign", label: "Campaign" },
+  { value: "adset", label: "Ad Set" },
+  { value: "ad", label: "Ad" },
+];
 type ProcessStatus = "idle" | "checking" | "ready" | "blocked" | "requesting" | "done" | "partial" | "failed";
 
 function nodeId(node: MetaTreeNode, type: MetaNodeType): string {
@@ -121,6 +134,10 @@ function treeEntries(tree: MetaTreeResponse | null): TreeEntry[] {
   return entries;
 }
 
+function flattenEntries(entries: TreeEntry[]): TreeEntry[] {
+  return entries.flatMap((entry) => [entry, ...flattenEntries(entry.children)]);
+}
+
 function compactTreeSnapshot(tree: MetaTreeResponse | null) {
   const entities: Array<Record<string, unknown>> = [];
   const metricFields = ["currency", "spend", "impressions", "reach", "clicks", "ctr", "cpc", "cpm"];
@@ -160,6 +177,31 @@ function statusClass(status: unknown) {
   if (value === "active") return styles.statusActive;
   if (value === "paused" || value === "archived" || value === "disabled") return styles.statusPaused;
   return "";
+}
+
+function statusLabel(status: unknown): string {
+  const value = String(status ?? "").trim();
+  if (!value) return "—";
+  if (value === "1") return "Active";
+  if (value === "2") return "Disabled";
+  return value
+    .replace(/_/g, " ")
+    .toLowerCase()
+    .replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+
+function formatBudget(value: unknown): string {
+  if (value === null || value === undefined || value === "") return "—";
+  const amount = String(value).trim();
+  const [whole, fraction] = amount.split(".");
+  if (!/^-?\d+$/.test(whole)) return amount;
+  const groupedWhole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  const cleanFraction = fraction?.replace(/0+$/, "");
+  return cleanFraction ? `${groupedWhole}.${cleanFraction}` : groupedWhole;
+}
+
+function countLabel(count: number, singular: string, plural = `${singular}s`): string {
+  return `${count} ${count === 1 ? singular : plural}`;
 }
 
 function filterEntry(entry: TreeEntry, needle: string): TreeEntry | null {
@@ -280,19 +322,32 @@ function NodeTree({
   entry,
   depth,
   forceExpanded,
+  expandAll,
   onExtract,
   onDetails,
+  onLocalAction,
 }: {
   entry: TreeEntry;
   depth: number;
   forceExpanded: boolean;
+  expandAll: boolean | null;
   onExtract: (entry: TreeEntry) => void;
   onDetails: (node: MetaTreeNode) => void;
+  onLocalAction: (entry: TreeEntry, mode: LocalActionMode) => void;
 }) {
-  const [expanded, setExpanded] = useState(depth < 1);
+  const [expanded, setExpanded] = useState(expandAll ?? depth < 1);
   const name = nodeName(entry.node, entry.type);
   const id = nodeId(entry.node, entry.type);
-  const status = entry.node.status;
+  const status = entry.node.effective_status ?? entry.node.status ?? entry.node.account_status;
+  const statusText = statusLabel(status);
+  const isBusinessGroup = entry.node.node_type === "business_group";
+  const supportsLocalActions = !isBusinessGroup && CRUD_NODE_TYPES.some((item) => item.value === entry.type);
+  const isLocal = id.startsWith("local_");
+  const budgets = [
+    { label: "Daily", value: entry.node.daily_budget },
+    { label: "Lifetime", value: entry.node.lifetime_budget },
+  ].filter((budget) => budget.value !== null && budget.value !== undefined);
+  const currency = entry.node.currency ? `${String(entry.node.currency)} ` : "";
   return (
     <div className={styles.node}>
       <div className={styles.nodeRow}>
@@ -302,22 +357,246 @@ function NodeTree({
           </button>
         ) : <span className={styles.branchSpacer} />}
         <div className={styles.nodeBody}>
-          <span className={styles.nodeIcon}><Icon name={ICON_BY_TYPE[entry.type]} /></span>
-          <span className={styles.nodeLabel}>
-            <strong title={name}>{name}</strong>
-            <small>{NODE_TYPES.find((item) => item.value === entry.type)?.label}{id ? ` · ${id}` : ""}</small>
-          </span>
-          {status !== null && status !== undefined && <span className={`${styles.status} ${statusClass(status)}`}>{String(status).toLowerCase()}</span>}
-          {entry.children.length > 0 && <span className={styles.count}>{entry.children.length} {entry.children.length === 1 ? "item" : "items"}</span>}
+          <div className={styles.nodeIdentity}>
+            <span className={styles.nodeIcon}><Icon name={ICON_BY_TYPE[entry.type]} /></span>
+            <span className={styles.nodeLabel}>
+              <strong title={name}>{name}</strong>
+              <small>{isBusinessGroup ? "Direct accounts" : `${NODE_TYPES.find((item) => item.value === entry.type)?.label}${id ? ` · ${id}` : ""}`}</small>
+            </span>
+            {isLocal && <span className={styles.localBadge}>Local</span>}
+          </div>
+          <div className={styles.nodeMeta}>
+            <span className={`${styles.status} ${statusClass(status)}`} title={`Status: ${statusText}`}>{statusText}</span>
+            {entry.type === "campaign" && entry.node.objective != null && entry.node.objective !== "" && (
+              <span className={styles.metaChip} title={`Objective: ${String(entry.node.objective)}`}>
+                {String(entry.node.objective).replace(/_/g, " ").toLowerCase().replace(/\b\w/g, (letter) => letter.toUpperCase())}
+              </span>
+            )}
+            {(entry.type === "campaign" || entry.type === "adset") && (budgets.length
+              ? budgets.map((budget) => (
+                <span className={styles.metaChip} key={budget.label}>
+                  {budget.label} {currency}{formatBudget(budget.value)}
+                </span>
+              ))
+              : <span className={styles.metaChip}>Budget —</span>)}
+            {entry.children.length > 0 && <span className={styles.count}>{entry.children.length} {entry.children.length === 1 ? "item" : "items"}</span>}
+          </div>
         </div>
         <div className={styles.nodeActions}>
-          <button className={styles.iconAction} type="button" title={`Extract ${name}`} aria-label={`Extract ${name}`} onClick={() => onExtract(entry)}><Icon name="download" /></button>
+          {!isBusinessGroup && <button className={styles.iconAction} type="button" title={`Extract ${name}`} aria-label={`Extract ${name}`} onClick={() => onExtract(entry)}><Icon name="download" /></button>}
           <button className={styles.iconAction} type="button" title={`Details for ${name}`} aria-label={`Details for ${name}`} onClick={() => onDetails(entry.node)}><Icon name="circle-info" /></button>
-          <CopyButton value={JSON.stringify(entry.node, null, 2)} className={styles.iconAction} stopPropagation />
+          {supportsLocalActions && <>
+            <button className={styles.iconAction} type="button" title={`Edit local MySQL ${name}`} aria-label={`Edit ${name}`} onClick={() => onLocalAction(entry, "edit")}><Icon name="pen-to-square" /></button>
+            <button className={styles.iconAction} type="button" title={`Duplicate local MySQL ${name}`} aria-label={`Duplicate ${name}`} onClick={() => onLocalAction(entry, "duplicate")}><Icon name="copy" /></button>
+            <button className={styles.iconAction} type="button" title={`Delete local MySQL ${name}`} aria-label={`Delete ${name}`} onClick={() => onLocalAction(entry, "delete")}><Icon name="trash" /></button>
+          </>}
+          {id && <CopyButton value={id} label="Copy ID" className={styles.iconAction} stopPropagation />}
         </div>
       </div>
-      {(expanded || forceExpanded) && entry.children.length > 0 && <div className={styles.children}>{entry.children.map((child, index) => <NodeTree key={`${child.type}-${nodeId(child.node, child.type)}-${index}`} entry={child} depth={depth + 1} forceExpanded={forceExpanded} onExtract={onExtract} onDetails={onDetails} />)}</div>}
+      {(expanded || forceExpanded) && entry.children.length > 0 && <div className={styles.children}>{entry.children.map((child, index) => <NodeTree key={`${child.type}-${nodeId(child.node, child.type)}-${index}`} entry={child} depth={depth + 1} forceExpanded={forceExpanded} expandAll={expandAll} onExtract={onExtract} onDetails={onDetails} onLocalAction={onLocalAction} />)}</div>}
     </div>
+  );
+}
+
+function LocalNodeDialog({
+  action,
+  environment,
+  entries,
+  busy,
+  error,
+  onClose,
+  onSubmit,
+}: {
+  action: LocalAction;
+  environment: MetaEnvironment;
+  entries: TreeEntry[];
+  busy: boolean;
+  error: string;
+  onClose: () => void;
+  onSubmit: (
+    action: LocalAction,
+    fields?: MetaLocalNodeFields,
+    includeChildren?: boolean,
+  ) => void;
+}) {
+  const isCreate = action.mode === "create";
+  const source = action.mode === "create" ? null : action.entry.node;
+  const [nodeType, setNodeType] = useState<MetaCrudNodeType>(
+    action.mode === "create" ? action.nodeType : action.entry.type as MetaCrudNodeType,
+  );
+  const [parentId, setParentId] = useState("");
+  const [name, setName] = useState(source ? nodeName(source, nodeType) : "");
+  const [currency, setCurrency] = useState(source?.currency ? String(source.currency) : "USD");
+  const [status, setStatus] = useState(
+    source?.status !== undefined && source.status !== null
+      ? String(source.status)
+      : source?.account_status !== undefined && source.account_status !== null
+        ? String(source.account_status)
+        : "",
+  );
+  const [effectiveStatus, setEffectiveStatus] = useState(
+    source?.effective_status == null ? "" : String(source.effective_status),
+  );
+  const [objective, setObjective] = useState(
+    source?.objective == null ? "" : String(source.objective),
+  );
+  const [dailyBudget, setDailyBudget] = useState(
+    source?.daily_budget == null ? "" : String(source.daily_budget),
+  );
+  const [lifetimeBudget, setLifetimeBudget] = useState(
+    source?.lifetime_budget == null ? "" : String(source.lifetime_budget),
+  );
+  const [includeChildren, setIncludeChildren] = useState(true);
+
+  const parentTypes: Record<MetaCrudNodeType, MetaCrudNodeType | null> = {
+    business: null,
+    ad_account: "business",
+    campaign: "ad_account",
+    adset: "campaign",
+    ad: "adset",
+  };
+  const requiredParentType = parentTypes[nodeType];
+  const availableParents = requiredParentType
+    ? flattenEntries(entries).filter((entry) => entry.type === requiredParentType)
+    : [];
+  const showStatus = true;
+  const showEffectiveStatus = nodeType === "campaign" || nodeType === "adset" || nodeType === "ad";
+  const showObjective = nodeType === "campaign";
+  const showBudgets = nodeType === "campaign" || nodeType === "adset";
+  const entry = action.mode === "create" ? null : action.entry;
+
+  if (action.mode === "delete") {
+    return (
+      <ExtractionModal
+        title={`Delete ${nodeName(action.entry.node, action.entry.type)} locally`}
+        description={`Environment: ${environment} · MySQL only`}
+        onClose={() => { if (!busy) onClose(); }}
+      >
+        <div className={styles.modalForm}>
+          <p className={styles.localWarning} role="alert">
+            This deletes the selected node and its local child records from MySQL only
+            ({action.entry.type === "business" ? "including its account, campaign, ad set, and ad descendants" : "including descendants under this node"}).
+            It does not delete or change anything on Meta.
+          </p>
+          {error && <p className={styles.error} role="alert">{error}</p>}
+          <div className={styles.fields}>
+            <button className={styles.button} type="button" onClick={onClose} disabled={busy}>Cancel</button>
+            <button className={styles.dangerButton} type="button" onClick={() => onSubmit(action)} disabled={busy}>
+              <Icon name="trash" /> {busy ? "Deleting…" : "Delete from MySQL"}
+            </button>
+          </div>
+        </div>
+      </ExtractionModal>
+    );
+  }
+
+  if (action.mode === "duplicate") {
+    return (
+      <ExtractionModal
+        title={`Duplicate ${nodeName(action.entry.node, action.entry.type)} locally`}
+        description={`Environment: ${environment} · MySQL only`}
+        onClose={() => { if (!busy) onClose(); }}
+      >
+        <div className={styles.modalForm}>
+          <p className={styles.informationalNote}>
+            The copy receives a new local ID, “(Copy)” name, and a paused status where supported.
+            No Meta ads or settings are changed.
+          </p>
+          <label className={styles.inlineCheck}>
+            <input
+              type="checkbox"
+              checked={includeChildren}
+              onChange={(event) => setIncludeChildren(event.target.checked)}
+            />
+            Include children
+          </label>
+          {error && <p className={styles.error} role="alert">{error}</p>}
+          <div className={styles.fields}>
+            <button className={styles.button} type="button" onClick={onClose} disabled={busy}>Cancel</button>
+            <button className={styles.primaryButton} type="button" onClick={() => onSubmit(action, undefined, includeChildren)} disabled={busy}>
+              <Icon name="copy" /> {busy ? "Duplicating…" : "Duplicate locally"}
+            </button>
+          </div>
+        </div>
+      </ExtractionModal>
+    );
+  }
+
+  const submitForm = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const fields: MetaLocalNodeFields = { name: name.trim() };
+    if (isCreate && requiredParentType) fields.parent_id = parentId;
+    if (nodeType === "ad_account") fields.currency = currency.trim();
+    if (showStatus && (status || !isCreate)) fields.status = status.trim() || null;
+    if (showEffectiveStatus && (effectiveStatus || !isCreate)) {
+      fields.effective_status = effectiveStatus.trim() || null;
+    }
+    if (showObjective && (objective || !isCreate)) fields.objective = objective.trim() || null;
+    if (showBudgets) {
+      if (dailyBudget || !isCreate) fields.daily_budget = dailyBudget.trim() || null;
+      if (lifetimeBudget || !isCreate) fields.lifetime_budget = lifetimeBudget.trim() || null;
+    }
+    onSubmit(action, fields);
+  };
+
+  return (
+    <ExtractionModal
+      title={isCreate ? `Add ${CRUD_NODE_TYPES.find((item) => item.value === nodeType)?.label}` : `Edit ${nodeName(entry?.node ?? {}, nodeType)} locally`}
+      description={`Environment: ${environment} · Local MySQL only`}
+      onClose={() => { if (!busy) onClose(); }}
+    >
+      <form className={styles.modalForm} onSubmit={submitForm}>
+        <div className={styles.fields}>
+          {isCreate && <label className={styles.field}>Node type
+            <select value={nodeType} onChange={(event) => {
+              const nextType = event.target.value as MetaCrudNodeType;
+              setNodeType(nextType);
+              setParentId("");
+            }}>
+              {CRUD_NODE_TYPES.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}
+            </select>
+          </label>}
+          {isCreate && requiredParentType && <label className={styles.field}>Parent
+            <select value={parentId} onChange={(event) => setParentId(event.target.value)} required>
+              <option value="">Select {CRUD_NODE_TYPES.find((item) => item.value === requiredParentType)?.label}</option>
+              {availableParents.map((parent) => <option value={nodeId(parent.node, parent.type)} key={nodeId(parent.node, parent.type)}>
+                {nodeName(parent.node, parent.type)} · {nodeId(parent.node, parent.type)}
+              </option>)}
+            </select>
+          </label>}
+          <label className={styles.field}>Name
+            <input value={name} onChange={(event) => setName(event.target.value)} maxLength={255} required />
+          </label>
+          {nodeType === "ad_account" && <label className={styles.field}>Currency
+            <input value={currency} onChange={(event) => setCurrency(event.target.value)} maxLength={8} required />
+          </label>}
+          {showStatus && <label className={styles.field}>Status
+            <input value={status} onChange={(event) => setStatus(event.target.value)} maxLength={64} placeholder="PAUSED" />
+          </label>}
+          {showEffectiveStatus && <label className={styles.field}>Effective status
+            <input value={effectiveStatus} onChange={(event) => setEffectiveStatus(event.target.value)} maxLength={64} />
+          </label>}
+          {showObjective && <label className={styles.field}>Objective
+            <input value={objective} onChange={(event) => setObjective(event.target.value)} maxLength={64} />
+          </label>}
+          {showBudgets && <>
+            <label className={styles.field}>Daily budget
+              <input inputMode="decimal" value={dailyBudget} onChange={(event) => setDailyBudget(event.target.value)} placeholder="0.00000000" />
+            </label>
+            <label className={styles.field}>Lifetime budget
+              <input inputMode="decimal" value={lifetimeBudget} onChange={(event) => setLifetimeBudget(event.target.value)} placeholder="0.00000000" />
+            </label>
+          </>}
+        </div>
+        {error && <p className={styles.error} role="alert">{error}</p>}
+        <div className={styles.fields}>
+          <button className={styles.button} type="button" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className={styles.primaryButton} type="submit" disabled={busy || (isCreate && Boolean(requiredParentType) && !parentId)}>
+            <Icon name={isCreate ? "plus" : "floppy-disk"} /> {busy ? "Saving…" : isCreate ? "Create locally" : "Save local changes"}
+          </button>
+        </div>
+      </form>
+    </ExtractionModal>
   );
 }
 
@@ -330,8 +609,13 @@ export function MetaTreeFeature() {
   const [providers, setProviders] = useState<Provider[]>([]);
   const [providerId, setProviderId] = useState("");
   const [providerError, setProviderError] = useState("");
+  const [capabilityCatalog, setCapabilityCatalog] = useState<Record<string, Record<string, unknown>> | null>(null);
+  const [capabilityError, setCapabilityError] = useState("");
   const [selectedNode, setSelectedNode] = useState<MetaTreeNode | null>(null);
   const [extractModalOpen, setExtractModalOpen] = useState(false);
+  const [localAction, setLocalAction] = useState<LocalAction | null>(null);
+  const [localActionBusy, setLocalActionBusy] = useState(false);
+  const [localActionError, setLocalActionError] = useState("");
   const [nodeType, setNodeType] = useState<MetaNodeType>("business");
   const [targetId, setTargetId] = useState("");
   const [includeChildren, setIncludeChildren] = useState(false);
@@ -344,6 +628,8 @@ export function MetaTreeFeature() {
   const [extracting, setExtracting] = useState(false);
   const [extractionError, setExtractionError] = useState("");
   const [processStatus, setProcessStatus] = useState<ProcessStatus>("idle");
+  const [expandAll, setExpandAll] = useState<boolean | null>(null);
+  const [treeExpansionRevision, setTreeExpansionRevision] = useState(0);
 
   const loadTree = useCallback(async () => {
     setTreeLoading(true);
@@ -387,7 +673,20 @@ export function MetaTreeFeature() {
     return () => { active = false; };
   }, []);
 
+  useEffect(() => {
+    let active = true;
+    metaHierarchyApi.requirements({ environment: "production" }).then((response) => {
+      if (active) setCapabilityCatalog(response.requirements);
+    }).catch((error: unknown) => {
+      if (active) {
+        setCapabilityError(error instanceof Error ? error.message : "Meta node capabilities could not be loaded.");
+      }
+    });
+    return () => { active = false; };
+  }, []);
+
   const entries = useMemo(() => treeEntries(tree), [tree]);
+  const flattenedEntries = useMemo(() => flattenEntries(entries), [entries]);
   const visibleEntries = useMemo(() => {
     const needle = search.trim().toLowerCase();
     return entries
@@ -447,7 +746,7 @@ export function MetaTreeFeature() {
         target_id: nodeType === "profile" ? undefined : targetId || undefined,
         provider_id: providerId ? Number(providerId) : undefined,
         include_children: includeChildren,
-        include_insights: includeInsights,
+        include_insights: supportsAdsInsights && includeInsights,
         date_preset: datePreset,
       });
       setExtraction(response);
@@ -477,12 +776,91 @@ export function MetaTreeFeature() {
     setExtractModalOpen(true);
   };
 
+  const openLocalAction = (entry: TreeEntry, mode: LocalActionMode) => {
+    setLocalAction({ mode, entry });
+    setLocalActionError("");
+  };
+
+  const runLocalAction = async (
+    action: LocalAction,
+    fields?: MetaLocalNodeFields,
+    includeChildren = true,
+  ) => {
+    setLocalActionBusy(true);
+    setLocalActionError("");
+    try {
+      if (action.mode === "create") {
+        await metaHierarchyApi.createLocalNode(action.nodeType, {
+          ...(fields ?? {}),
+          environment,
+        });
+      } else {
+        const id = nodeId(action.entry.node, action.entry.type);
+        if (action.mode === "edit") {
+          await metaHierarchyApi.updateLocalNode(
+            action.entry.type as MetaCrudNodeType,
+            id,
+            environment,
+            fields ?? {},
+          );
+        } else if (action.mode === "duplicate") {
+          await metaHierarchyApi.duplicateLocalNode(
+            action.entry.type as MetaCrudNodeType,
+            id,
+            environment,
+            includeChildren,
+          );
+        } else {
+          await metaHierarchyApi.deleteLocalNode(
+            action.entry.type as MetaCrudNodeType,
+            id,
+            environment,
+          );
+        }
+      }
+      await loadTree();
+      setLocalAction(null);
+    } catch (error) {
+      setLocalActionError(error instanceof Error ? error.message : "The local MySQL operation failed.");
+    } finally {
+      setLocalActionBusy(false);
+    }
+  };
+
   const treeLoaded = tree?.environment === environment && !treeLoading;
-  const businessCount = treeLoaded ? asNodes(tree?.businesses).length : 0;
-  const noStoredBusinesses = treeLoaded && businessCount === 0;
+  const businessCount = treeLoaded
+    ? asNodes(tree?.businesses).filter((business) => business.node_type !== "business_group").length
+    : 0;
+  const accountCount = treeLoaded
+    ? flattenedEntries.filter((entry) => entry.type === "ad_account").length
+    : 0;
+  const campaignCount = treeLoaded
+    ? flattenedEntries.filter((entry) => entry.type === "campaign").length
+    : 0;
+  const adsetCount = treeLoaded
+    ? flattenedEntries.filter((entry) => entry.type === "adset").length
+    : 0;
+  const adCount = treeLoaded
+    ? flattenedEntries.filter((entry) => entry.type === "ad").length
+    : 0;
+  const pageCount = treeLoaded
+    ? flattenedEntries.filter((entry) => entry.type === "page").length
+    : 0;
+  const treeSummary = [
+    ...(businessCount > 0 ? [countLabel(businessCount, "Business", "Businesses")] : []),
+    countLabel(accountCount, "Account"),
+    countLabel(campaignCount, "Campaign"),
+    countLabel(adsetCount, "Ad Set", "Ad Sets"),
+    countLabel(adCount, "Ad"),
+    ...(pageCount > 0 ? [countLabel(pageCount, "Page")] : []),
+  ].join(" · ");
+  const noStoredBusinesses = treeLoaded && businessCount === 0 && accountCount === 0;
   const showFirstRun = noStoredBusinesses && search.trim() === "";
   const automaticProviderSlug = environment === "sandbox" && nodeType !== "page" ? "meta-sandbox" : "meta-production";
   const automaticProvider = providers.find((provider) => provider.slug === automaticProviderSlug);
+  const nodeCapabilities = capabilityCatalog?.[nodeType];
+  const supportsDiscovery = nodeCapabilities?.supports_discovery === true;
+  const supportsAdsInsights = nodeCapabilities?.supports_ads_insights === true;
   const persistenceFailure = Boolean(extraction?.errors.some((issue) => issue.step?.startsWith("persist_")));
   const processSteps = [
     {
@@ -528,6 +906,12 @@ export function MetaTreeFeature() {
           Search tree
           <input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="Search names, IDs, or status" disabled={!treeLoaded} />
         </label>}
+        <button className={styles.button} type="button" onClick={() => {
+          setLocalAction({ mode: "create", nodeType: "business" });
+          setLocalActionError("");
+        }}>
+          <Icon name="plus" /> Add Node
+        </button>
         <button className={styles.button} type="button" onClick={() => void loadTree()} disabled={treeLoading}>
           <Icon name="arrows-rotate" /> {treeLoading ? "Refreshing…" : "Refresh Stored Tree"}
         </button>
@@ -541,7 +925,29 @@ export function MetaTreeFeature() {
             <p>Expand a branch to inspect its children. Extraction is always a separate, confirmed action.</p>
           </div>
           <div className={styles.sectionActions}>
-            <span className={styles.count}>{businessCount} {businessCount === 1 ? "business" : "businesses"}</span>
+            <span className={styles.treeSummary}>{treeLoaded ? treeSummary : "Loading counts…"}</span>
+            <button
+              className={styles.toolbarButton}
+              type="button"
+              onClick={() => {
+                setExpandAll(true);
+                setTreeExpansionRevision((revision) => revision + 1);
+              }}
+              disabled={!treeLoaded || entries.length === 0}
+            >
+              Expand All
+            </button>
+            <button
+              className={styles.toolbarButton}
+              type="button"
+              onClick={() => {
+                setExpandAll(false);
+                setTreeExpansionRevision((revision) => revision + 1);
+              }}
+              disabled={!treeLoaded || entries.length === 0}
+            >
+              Collapse All
+            </button>
             <AskAIButton
               scope="meta_ads"
               title="Meta Tree Analysis"
@@ -553,7 +959,7 @@ export function MetaTreeFeature() {
           <FirstRunGuide onExtract={openExtractionModal} />
         ) : visibleEntries.length ? (
           <div className={styles.tree}>
-            {visibleEntries.map((entry, index) => <NodeTree key={`${entry.type}-${nodeId(entry.node, entry.type)}-${index}`} entry={entry} depth={0} forceExpanded={Boolean(search.trim())} onExtract={openNodeExtraction} onDetails={setSelectedNode} />)}
+            {visibleEntries.map((entry, index) => <NodeTree key={`${entry.type}-${nodeId(entry.node, entry.type)}-${index}-${treeExpansionRevision}`} entry={entry} depth={0} forceExpanded={Boolean(search.trim()) || entry.node.node_type === "business_group"} expandAll={expandAll} onExtract={openNodeExtraction} onDetails={setSelectedNode} onLocalAction={openLocalAction} />)}
           </div>
         ) : <EmptyState>{search.trim() ? "No stored hierarchy matches this search." : "No stored hierarchy is available for this environment."}</EmptyState>}
       </section>
@@ -563,6 +969,18 @@ export function MetaTreeFeature() {
           return <div className={styles.detailField} key={field}><dt>{field}</dt><dd><span className={field === "raw_json" || (typeof value === "object" && value !== null) ? styles.jsonValue : undefined}>{rendered}</span>{value !== null && value !== undefined && <CopyButton value={typeof value === "string" ? value : rendered} />}</dd></div>;
         })}</dl>}
       </DetailDrawer>
+      {localAction && <LocalNodeDialog
+        key={`${localAction.mode}-${localAction.mode === "create" ? localAction.nodeType : nodeId(localAction.entry.node, localAction.entry.type)}`}
+        action={localAction}
+        environment={environment}
+        entries={entries}
+        busy={localActionBusy}
+        error={localActionError}
+        onClose={() => setLocalAction(null)}
+        onSubmit={(action, fields, includeChildren) => {
+          void runLocalAction(action, fields, includeChildren);
+        }}
+      />}
       {extractModalOpen && (
         <ExtractionModal
           title={`Extract ${NODE_TYPES.find((item) => item.value === nodeType)?.label ?? nodeType}`}
@@ -577,14 +995,14 @@ export function MetaTreeFeature() {
                   <select value={nodeType} onChange={(event) => {
                     const selectedNodeType = event.target.value as MetaNodeType;
                     setNodeType(selectedNodeType);
-                    if (selectedNodeType === "profile" || selectedNodeType === "business") setIncludeInsights(false);
+                    if (capabilityCatalog?.[selectedNodeType]?.supports_ads_insights !== true) setIncludeInsights(false);
                     resetExtractionCheck();
                   }}>
                     {NODE_TYPES.map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}
                   </select>
                 </label>
                 {nodeType !== "profile" && <label className={styles.field}>Target ID (optional)
-                  <input value={targetId} onChange={(event) => { setTargetId(event.target.value); resetExtractionCheck(); }} placeholder="Leave blank for discovery" />
+                  <input value={targetId} onChange={(event) => { setTargetId(event.target.value); resetExtractionCheck(); }} placeholder={supportsDiscovery ? "Leave blank for discovery" : "Enter target ID"} />
                 </label>}
                 <label className={styles.field}>Provider
                   <select value={providerId} onChange={(event) => { setProviderId(event.target.value); resetExtractionCheck(); }}>
@@ -597,15 +1015,21 @@ export function MetaTreeFeature() {
                   <label className={styles.inlineCheck}>
                     <input
                       type="checkbox"
-                      checked={nodeType === "profile" || nodeType === "business" ? false : includeInsights}
-                      disabled={nodeType === "profile" || nodeType === "business"}
+                      checked={supportsAdsInsights && includeInsights}
+                      disabled={!supportsAdsInsights || Boolean(capabilityError)}
                       onChange={(event) => setIncludeInsights(event.target.checked)}
                     />
                     Include Insights
                   </label>
-                  {(nodeType === "profile" || nodeType === "business") && (
+                  {!capabilityCatalog && !capabilityError && (
+                    <p className={styles.informationalNote} role="note">Loading Meta node capabilities…</p>
+                  )}
+                  {capabilityError && (
+                    <p className={styles.informationalNote} role="note">Capabilities could not be loaded; Ads Insights remain disabled.</p>
+                  )}
+                  {capabilityCatalog && !supportsAdsInsights && (
                     <p className={styles.informationalNote} role="note">
-                      Meta does not provide Insights on Profile or Business nodes. Select Ad Account, Campaign, Ad Set, or Ad.
+                      Meta Ads Insights are not available for {nodeType.replace("_", " ")} nodes. Select Ad Account, Campaign, Ad Set, or Ad.
                     </p>
                   )}
                 </div>

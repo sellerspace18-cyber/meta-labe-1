@@ -5,6 +5,7 @@ import type {
   WhatsAppApproveDraftRequest,
   WhatsAppCustomerProfile,
   WhatsAppCustomersResponse,
+  WhatsAppDeleteSessionResponse,
   WhatsAppSendMessageRequest,
   WhatsAppSession,
   WhatsAppSessionRequest,
@@ -14,9 +15,12 @@ import type {
 } from "./types";
 
 export function fetchWhatsAppSessions(): Promise<WhatsAppSessionsResponse> {
-  return baseRequest<unknown>("/api/whatsapp-web/sessions").then((value) =>
-    Array.isArray(value) ? value as WhatsAppSessionsResponse : [],
-  );
+  return baseRequest<unknown>("/api/whatsapp-web/sessions").then((value) => {
+    if (!Array.isArray(value)) throw new Error("WhatsApp sessions returned an unexpected response.");
+    return value.filter((session): session is WhatsAppSession =>
+      typeof session?.session_id === "string" && typeof session?.status === "string",
+    );
+  });
 }
 export const listSessions = fetchWhatsAppSessions;
 
@@ -53,12 +57,27 @@ export function updateWhatsAppSession(
   );
 }
 
+export function deleteWhatsAppSession(
+  sessionId: string,
+  deleteMessages: boolean,
+): Promise<WhatsAppDeleteSessionResponse> {
+  return baseRequest<WhatsAppDeleteSessionResponse>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}?delete_messages=${deleteMessages}`,
+    { method: "DELETE" },
+  );
+}
+
 export function fetchWhatsAppCustomers(sessionId: string): Promise<WhatsAppCustomersResponse> {
   return baseRequest<unknown>(
     `/api/whatsapp-web/customers?session_id=${encodeURIComponent(sessionId)}`,
-  ).then((value) =>
-    Array.isArray(value) ? value as WhatsAppCustomersResponse : [],
-  );
+  ).then((value) => {
+    if (!Array.isArray(value)) throw new Error("WhatsApp conversations returned an unexpected response.");
+    return value.filter((customer): customer is WhatsAppCustomerProfile =>
+      typeof customer?.session_id === "string"
+      && customer.session_id === sessionId
+      && typeof customer.phone_number === "string",
+    );
+  });
 }
 
 export const listCustomers = fetchWhatsAppCustomers;
@@ -67,13 +86,28 @@ export function fetchWhatsAppThread(
   sessionId: string,
   phoneNumber: string,
 ): Promise<WhatsAppThreadResponse> {
-  return baseRequest<WhatsAppThreadResponse>(
+  return baseRequest<unknown>(
     `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/thread?session_id=${encodeURIComponent(sessionId)}`,
-  ).then((value) => ({
-    ...value,
-    messages: Array.isArray(value.messages) ? value.messages : [],
-    drafts: Array.isArray(value.drafts) ? value.drafts : [],
-  }));
+  ).then((value) => {
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      throw new Error("WhatsApp conversation returned an unexpected response.");
+    }
+    const thread = value as Partial<WhatsAppThreadResponse>;
+    if (
+      !thread.customer
+      || thread.customer.session_id !== sessionId
+      || thread.customer.phone_number !== phoneNumber
+      || !Array.isArray(thread.messages)
+      || !Array.isArray(thread.drafts)
+    ) {
+      throw new Error("WhatsApp conversation response did not match the selected number and customer.");
+    }
+    return {
+      customer: thread.customer,
+      messages: thread.messages,
+      drafts: thread.drafts,
+    };
+  });
 }
 
 export const getCustomerThread = fetchWhatsAppThread;

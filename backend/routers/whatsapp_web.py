@@ -5,7 +5,7 @@ import hmac
 import json
 from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Path, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Path, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 
 import config
@@ -18,7 +18,11 @@ from backend.schemas import (
 )
 from backend.services import whatsapp_web as whatsapp_web_service
 from backend.services.whatsapp_events import subscribe, unsubscribe
-from backend.services.auth import require_auth, resolve_workspace_owner_id
+from backend.services.auth import (
+    assert_workspace_write_access,
+    require_auth,
+    resolve_workspace_owner_id,
+)
 
 
 router = APIRouter(prefix="/whatsapp-web", tags=["WhatsApp Web"])
@@ -67,7 +71,8 @@ async def whatsapp_events(
 
 
 @router.post("/webhook")
-def receive_webhook(
+async def receive_webhook(
+    request: Request,
     payload: WhatsAppWebWebhookRequest,
     bridge_secret: str | None = Header(default=None, alias="X-Bridge-Secret"),
 ) -> dict[str, Any]:
@@ -75,14 +80,20 @@ def receive_webhook(
     expected_secret = config.WA_BRIDGE_SECRET
     if expected_secret and not hmac.compare_digest(bridge_secret or "", expected_secret):
         raise HTTPException(status_code=401, detail="Bridge authentication failed.")
-    return whatsapp_web_service.process_webhook(payload.model_dump(exclude_none=True))
+    values = payload.model_dump(exclude_none=True)
+    raw_payload = await request.json()
+    if isinstance(raw_payload, dict):
+        for field in ("button_reply", "list_reply", "interactive_reply", "interactive"):
+            if field in raw_payload:
+                values[field] = raw_payload[field]
+    return whatsapp_web_service.process_webhook(values)
 
 
 @router.get("/sessions")
 def list_sessions(
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> list[dict[str, Any]]:
-    return whatsapp_web_service.list_sessions_with_bridge()
+    return whatsapp_web_service.list_sessions_with_bridge(workspace_owner_id)
 
 
 @router.post("/sessions/{session_id}/start")
@@ -91,7 +102,7 @@ def start_session(
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.start_session(session_id)
+        return whatsapp_web_service.start_session(session_id, workspace_owner_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
@@ -102,7 +113,7 @@ def get_session_status(
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.session_status(session_id)
+        return whatsapp_web_service.session_status(session_id, workspace_owner_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
@@ -113,7 +124,7 @@ def logout_session(
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
     try:
-        return whatsapp_web_service.logout_session(session_id)
+        return whatsapp_web_service.logout_session(session_id, workspace_owner_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
@@ -123,11 +134,34 @@ def update_session(
     session_id: str,
     request: WhatsAppWebSessionUpdate,
     workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
 ) -> dict[str, Any]:
+    assert_workspace_write_access(current_user, workspace_owner_id)
     try:
         return whatsapp_web_service.rename_session(
             session_id,
             request.display_name,
+            workspace_owner_id,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.delete("/sessions/{session_id}")
+def delete_session(
+    session_id: str,
+    delete_messages: bool = Query(default=False),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    assert_workspace_write_access(current_user, workspace_owner_id)
+    try:
+        return whatsapp_web_service.delete_session(
+            session_id,
+            workspace_owner_id,
+            delete_messages=delete_messages,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -145,6 +179,7 @@ def list_customers(
         return whatsapp_web_service.customers(
             session_id,
             limit=limit,
+            owner_user_id=workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -160,6 +195,7 @@ def get_customer_thread(
         return whatsapp_web_service.customer_thread(
             session_id,
             phone_number,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Customer was not found.") from None
@@ -177,6 +213,7 @@ def update_customer(
             session_id,
             phone_number,
             request.model_dump(exclude_unset=True),
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -197,6 +234,7 @@ def delete_customer(
         deleted = whatsapp_web_service.delete_customer(
             session_id,
             phone_number,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -217,6 +255,7 @@ def analyze_customer(
         return whatsapp_web_service.analyze_customer(
             session_id,
             phone_number,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Latest inbound message was not found.") from None
@@ -234,6 +273,7 @@ def delete_message(
         deleted = whatsapp_web_service.delete_message(
             session_id,
             message_id,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -256,6 +296,7 @@ def approve_draft(
             draft_id,
             request.session_id,
             request.edited_text,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
@@ -278,6 +319,7 @@ def discard_draft(
         return whatsapp_web_service.discard_draft(
             draft_id,
             session_id,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
@@ -293,6 +335,7 @@ def send_message(
     try:
         return whatsapp_web_service.send_message(
             request.model_dump(exclude_none=True),
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -306,7 +349,7 @@ def fetch_media(
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> Response:
     try:
-        content, media_type = whatsapp_web_service.media(filename)
+        content, media_type = whatsapp_web_service.media(filename, workspace_owner_id)
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
     if not media_type.startswith(("image/", "audio/")):
@@ -343,6 +386,7 @@ async def send_media(
             content,
             mime_type,
             caption,
+            workspace_owner_id,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None

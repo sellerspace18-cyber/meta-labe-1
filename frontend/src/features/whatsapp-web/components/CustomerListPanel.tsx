@@ -2,15 +2,19 @@
 
 import { EmptyState, Panel } from "@/components/ui";
 import styles from "../WhatsAppWebFeature.module.css";
-import type { WhatsAppCustomer } from "../types";
+import type { WhatsAppCustomer, WhatsAppSession } from "../types";
 
 interface CustomerListPanelProps {
-  sessionId: string;
+  sessions: WhatsAppSession[];
+  sessionFilterId: string | null;
+  sessionColors: Record<string, string>;
   customers: WhatsAppCustomer[];
   selectedPhone: string;
+  selectedSessionId: string;
   loading: boolean;
   working: string;
-  onSelectCustomer: (phoneNumber: string) => void;
+  onSelectCustomer: (sessionId: string, phoneNumber: string) => void;
+  onFilterSession: (sessionId: string | null) => void;
   onRefresh: () => void;
 }
 
@@ -19,22 +23,26 @@ function missingValue(value: string | null | undefined) {
 }
 
 export function CustomerListPanel({
-  sessionId,
+  sessions,
+  sessionFilterId,
+  sessionColors,
   customers,
   selectedPhone,
+  selectedSessionId,
   loading,
   working,
   onSelectCustomer,
+  onFilterSession,
   onRefresh,
 }: CustomerListPanelProps) {
   return (
     <Panel
-      title={`Customers · ${sessionId || "Select a session"}`}
+      title="Conversations"
       action={
         <button
           className="button button-secondary"
           type="button"
-          disabled={!sessionId || working === "customers"}
+          disabled={!sessions.length || working === "customers"}
           onClick={onRefresh}
         >
           {working === "customers" ? "Refreshing…" : "Refresh"}
@@ -43,36 +51,82 @@ export function CustomerListPanel({
     >
       {loading ? (
         <EmptyState>Loading stored customer profiles…</EmptyState>
-      ) : !sessionId ? (
+      ) : !sessions.length ? (
         <EmptyState>Select a session to load its customers.</EmptyState>
-      ) : customers.length === 0 ? (
-        <EmptyState>No stored customer profiles for this session.</EmptyState>
       ) : (
-        <div className={styles.customerList}>
-          {customers.map((customer) => (
+        <>
+          <div className={styles.numberFilters} aria-label="Filter conversations by WhatsApp number">
             <button
-              className={`${styles.customerButton} ${selectedPhone === customer.phone_number ? styles.selectedCustomer : ""}`}
-              key={`${customer.session_id}:${customer.phone_number}`}
+              className={`${styles.numberFilter} ${sessionFilterId === null ? styles.selectedNumberFilter : ""}`}
               type="button"
-              onClick={() => onSelectCustomer(customer.phone_number)}
+              aria-pressed={sessionFilterId === null}
+              onClick={() => onFilterSession(null)}
             >
-              <span className={styles.customerTop}>
-                <strong>{customer.phone_number}</strong>
-                {customer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
-              </span>
-              <span className={styles.customerMeta}>
-                <span>{missingValue(customer.extracted_name)}</span>
-                <span>Product: {missingValue(customer.last_product)}</span>
-                <span>Intent: {missingValue(customer.last_intent)}</span>
-                <span>Tone: {missingValue(customer.last_tone)}</span>
-                <span>{customer.total_messages} messages</span>
-                <span className={styles.pendingBadge}>
-                  Pending Draft: {customer.pending_drafts_count ?? "—"}
-                </span>
-              </span>
+              All Numbers
             </button>
-          ))}
-        </div>
+            {sessions.map((session) => {
+              const label = session.display_name || session.phone_number || session.session_id;
+              const color = sessionColors[session.session_id];
+              return (
+                <button
+                  className={`${styles.numberFilter} ${sessionFilterId === session.session_id ? styles.selectedNumberFilter : ""}`}
+                  key={session.session_id}
+                  type="button"
+                  aria-pressed={sessionFilterId === session.session_id}
+                  onClick={() => onFilterSession(session.session_id)}
+                >
+                  <span className={styles.sessionColorDot} style={{ backgroundColor: color }} aria-hidden="true" />
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {customers.length === 0 ? (
+            <EmptyState>
+              {sessionFilterId === null
+                ? "No stored customer profiles across your numbers yet."
+                : "No stored customer profiles for this number yet."}
+            </EmptyState>
+          ) : (
+            <div className={styles.customerList}>
+              {customers.map((customer) => {
+                const color = sessionColors[customer.session_id];
+                const label = sessions.find((session) => session.session_id === customer.session_id);
+                const selected = selectedSessionId === customer.session_id
+                  && selectedPhone === customer.phone_number;
+                return (
+                  <button
+                    className={`${styles.customerButton} ${selected ? styles.selectedCustomer : ""}`}
+                    key={`${customer.session_id}:${customer.phone_number}`}
+                    type="button"
+                    aria-current={selected ? "true" : undefined}
+                    style={{ borderLeftColor: color }}
+                    onClick={() => onSelectCustomer(customer.session_id, customer.phone_number)}
+                  >
+                    <span className={styles.customerTop}>
+                      <strong>{customer.phone_number}</strong>
+                      {customer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
+                    </span>
+                    <span className={styles.customerMeta}>
+                      <span className={styles.conversationSession}>
+                        <span className={styles.sessionColorDot} style={{ backgroundColor: color }} aria-hidden="true" />
+                        {label?.display_name || label?.phone_number || customer.session_id}
+                      </span>
+                      <span>{missingValue(customer.extracted_name)}</span>
+                      <span>Product: {missingValue(customer.last_product)}</span>
+                      <span>Intent: {missingValue(customer.last_intent)}</span>
+                      <span>Tone: {missingValue(customer.last_tone)}</span>
+                      <span>{customer.total_messages} messages</span>
+                      <span className={styles.pendingBadge}>
+                        Pending Draft: {customer.pending_drafts_count ?? "—"}
+                      </span>
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </>
       )}
     </Panel>
   );

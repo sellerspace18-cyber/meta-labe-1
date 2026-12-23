@@ -3,7 +3,7 @@
 from decimal import Decimal
 from typing import Any
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 
 from backend.schemas.meta_hierarchy import (
     MetaBreakdownAnalyticsRow,
@@ -22,6 +22,10 @@ from backend.schemas.meta_hierarchy import (
     MetaNodeType,
     MetaTreeExtractRequest,
     MetaTreeExtractionResponse,
+    MetaCrudNodeType,
+    MetaLocalNodeCreate,
+    MetaLocalNodeDuplicate,
+    MetaLocalNodeUpdate,
 )
 from backend.services import (
     meta_analytics,
@@ -29,7 +33,10 @@ from backend.services import (
     meta_hierarchy,
     meta_hierarchy_sync,
 )
-from backend.services.auth import require_auth, resolve_workspace_owner_id
+from backend.services.auth import (
+    require_auth,
+    resolve_workspace_owner_id,
+)
 from backend.services.meta_requirements import (
     check_extraction_readiness,
     get_meta_requirements_catalog,
@@ -38,6 +45,7 @@ from backend.services.meta_tree_extractor import (
     extract_meta_node,
     get_stored_meta_tree,
 )
+from database import meta_hierarchy_repo
 router = APIRouter(prefix="/meta-hierarchy", tags=["Meta Hierarchy"])
 _DECIMAL_BREAKDOWN_FIELDS = ("spend", "ctr", "cpc", "cpm")
 
@@ -53,6 +61,131 @@ def _decimal_text(value: Any) -> str | None:
     if value is None:
         return None
     return format(value, "f") if isinstance(value, Decimal) else str(value)
+
+
+def _local_node_result(node: dict[str, Any]) -> dict[str, Any]:
+    return {
+        key: _decimal_text(value) if isinstance(value, Decimal) else value
+        for key, value in node.items()
+    }
+
+
+def _raise_local_node_error(error: Exception) -> None:
+    if isinstance(error, meta_hierarchy_repo.MetaHierarchyNodeNotFoundError):
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    if isinstance(error, ValueError):
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    raise error
+
+
+@router.post(
+    "/nodes/{node_type}",
+    status_code=status.HTTP_201_CREATED,
+)
+def create_local_node(
+    node_type: MetaCrudNodeType,
+    request: MetaLocalNodeCreate,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        node = meta_hierarchy.create_local_node(
+            node_type,
+            request.environment,
+            workspace_owner_id,
+            current_user,
+            request.parent_id,
+            request.model_dump(
+                exclude={"environment", "parent_id"},
+                exclude_unset=True,
+            ),
+        )
+    except (ValueError, meta_hierarchy_repo.MetaHierarchyNodeNotFoundError) as error:
+        _raise_local_node_error(error)
+    return {
+        "storage": "local_mysql",
+        "node": _local_node_result(node),
+    }
+
+
+@router.patch("/nodes/{node_type}/{node_id}")
+def update_local_node(
+    node_type: MetaCrudNodeType,
+    node_id: str = Path(..., min_length=1, max_length=128),
+    request: MetaLocalNodeUpdate = ...,
+    environment: MetaEnvironment = "production",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        node = meta_hierarchy.update_local_node(
+            node_type,
+            node_id,
+            environment,
+            workspace_owner_id,
+            current_user,
+            request.model_dump(exclude_unset=True),
+        )
+    except (ValueError, meta_hierarchy_repo.MetaHierarchyNodeNotFoundError) as error:
+        _raise_local_node_error(error)
+    return {
+        "storage": "local_mysql",
+        "node": _local_node_result(node),
+    }
+
+
+@router.post("/nodes/{node_type}/{node_id}/duplicate")
+def duplicate_local_node(
+    node_type: MetaCrudNodeType,
+    node_id: str = Path(..., min_length=1, max_length=128),
+    request: MetaLocalNodeDuplicate = ...,
+    environment: MetaEnvironment = "production",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        node, counts = meta_hierarchy.duplicate_local_node(
+            node_type,
+            node_id,
+            environment,
+            workspace_owner_id,
+            current_user,
+            request.include_children,
+        )
+    except (ValueError, meta_hierarchy_repo.MetaHierarchyNodeNotFoundError) as error:
+        _raise_local_node_error(error)
+    return {
+        "storage": "local_mysql",
+        "node": _local_node_result(node),
+        "include_children": request.include_children,
+        "created_counts": counts,
+    }
+
+
+@router.delete("/nodes/{node_type}/{node_id}")
+def delete_local_node(
+    node_type: MetaCrudNodeType,
+    node_id: str = Path(..., min_length=1, max_length=128),
+    environment: MetaEnvironment = "production",
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+    current_user: dict[str, Any] = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        counts = meta_hierarchy.delete_local_node(
+            node_type,
+            node_id,
+            environment,
+            workspace_owner_id,
+            current_user,
+        )
+    except (ValueError, meta_hierarchy_repo.MetaHierarchyNodeNotFoundError) as error:
+        _raise_local_node_error(error)
+    return {
+        "storage": "local_mysql",
+        "node_type": node_type,
+        "node_id": node_id,
+        "deleted_counts": counts,
+    }
 
 
 @router.get("/requirements")

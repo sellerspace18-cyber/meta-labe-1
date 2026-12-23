@@ -10,7 +10,11 @@ import requests
 
 _BUSINESS_FIELDS = "id,name,verification_status"
 _ACCOUNT_FIELDS = (
-    "id,account_id,name,currency,timezone_name,account_status,amount_spent,balance"
+    "id,account_id,name,currency,timezone_name,account_status,amount_spent,balance,"
+    "business{id,name}"
+)
+_DISCOVERY_ACCOUNT_FIELDS = (
+    "id,account_id,name,currency,account_status,business{id,name}"
 )
 _PAGE_FIELDS = "id,name,category,fan_count,followers_count"
 _CAMPAIGN_FIELDS = (
@@ -81,11 +85,17 @@ class MetaHierarchyAPIError(RuntimeError):
         status_code: int | None = None,
         error_code: str | None = None,
         meta_code: str | None = None,
+        meta_subcode: str | None = None,
+        meta_type: str | None = None,
+        meta_message: str | None = None,
     ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.error_code = error_code or "META_API_ERR"
         self.meta_code = meta_code
+        self.meta_subcode = meta_subcode
+        self.meta_type = meta_type
+        self.meta_message = meta_message
 
 
 class MetaHierarchyGraphClient:
@@ -100,7 +110,7 @@ class MetaHierarchyGraphClient:
         app_id: str = "",
         base_url: str = "https://graph.facebook.com",
         max_pages: int = 100,
-        timeout: int = 15,
+        timeout: int = 45,
     ) -> None:
         if not access_token:
             raise ValueError("Meta access token is required.")
@@ -142,12 +152,19 @@ class MetaHierarchyGraphClient:
         }
         if self._app_id:
             headers["User-Agent"] = f"MetaLab/{self._app_id}"
-        response = requests.get(
-            f"{self._base_url}/{self._api_version}/{endpoint.lstrip('/')}",
-            headers=headers,
-            params=params,
-            timeout=self._timeout,
-        )
+        try:
+            response = requests.get(
+                f"{self._base_url}/{self._api_version}/{endpoint.lstrip('/')}",
+                headers=headers,
+                params=params,
+                timeout=self._timeout,
+            )
+        except requests.exceptions.Timeout:
+            raise MetaHierarchyAPIError(
+                "Meta took too long to respond (timeout). Retry or select a "
+                "shorter Date Preset (e.g., Last 7 days).",
+                status_code=504,
+            ) from None
         response_headers = getattr(response, "headers", {})
         if response_headers:
             normalized_headers = {
@@ -172,19 +189,60 @@ class MetaHierarchyGraphClient:
             graph_error = error if isinstance(error, dict) else {}
             code = str(graph_error.get("code", ""))
             status = response.status_code
-            message = (
-                "Meta rejected the hierarchy request because a permission is missing."
-                if code == "200"
-                else f"Meta hierarchy request failed (HTTP {status}, code {code or 'unknown'})."
-            )
-            error_code = "META_AUTH_200" if code == "200" else "META_API_ERR"
+            message, error_code = self._translated_error(code)
             raise MetaHierarchyAPIError(
                 message,
                 status_code=status,
                 error_code=error_code,
                 meta_code=code or None,
+                meta_subcode=(
+                    str(graph_error.get("error_subcode"))
+                    if graph_error.get("error_subcode") is not None
+                    else None
+                ),
+                meta_type=(
+                    str(graph_error.get("type"))
+                    if graph_error.get("type") is not None
+                    else None
+                ),
+                meta_message=(
+                    str(graph_error.get("message"))
+                    if graph_error.get("message") is not None
+                    else None
+                ),
             )
         return payload
+
+    @staticmethod
+    def _translated_error(code: str) -> tuple[str, str]:
+        if code == "190":
+            return (
+                "The Meta token is expired, invalid, or revoked. Generate or update "
+                "the token in Noyau Connections.",
+                "META_API_ERR",
+            )
+        if code in {"10", "200", "294"}:
+            return (
+                "Meta permission is missing or this asset is not assigned. Check "
+                "System User > Assign Assets and the required read scope.",
+                "META_AUTH_200" if code == "200" else "META_API_ERR",
+            )
+        if code in {"4", "17", "32", "613", "80004"}:
+            return (
+                "Meta is temporarily rate-limiting this request. Wait and retry.",
+                "META_API_ERR",
+            )
+        if code == "100":
+            return (
+                "Meta rejected this request because an ID format, parameter, or "
+                "supported edge is invalid.",
+                "META_API_ERR",
+            )
+        return (
+            "Meta could not complete this hierarchy request. Review the asset, "
+            "permissions, and provider connection, then retry.",
+            "META_API_ERR",
+        )
 
     def _request(
         self,
@@ -222,7 +280,7 @@ class MetaHierarchyGraphClient:
                 operation=operation,
                 account_or_session=account_or_session,
             )
-            data = payload.get("data", [])
+            data = payload.get("data")
             if not isinstance(data, list):
                 raise MetaHierarchyAPIError("Meta returned an invalid data page.")
             if any(not isinstance(row, dict) for row in data):
@@ -267,8 +325,22 @@ class MetaHierarchyGraphClient:
     def fetch_businesses(self) -> list[dict[str, Any]]:
         return self._get_all(
             "me/businesses",
-            fields=_BUSINESS_FIELDS,
+            fields="id,name",
             operation="meta_hierarchy_businesses",
+        )
+
+    def fetch_my_ad_accounts(self) -> list[dict[str, Any]]:
+        return self._get_all(
+            "me/adaccounts",
+            fields=_DISCOVERY_ACCOUNT_FIELDS,
+            operation="meta_hierarchy_my_ad_accounts",
+        )
+
+    def fetch_my_pages(self) -> list[dict[str, Any]]:
+        return self._get_all(
+            "me/accounts",
+            fields="id,name,category,access_token",
+            operation="meta_hierarchy_my_pages",
         )
 
     def fetch_business(self, business_id: str) -> dict[str, Any]:
@@ -361,6 +433,8 @@ class MetaHierarchyGraphClient:
             node_id = f"act_{node_id}"
         if node_type == "profile" and edge == "businesses":
             return self.fetch_businesses()
+        if node_type == "profile" and edge == "pages":
+            return self.fetch_my_pages()
         if node_type == "business" and edge == "ad_accounts":
             return self.fetch_ad_accounts(node_id)
         if node_type == "business" and edge == "pages":

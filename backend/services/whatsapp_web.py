@@ -18,6 +18,7 @@ from database.whatsapp_web_repo import (
     get_session,
     get_latest_inbound_message,
     get_reply_draft,
+    delete_session as delete_session_record,
     insert_message,
     list_customer_drafts,
     list_customer_messages,
@@ -72,6 +73,33 @@ def _timestamp(value: int | None) -> datetime:
         raise ValueError("WhatsApp Web message timestamp is invalid.") from None
 
 
+def _interactive_reply_text(payload: dict[str, Any]) -> str:
+    candidates = [
+        payload.get("button_reply"),
+        payload.get("list_reply"),
+        payload.get("interactive_reply"),
+        payload.get("interactive"),
+    ]
+    for candidate in candidates:
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate.strip()
+        if not isinstance(candidate, dict):
+            continue
+        nested_candidates = [
+            candidate.get("button_reply"),
+            candidate.get("list_reply"),
+            candidate,
+        ]
+        for nested in nested_candidates:
+            if not isinstance(nested, dict):
+                continue
+            for field in ("title", "text", "description"):
+                value = nested.get(field)
+                if isinstance(value, str) and value.strip():
+                    return value.strip()
+    return ""
+
+
 def _ensure_send_allowed() -> None:
     config.reload_config()
     if (
@@ -83,9 +111,16 @@ def _ensure_send_allowed() -> None:
         )
 
 
-def _ensure_session_send_allowed(session_id: str) -> None:
+def _ensure_session_send_allowed(
+    session_id: str,
+    owner_user_id: int | None = None,
+) -> None:
     _ensure_send_allowed()
-    sent_count = count_recent_outbound_messages(session_id, minutes=60)
+    sent_count = count_recent_outbound_messages(
+        session_id,
+        minutes=60,
+        owner_user_id=owner_user_id,
+    )
     if sent_count >= config.WA_MAX_SENDS_PER_HOUR:
         raise WhatsAppSendRateLimitError(
             f"Session {session_id} has reached its hourly send limit "
@@ -101,20 +136,20 @@ def _assert_session_owner(
 ) -> None:
     if owner_user_id is None:
         return
-    session = get_session(session_id)
-    if session is None:
-        if allow_unowned:
-            return
-        raise LookupError("WhatsApp session was not found.")
-    current_owner_id = session.get("owner_user_id")
-    if current_owner_id is None and allow_unowned:
+    session = get_session(session_id, owner_user_id)
+    if session is not None:
         return
-    if current_owner_id is None or int(current_owner_id) != owner_user_id:
-        raise LookupError("WhatsApp session was not found.")
+    if allow_unowned:
+        unscoped_session = get_session(session_id)
+        if (
+            unscoped_session is None or unscoped_session.get("owner_user_id") is None
+        ):
+            return
+    raise LookupError("WhatsApp session was not found.")
 
 
 def session_is_owned(session_id: str, owner_user_id: int) -> bool:
-    session = get_session(session_id)
+    session = get_session(session_id, owner_user_id)
     return bool(
         session
         and session.get("owner_user_id") is not None
@@ -143,7 +178,7 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
 
     phone_number = str(payload.get("phone_number") or "").strip()
     conversation_id = str(payload.get("conversation_id") or "").strip()
-    text = str(payload.get("text") or "").strip()
+    text = str(payload.get("text") or "").strip() or _interactive_reply_text(payload)
     message_type = str(payload.get("message_type") or "text").strip().lower()
     if message_type not in {"text", "image", "audio"}:
         raise ValueError("WhatsApp Web message type is invalid.")
@@ -237,7 +272,7 @@ def analyze_customer(
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 6 to 20 digits.")
-    message = get_latest_inbound_message(session_id, phone_number)
+    message = get_latest_inbound_message(session_id, phone_number, owner_user_id)
     if message is None:
         raise LookupError("Latest inbound message was not found.")
     draft = analyze_inbound_message(
@@ -354,6 +389,40 @@ def rename_session(
     return session
 
 
+def delete_session(
+    session_id: str,
+    owner_user_id: int,
+    *,
+    delete_messages: bool = False,
+) -> dict[str, Any]:
+    session_id = _validate_session_id(session_id)
+    _assert_session_owner(session_id, owner_user_id)
+    bridge_disconnected = False
+    try:
+        logout_bridge_session(session_id)
+        bridge_disconnected = True
+    except Exception:
+        log_error(
+            ErrorCode.META_API_ERR,
+            "backend.services.whatsapp_web",
+            f"Best-effort bridge logout failed for session {session_id}.",
+        )
+
+    deleted = delete_session_record(
+        session_id,
+        owner_user_id,
+        delete_messages=delete_messages,
+    )
+    if deleted is None:
+        raise LookupError("WhatsApp session was not found.")
+    return {
+        "deleted": True,
+        "session_id": session_id,
+        **deleted,
+        "bridge_disconnected": bridge_disconnected,
+    }
+
+
 def customers(
     session_id: str | None = None,
     *,
@@ -363,7 +432,11 @@ def customers(
     if session_id is not None:
         session_id = _validate_session_id(session_id)
         _assert_session_owner(session_id, owner_user_id)
-    return list_customer_profiles(session_id, limit=limit)
+    return list_customer_profiles(
+        session_id,
+        limit=limit,
+        owner_user_id=owner_user_id,
+    )
 
 
 def customer_thread(
@@ -373,13 +446,21 @@ def customer_thread(
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    profile = get_customer_profile(session_id, phone_number)
+    profile = get_customer_profile(session_id, phone_number, owner_user_id)
     if profile is None:
         raise LookupError("Customer was not found.")
     return {
         "customer": profile,
-        "messages": list_customer_messages(session_id, phone_number),
-        "drafts": list_customer_drafts(session_id, phone_number),
+        "messages": list_customer_messages(
+            session_id,
+            phone_number,
+            owner_user_id=owner_user_id,
+        ),
+        "drafts": list_customer_drafts(
+            session_id,
+            phone_number,
+            owner_user_id=owner_user_id,
+        ),
     }
 
 
@@ -394,7 +475,12 @@ def update_customer(
     phone_number = str(phone_number).strip().lstrip("+")
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 6 to 20 digits.")
-    return update_customer_profile_manual(session_id, phone_number, fields)
+    return update_customer_profile_manual(
+        session_id,
+        phone_number,
+        fields,
+        owner_user_id,
+    )
 
 
 def delete_customer(
@@ -410,6 +496,7 @@ def delete_customer(
     deleted, orphan_filenames = delete_customer_thread_with_media(
         session_id,
         phone_number,
+        owner_user_id,
     )
     _cleanup_orphan_media(orphan_filenames)
     return deleted
@@ -424,6 +511,7 @@ def delete_message(
     deleted, orphan_filenames = delete_message_with_media(
         _validate_session_id(session_id),
         message_id,
+        owner_user_id,
     )
     _cleanup_orphan_media(orphan_filenames)
     return deleted
@@ -480,7 +568,7 @@ def send_message(
         raise ValueError("Phone number must contain 7 to 15 digits.")
     phone_number = phone_number.lstrip("+")
     text = str(values["text"]).strip()
-    _ensure_session_send_allowed(session_id)
+    _ensure_session_send_allowed(session_id, owner_user_id)
     result = execute_external_call(
         "whatsapp_web",
         "send_message",
@@ -489,6 +577,7 @@ def send_message(
     )
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     message, inserted = insert_message({
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "channel_type": "whatsapp_web",
         "session_id": session_id,
         "phone_number": phone_number,
@@ -534,7 +623,7 @@ def send_media_message(
         raise ValueError("Media MIME type does not match media type.")
     if not media_bytes:
         raise ValueError("Media file must not be empty.")
-    _ensure_session_send_allowed(session_id)
+    _ensure_session_send_allowed(session_id, owner_user_id)
     result = execute_external_call(
         "whatsapp_web",
         "send_media",
@@ -551,6 +640,7 @@ def send_media_message(
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     text = (caption or "").strip() or f"[{media_type.title()}]"
     message, inserted = insert_message({
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "channel_type": "whatsapp_web",
         "session_id": session_id,
         "phone_number": phone_number,
@@ -600,7 +690,7 @@ def approve_draft(
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    draft = get_reply_draft(draft_id, session_id)
+    draft = get_reply_draft(draft_id, session_id, owner_user_id)
     if draft is None:
         raise LookupError("Reply draft was not found.")
     if draft.get("status") not in {"PENDING_APPROVAL", "EDITED"}:
@@ -609,13 +699,14 @@ def approve_draft(
     text = edited_text if edited_text is not None else (
         draft.get("edited_draft") or draft["original_draft"]
     )
-    _ensure_session_send_allowed(session_id)
+    _ensure_session_send_allowed(session_id, owner_user_id)
     if edited_text is not None:
         update_reply_draft(
             draft_id,
             session_id,
             status="EDITED",
             edited_draft=edited_text,
+            owner_user_id=owner_user_id,
         )
 
     phone_number = str(draft["phone_number"])
@@ -628,6 +719,7 @@ def approve_draft(
     message_timestamp = datetime.now(timezone.utc).replace(tzinfo=None)
     trigger_message_id = draft.get("trigger_message_id")
     message, inserted = insert_message({
+        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
         "channel_type": str(draft.get("channel_type") or "whatsapp_web"),
         "session_id": session_id,
         "phone_number": phone_number,
@@ -654,6 +746,7 @@ def approve_draft(
         status="APPROVED_SENT",
         edited_draft=edited_text,
         final_sent=text,
+        owner_user_id=owner_user_id,
     )
     return {
         "draft": updated,
@@ -670,10 +763,15 @@ def discard_draft(
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    draft = get_reply_draft(draft_id, session_id)
+    draft = get_reply_draft(draft_id, session_id, owner_user_id)
     if draft is None:
         raise LookupError("Reply draft was not found.")
     if draft.get("status") not in {"PENDING_APPROVAL", "EDITED"}:
         raise ValueError("Reply draft is no longer awaiting approval.")
-    updated = update_reply_draft(draft_id, session_id, status="DISCARDED")
+    updated = update_reply_draft(
+        draft_id,
+        session_id,
+        status="DISCARDED",
+        owner_user_id=owner_user_id,
+    )
     return {"draft": updated}

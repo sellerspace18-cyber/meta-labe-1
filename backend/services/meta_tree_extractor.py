@@ -27,7 +27,12 @@ from providers.meta.hierarchy_client import MetaHierarchyGraphClient
 
 
 _TOKEN_KEYS = {
-    "page": ("META_PAGE_TOKEN",),
+    "page": (
+        "META_ACCESS_TOKEN",
+        "META_ADS_TOKEN",
+        "META_SANDBOX_ADS_TOKEN",
+        "META_PAGE_TOKEN",
+    ),
     "user_or_system_user": (
         "META_ADS_TOKEN",
         "META_ACCESS_TOKEN",
@@ -90,6 +95,70 @@ def _id(raw: dict[str, Any], field: str, fallback: Any = None) -> str:
 
 def _account_id(value: Any) -> str | None:
     return normalize_account_id(value)
+
+
+def _resolve_account_id(
+    item: dict[str, Any],
+    parent_ad_account_id: Any = None,
+) -> str | None:
+    return _account_id(
+        item.get("account_id")
+        or item.get("ad_account_id")
+        or parent_ad_account_id
+    )
+
+
+def _safe_node_data(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {
+            key: _safe_node_data(item)
+            for key, item in value.items()
+            if str(key).lower() != "access_token"
+        }
+    if isinstance(value, list):
+        return [_safe_node_data(item) for item in value]
+    return value
+
+
+def _stored_node_rows(
+    node_type: str,
+    environment: str,
+    owner_user_id: int | None,
+) -> list[dict[str, Any]]:
+    owner = {"owner_user_id": owner_user_id} if owner_user_id is not None else {}
+    if node_type == "ad_account":
+        return meta_hierarchy_repo.list_ad_accounts(environment, **owner)
+    if node_type == "page":
+        return meta_hierarchy_repo.list_pages(environment, **owner)
+    if node_type == "campaign":
+        return meta_hierarchy_repo.list_campaigns(environment, **owner)
+    if node_type == "adset":
+        return meta_hierarchy_repo.list_adsets(environment, **owner)
+    if node_type == "ad":
+        return meta_hierarchy_repo.list_ads(environment, **owner)
+    return []
+
+
+def _aggregate_discoveries(
+    result: dict[str, Any],
+    discoveries: list[dict[str, Any]],
+) -> None:
+    for discovered in discoveries:
+        for key in result["counts"]:
+            result["counts"][key] += discovered["counts"][key]
+        result["errors"].extend(discovered["errors"])
+    nodes = [
+        discovered["extracted_node"]
+        for discovered in discoveries
+        if discovered["extracted_node"] is not None
+    ]
+    result["extracted_node"] = nodes[0] if len(nodes) == 1 else nodes or None
+    result["status"] = (
+        "partial"
+        if any(issue.get("severity") != "INFO" for issue in result["errors"])
+        or any(discovered["status"] != "ok" for discovered in discoveries)
+        else "ok"
+    )
 
 
 def _account_context(
@@ -181,7 +250,7 @@ def _record_step_error(
     node_type: str,
     provider_id: int | None,
 ) -> dict[str, Any]:
-    issue = classify_meta_error(error, node_type, provider_id)
+    issue = classify_meta_error(error, node_type, provider_id, step=step)
     issue["step"] = step
     errors.append(issue)
     record_service_error("meta_tree_extractor", step, error)
@@ -223,6 +292,27 @@ def _store_hierarchy_node(
     owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     source = dict(context)
+    if not raw.get("name") and source.get("name"):
+        raw["name"] = source["name"]
+    if node_type in {"ad_account", "page"}:
+        business = raw.get("business")
+        source_business = source.get("business")
+        if isinstance(source_business, dict):
+            if not isinstance(business, dict):
+                business = source_business
+            elif not business.get("name") and source_business.get("name"):
+                business = {**business, "name": source_business["name"]}
+        if isinstance(business, dict):
+            business = _safe_node_data(business)
+        if isinstance(business, dict) and business.get("id"):
+            persist_business(
+                environment,
+                business,
+                provider_id,
+                owner_user_id,
+            )
+            raw["business"] = business
+    raw = _safe_node_data(raw)
     if node_type == "profile":
         node_id = _store_raw_node(
             node_type, raw, environment, provider_id, owner_user_id,
@@ -239,16 +329,31 @@ def _store_hierarchy_node(
         return {"id": node_id, "business_id": node_id}
     if node_type == "ad_account":
         node_id = _account_id(_id(raw, "ad_account_id"))
-        business_id = source.get("business_id") or raw.get("business_id")
-        if not business_id and isinstance(raw.get("business"), dict):
-            business_id = raw["business"].get("id")
+        business = raw.get("business")
+        business_id = None
+        if isinstance(business, dict):
+            business_id = str(business["id"]) if business.get("id") else None
+        business_id = (
+            business_id
+            or source.get("business_id")
+            or raw.get("business_id")
+        )
         if not business_id:
-            return {
-                "id": _store_raw_node(
-                    node_type, raw, environment, provider_id, owner_user_id,
-                ),
-                "_missing_parent": "META_BUSINESS_ID",
-            }
+            businesses = (
+                meta_hierarchy_repo.list_businesses(environment)
+                if owner_user_id is None
+                else meta_hierarchy_repo.list_businesses(
+                    environment,
+                    owner_user_id=owner_user_id,
+                )
+            )
+            if len(businesses) == 1:
+                business_id = str(businesses[0]["business_id"])
+            else:
+                business_id = (
+                    f"unassigned:{owner_user_id or 'shared'}:"
+                    f"{environment}:{node_id}"
+                )
         persist_account(environment, str(business_id), raw, owner_user_id)
         return {
             "id": node_id,
@@ -258,7 +363,12 @@ def _store_hierarchy_node(
         }
     if node_type == "page":
         node_id = _id(raw, "page_id")
-        business_id = source.get("business_id") or raw.get("business_id")
+        business = raw.get("business")
+        business_id = (
+            business.get("id")
+            if isinstance(business, dict)
+            else None
+        ) or source.get("business_id") or raw.get("business_id")
         if not business_id:
             return {
                 "id": _store_raw_node(
@@ -283,7 +393,7 @@ def _store_hierarchy_node(
         return {"id": node_id, "page_id": node_id, "business_id": str(business_id)}
     if node_type == "campaign":
         node_id = _id(raw, "campaign_id")
-        account_id = _account_id(raw.get("account_id") or source.get("account_id"))
+        account_id = _resolve_account_id(raw, source.get("account_id"))
         account = _account_context(environment, account_id, source)
         business_id = raw.get("business_id") or source.get("business_id") or account.get("business_id")
         if not account_id or not business_id:
@@ -311,7 +421,7 @@ def _store_hierarchy_node(
     if node_type == "adset":
         node_id = _id(raw, "adset_id")
         campaign_id = str(raw.get("campaign_id") or source.get("campaign_id") or "")
-        account_id = _account_id(raw.get("account_id") or source.get("account_id"))
+        account_id = _resolve_account_id(raw, source.get("account_id"))
         account = _account_context(environment, account_id, source)
         business_id = raw.get("business_id") or source.get("business_id") or account.get("business_id")
         if not campaign_id or not account_id or not business_id:
@@ -346,7 +456,7 @@ def _store_hierarchy_node(
         node_id = _id(raw, "ad_id")
         adset_id = str(raw.get("adset_id") or source.get("adset_id") or "")
         campaign_id = str(raw.get("campaign_id") or source.get("campaign_id") or "")
-        account_id = _account_id(raw.get("account_id") or source.get("account_id"))
+        account_id = _resolve_account_id(raw, source.get("account_id"))
         account = _account_context(environment, account_id, source)
         business_id = raw.get("business_id") or source.get("business_id") or account.get("business_id")
         if not adset_id or not campaign_id or not account_id or not business_id:
@@ -409,10 +519,9 @@ def _context_for(
     context = {
         "business_id": extracted.get("business_id") or raw.get("business_id")
         or credentials.get("business_id"),
-        "account_id": _account_id(
-            extracted.get("account_id")
-            or raw.get("account_id")
-            or credentials.get("ad_account_id")
+        "account_id": _resolve_account_id(
+            extracted,
+            _resolve_account_id(raw, credentials.get("ad_account_id")),
         ),
         "campaign_id": extracted.get("campaign_id") or raw.get("campaign_id"),
         "adset_id": extracted.get("adset_id") or raw.get("adset_id"),
@@ -486,6 +595,7 @@ def extract_meta_node(
     include_insights: bool = False,
     date_preset: str = "last_7d",
     owner_user_id: int | None = None,
+    _parent_context: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Fetch and persist one explicitly selected Meta node and optional edges."""
     readiness = check_extraction_readiness(
@@ -540,6 +650,316 @@ def extract_meta_node(
             credentials["provider_id"],
         )
         return result
+    target_missing = target_id is None or str(target_id).strip() == ""
+    target_id = None if target_missing else str(target_id).strip()
+    if target_missing and node_type == "business":
+        try:
+            businesses = client.fetch_businesses()
+        except Exception as error:
+            _record_step_error(
+                result["errors"],
+                error,
+                "fetch_businesses",
+                node_type,
+                credentials["provider_id"],
+            )
+            result["status"] = "failed"
+            return result
+        if not businesses:
+            try:
+                discovered_accounts = client.fetch_my_ad_accounts()
+            except Exception as error:
+                _record_step_error(
+                    result["errors"],
+                    error,
+                    "fallback_businesses_from_ad_accounts",
+                    node_type,
+                    credentials["provider_id"],
+                )
+                result["status"] = "failed"
+                return result
+            by_business_id: dict[str, dict[str, Any]] = {}
+            for account in discovered_accounts:
+                business = account.get("business")
+                if not isinstance(business, dict):
+                    continue
+                business_id = business.get("id")
+                if business_id is not None and str(business_id).strip():
+                    by_business_id.setdefault(str(business_id), business)
+            businesses = list(by_business_id.values())
+        if not businesses:
+            if result["errors"]:
+                result["status"] = "partial"
+                return result
+            else:
+                _record_note(
+                    result["errors"],
+                    "empty_businesses",
+                    "Meta returned no businesses and no business-linked ad accounts "
+                    "for this access token.",
+                    "fetch_businesses",
+                    [
+                        "Check that this token can access a Meta Business Portfolio.",
+                        "Confirm the token has business_management and ads_read access.",
+                    ],
+                )
+                result["status"] = "ok"
+                return result
+        discovered_results = []
+        for business in businesses:
+            business_id = business.get("id") or business.get("business_id")
+            if not business_id:
+                _record_step_error(
+                    result["errors"],
+                    ValueError("discovered business is missing its id"),
+                    "parse_businesses",
+                    node_type,
+                    credentials["provider_id"],
+                )
+                continue
+            try:
+                persist_business(
+                    environment,
+                    business,
+                    credentials["provider_id"],
+                    owner_user_id,
+                )
+            except Exception as error:
+                _record_step_error(
+                    result["errors"],
+                    error,
+                    "persist_discovered_business",
+                    node_type,
+                    credentials["provider_id"],
+                )
+            discovered_results.append(
+                extract_meta_node(
+                    node_type,
+                    str(business_id),
+                    provider_id,
+                    environment,
+                    include_children,
+                    include_insights,
+                    date_preset,
+                    owner_user_id,
+                    {"name": business.get("name")},
+                )
+            )
+        _aggregate_discoveries(result, discovered_results)
+        if any(issue.get("severity") != "INFO" for issue in result["errors"]):
+            result["status"] = "partial"
+        return result
+
+    if target_missing and node_type == "ad_account":
+        try:
+            accounts = client.fetch_my_ad_accounts()
+        except Exception as error:
+            _record_step_error(
+                result["errors"],
+                error,
+                "discover_ad_accounts",
+                node_type,
+                credentials["provider_id"],
+            )
+            result["status"] = "failed"
+            return result
+        discoveries = []
+        known_businesses = _stored_node_rows("business", environment, owner_user_id)
+        for account in accounts:
+            account_id = account.get("id") or account.get("account_id")
+            if not account_id:
+                _record_step_error(
+                    result["errors"],
+                    ValueError("discovered ad account is missing its id"),
+                    "parse_ad_accounts",
+                    node_type,
+                    credentials["provider_id"],
+                )
+                continue
+            business = account.get("business")
+            business_id = (
+                business.get("id")
+                if isinstance(business, dict)
+                else credentials.get("business_id")
+            )
+            if not business_id and len(known_businesses) == 1:
+                business_id = known_businesses[0].get("business_id")
+            if isinstance(business, dict) and business.get("id"):
+                try:
+                    persist_business(
+                        environment,
+                        business,
+                        credentials["provider_id"],
+                        owner_user_id,
+                    )
+                except Exception as error:
+                    _record_step_error(
+                        result["errors"],
+                        error,
+                        "persist_account_business",
+                        node_type,
+                        credentials["provider_id"],
+                    )
+            discoveries.append(
+                extract_meta_node(
+                    node_type,
+                    str(account_id),
+                    provider_id,
+                    environment,
+                    include_children,
+                    include_insights,
+                    date_preset,
+                    owner_user_id,
+                    {
+                        "name": account.get("name"),
+                        "business": business,
+                        **({"business_id": str(business_id)} if business_id else {}),
+                    },
+                )
+            )
+        if not accounts:
+            _record_note(
+                result["errors"],
+                "empty_ad_accounts",
+                "Meta returned no ad accounts for this access token.",
+                "discover_ad_accounts",
+                ["Assign an ad account to the System User and retry."],
+            )
+        _aggregate_discoveries(result, discoveries)
+        if any(issue.get("severity") != "INFO" for issue in result["errors"]):
+            result["status"] = "partial"
+        return result
+
+    if target_missing and node_type == "page":
+        try:
+            pages = client.fetch_my_pages()
+        except Exception as error:
+            _record_step_error(
+                result["errors"],
+                error,
+                "discover_pages",
+                node_type,
+                credentials["provider_id"],
+            )
+            result["status"] = "failed"
+            return result
+        businesses = (
+            meta_hierarchy_repo.list_businesses(environment)
+            if owner_user_id is None
+            else meta_hierarchy_repo.list_businesses(environment, owner_user_id)
+        )
+        discoveries = []
+        for page in pages:
+            page_id = page.get("id") or page.get("page_id")
+            if not page_id:
+                _record_step_error(
+                    result["errors"],
+                    ValueError("discovered page is missing its id"),
+                    "parse_pages",
+                    node_type,
+                    credentials["provider_id"],
+                )
+                continue
+            business = page.get("business")
+            business_id = (
+                business.get("id")
+                if isinstance(business, dict)
+                else credentials.get("business_id")
+            )
+            if not business_id and len(businesses) == 1:
+                business_id = businesses[0].get("business_id")
+            if isinstance(business, dict) and business.get("id"):
+                try:
+                    persist_business(
+                        environment,
+                        business,
+                        credentials["provider_id"],
+                        owner_user_id,
+                    )
+                except Exception as error:
+                    _record_step_error(
+                        result["errors"],
+                        error,
+                        "persist_page_business",
+                        node_type,
+                        credentials["provider_id"],
+                    )
+            discoveries.append(
+                extract_meta_node(
+                    node_type,
+                    str(page_id),
+                    provider_id,
+                    environment,
+                    include_children,
+                    include_insights,
+                    date_preset,
+                    owner_user_id,
+                    {
+                        "name": page.get("name"),
+                        "business": business,
+                        **({"business_id": str(business_id)} if business_id else {}),
+                    },
+                )
+            )
+        if not pages:
+            _record_note(
+                result["errors"],
+                "empty_pages",
+                "Meta returned no Pages for this access token.",
+                "discover_pages",
+                ["Check pages_show_list and Page access for this token."],
+            )
+        _aggregate_discoveries(result, discoveries)
+        if any(issue.get("severity") != "INFO" for issue in result["errors"]):
+            result["status"] = "partial"
+        return result
+
+    if target_missing and node_type in {"campaign", "adset", "ad"}:
+        rows = _stored_node_rows(node_type, environment, owner_user_id)
+        discoveries: list[dict[str, Any]] = []
+        if not rows:
+            account_discovery = extract_meta_node(
+                "ad_account",
+                provider_id=provider_id,
+                environment=environment,
+                include_children=True,
+                owner_user_id=owner_user_id,
+            )
+            discoveries.append(account_discovery)
+            rows = _stored_node_rows(node_type, environment, owner_user_id)
+        id_field = {
+            "campaign": "campaign_id",
+            "adset": "adset_id",
+            "ad": "ad_id",
+        }[node_type]
+        for row in rows:
+            row_id = row.get(id_field)
+            if row_id is None or not str(row_id).strip():
+                continue
+            discoveries.append(
+                extract_meta_node(
+                    node_type,
+                    str(row_id),
+                    provider_id,
+                    environment,
+                    include_children,
+                    include_insights,
+                    date_preset,
+                    owner_user_id,
+                )
+            )
+        if not rows:
+            _record_note(
+                result["errors"],
+                f"empty_{node_type}s",
+                f"No stored {node_type} nodes were found after ad account discovery.",
+                f"discover_{node_type}s",
+                ["Confirm that the assigned ad accounts contain this node type."],
+            )
+        _aggregate_discoveries(result, discoveries)
+        if any(issue.get("severity") != "INFO" for issue in result["errors"]):
+            result["status"] = "partial"
+        return result
     try:
         raw = client.fetch_node(node_type, str(target_id) if target_id is not None else None)
     except Exception as error:
@@ -552,9 +972,28 @@ def extract_meta_node(
         )
         result["status"] = "failed"
         return result
+    if _parent_context:
+        if not raw.get("name") and _parent_context.get("name"):
+            raw["name"] = _parent_context["name"]
+        if (
+            node_type in {"ad_account", "page"}
+            and isinstance(_parent_context.get("business"), dict)
+        ):
+            discovered_business = _parent_context["business"]
+            current_business = raw.get("business")
+            if not isinstance(current_business, dict):
+                raw["business"] = discovered_business
+            elif not current_business.get("name") and discovered_business.get("name"):
+                raw["business"] = {
+                    **current_business,
+                    "name": discovered_business["name"],
+                }
+    raw = _safe_node_data(raw)
 
     try:
         context = _context_for(node_type, {}, raw, credentials, environment)
+        if _parent_context:
+            context.update(_parent_context)
     except Exception as error:
         result["extracted_node"] = raw
         _record_step_error(
@@ -601,6 +1040,8 @@ def extract_meta_node(
 
     try:
         context = _context_for(node_type, extracted, raw, credentials, environment)
+        if _parent_context:
+            context.update(_parent_context)
     except Exception as error:
         _record_step_error(
             result["errors"],
@@ -660,7 +1101,7 @@ def extract_meta_node(
                     if node_type == "adset":
                         child_context["adset_id"] = extracted["adset_id"]
                     if node_type == "ad_account":
-                        child_context["account_id"] = extracted["account_id"]
+                        child_context["account_id"] = extracted.get("account_id")
                     stored_child = _store_hierarchy_node(
                         child_type,
                         child,
@@ -693,6 +1134,13 @@ def extract_meta_node(
                     creative = child.get("creative")
                     if isinstance(creative, dict) and creative.get("id"):
                         try:
+                            creative_account_id = _resolve_account_id(
+                                creative,
+                                stored_child.get("account_id"),
+                            )
+                            creative_raw = dict(creative)
+                            if creative_account_id:
+                                creative_raw["ad_account_id"] = creative_account_id
                             meta_hierarchy_repo.upsert_extracted_node({
                                 "environment": environment,
                                 **(
@@ -703,7 +1151,7 @@ def extract_meta_node(
                                 "node_type": "creative",
                                 "node_id": str(creative["id"]),
                                 "provider_id": credentials["provider_id"],
-                                "raw_json": creative,
+                                "raw_json": creative_raw,
                             })
                             counts["creatives"] += 1
                         except Exception as error:
@@ -715,22 +1163,23 @@ def extract_meta_node(
                                 credentials["provider_id"],
                             )
 
-    if include_insights and node_type in {"profile", "business"}:
-        unsupported_label = "Profile or Business nodes"
+    if include_insights and not spec["supports_ads_insights"]:
         _record_note(
             result["errors"],
             f"{node_type}_insights_unsupported",
-            f"Meta does not provide Insights on {unsupported_label}. Select Ad Account, Campaign, Ad Set, or Ad.",
+            f"Meta Ads Insights are not available for {node_type} nodes. "
+            "Insights were skipped; select Ad Account, Campaign, Ad Set, or Ad "
+            "for Ads Insights.",
             f"skip_{node_type}_insights",
         )
-    elif include_insights:
+    elif include_insights and spec["supports_ads_insights"]:
         levels = {
             "ad_account": "account",
             "campaign": "campaign",
             "adset": "adset",
             "ad": "ad",
         }
-        insight_level = levels.get(node_type)
+        insight_level = levels[node_type]
         try:
             insight_rows = client.fetch_node_insights(
                 node_type,
@@ -747,48 +1196,42 @@ def extract_meta_node(
             )
         else:
             stored_insights: list[dict[str, Any]] = []
-            if insight_level is None:
-                _record_step_error(
-                    result["errors"],
-                    ValueError(f"Insights are not supported for {node_type}."),
-                    f"parse_insights_{node_type}",
-                    node_type,
-                    credentials["provider_id"],
-                )
-            else:
-                for insight in insight_rows:
-                    try:
-                        parsed = meta_hierarchy.parse_meta_insight_row(
-                            insight,
-                            environment,
-                            insight_level,
-                            business_id=context.get("business_id"),
-                            ad_account_id=context.get("account_id"),
-                        )
-                        if owner_user_id is not None:
-                            parsed["owner_user_id"] = owner_user_id
-                        stored_insights.append(parsed)
-                    except Exception as error:
-                        _record_step_error(
-                            result["errors"],
-                            error,
-                            f"parse_insights_{insight_level}",
-                            node_type,
-                            credentials["provider_id"],
-                        )
+            for insight in insight_rows:
                 try:
-                    counts["insights"] = (
-                        meta_hierarchy_repo.upsert_insights(stored_insights)
-                        if stored_insights else 0
+                    parsed = meta_hierarchy.parse_meta_insight_row(
+                        insight,
+                        environment,
+                        insight_level,
+                        business_id=context.get("business_id"),
+                        ad_account_id=_resolve_account_id(
+                            insight,
+                            context.get("account_id"),
+                        ),
                     )
+                    if owner_user_id is not None:
+                        parsed["owner_user_id"] = owner_user_id
+                    stored_insights.append(parsed)
                 except Exception as error:
                     _record_step_error(
                         result["errors"],
                         error,
-                        f"persist_insights_{insight_level}",
+                        f"parse_insights_{insight_level}",
                         node_type,
                         credentials["provider_id"],
                     )
+            try:
+                counts["insights"] = (
+                    meta_hierarchy_repo.upsert_insights(stored_insights)
+                    if stored_insights else 0
+                )
+            except Exception as error:
+                _record_step_error(
+                    result["errors"],
+                    error,
+                    f"persist_insights_{insight_level}",
+                    node_type,
+                    credentials["provider_id"],
+                )
 
     result["status"] = (
         "partial"
@@ -817,10 +1260,18 @@ def get_stored_meta_tree(
         )
     if business_id is None and ad_account_id is None:
         selected_business_ids = {
-            str(row["business_id"]) for row in businesses
+            str(row["business_id"]).strip()
+            for row in businesses
+            if row.get("business_id") is not None
+            and str(row["business_id"]).strip()
         }
     else:
-        selected_business_ids = {str(row["business_id"]) for row in accounts}
+        selected_business_ids = {
+            str(row["business_id"]).strip()
+            for row in accounts
+            if row.get("business_id") is not None
+            and str(row["business_id"]).strip()
+        }
     if business_id is not None and ad_account_id is None:
         selected_business_ids.add(str(business_id))
     if ad_account_id is not None:
@@ -829,14 +1280,24 @@ def get_stored_meta_tree(
             row for row in accounts
             if _account_id(row.get("ad_account_id")) == wanted_account
         ]
-        selected_business_ids = {str(row["business_id"]) for row in accounts}
+        selected_business_ids = {
+            str(row["business_id"]).strip()
+            for row in accounts
+            if row.get("business_id") is not None
+            and str(row["business_id"]).strip()
+        }
         if business_id is not None:
             selected_business_ids.intersection_update({str(business_id)})
 
     businesses = [
         row for row in businesses
-        if str(row["business_id"]) in selected_business_ids
+        if str(row.get("business_id", "")).strip() in selected_business_ids
     ]
+    existing_business_ids = {
+        str(row.get("business_id", "")).strip()
+        for row in businesses
+        if str(row.get("business_id", "")).strip()
+    }
     account_ids = {str(row["ad_account_id"]) for row in accounts}
     campaign_rows = (
         meta_hierarchy_repo.list_campaigns(environment, business_id)
@@ -914,9 +1375,23 @@ def get_stored_meta_tree(
     for business in businesses:
         business["ad_accounts"] = [
             row for row in accounts
-            if str(row["business_id"]) == str(business["business_id"])
+            if str(row.get("business_id", "")).strip()
+            == str(business["business_id"]).strip()
         ]
         business["pages"] = pages_by_business.get(str(business["business_id"]), [])
+    unassigned_accounts = [
+        row for row in accounts
+        if not str(row.get("business_id") or "").strip()
+        or str(row.get("business_id") or "").strip() not in existing_business_ids
+    ]
+    if unassigned_accounts:
+        businesses.append({
+            "id": "unassigned_accounts",
+            "name": "Direct / Unassigned Ad Accounts",
+            "node_type": "business_group",
+            "ad_accounts": unassigned_accounts,
+            "pages": [],
+        })
     return {
         "environment": environment,
         "businesses": businesses,

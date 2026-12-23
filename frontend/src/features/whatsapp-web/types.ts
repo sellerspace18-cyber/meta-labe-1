@@ -24,6 +24,14 @@ export interface WhatsAppSessionRequest {
   session_id: string;
 }
 
+export interface WhatsAppDeleteSessionResponse {
+  deleted: boolean;
+  session_id: string;
+  deleted_messages: number;
+  deleted_drafts: number;
+  bridge_disconnected: boolean;
+}
+
 export interface WhatsAppCustomerProfile {
   session_id: string;
   phone_number: string;
@@ -53,6 +61,13 @@ export interface WhatsAppMessage {
   extracted_product?: string | null;
   extracted_intent?: string | null;
   extracted_tone?: string | null;
+  button_reply?: { title?: string | null; text?: string | null } | null;
+  list_reply?: { title?: string | null; text?: string | null } | null;
+  interactive_reply?: string | {
+    button_reply?: { title?: string | null; text?: string | null } | null;
+    list_reply?: { title?: string | null; text?: string | null } | null;
+    text?: string | null;
+  } | null;
 }
 
 export interface WhatsAppDraft {

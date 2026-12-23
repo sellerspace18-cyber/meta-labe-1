@@ -165,6 +165,16 @@ TABLES: dict[str, dict[str, Any]] = {
                 "ALTER TABLE meta_campaigns ADD UNIQUE KEY uq_meta_campaigns_owner_identity (owner_user_id, environment, campaign_id)",
             ),
         },
+        "modify_columns": {
+            "daily_budget": (
+                "decimal(20,8)",
+                "ALTER TABLE meta_campaigns MODIFY COLUMN daily_budget DECIMAL(20,8) NULL",
+            ),
+            "lifetime_budget": (
+                "decimal(20,8)",
+                "ALTER TABLE meta_campaigns MODIFY COLUMN lifetime_budget DECIMAL(20,8) NULL",
+            ),
+        },
     },
     "meta_adsets": {
         "create_sql": """
@@ -209,6 +219,16 @@ TABLES: dict[str, dict[str, Any]] = {
             "uq_meta_adsets_environment_id": (
                 "uq_meta_adsets_owner_identity",
                 "ALTER TABLE meta_adsets ADD UNIQUE KEY uq_meta_adsets_owner_identity (owner_user_id, environment, adset_id)",
+            ),
+        },
+        "modify_columns": {
+            "daily_budget": (
+                "decimal(20,8)",
+                "ALTER TABLE meta_adsets MODIFY COLUMN daily_budget DECIMAL(20,8) NULL",
+            ),
+            "lifetime_budget": (
+                "decimal(20,8)",
+                "ALTER TABLE meta_adsets MODIFY COLUMN lifetime_budget DECIMAL(20,8) NULL",
             ),
         },
     },

@@ -13,6 +13,16 @@ from database.providers_repo import (
 
 
 _USER_TOKEN_KEYS = ("META_ACCESS_TOKEN", "META_ADS_TOKEN", "META_SANDBOX_ADS_TOKEN")
+_NODE_CAPABILITIES: dict[str, dict[str, bool]] = {
+    "profile": {"supports_discovery": True, "supports_ads_insights": False},
+    "business": {"supports_discovery": True, "supports_ads_insights": False},
+    "ad_account": {"supports_discovery": True, "supports_ads_insights": True},
+    "page": {"supports_discovery": True, "supports_ads_insights": False},
+    "campaign": {"supports_discovery": True, "supports_ads_insights": True},
+    "adset": {"supports_discovery": True, "supports_ads_insights": True},
+    "ad": {"supports_discovery": True, "supports_ads_insights": True},
+    "creative": {"supports_discovery": False, "supports_ads_insights": False},
+}
 _NODE_REQUIREMENTS: dict[str, dict[str, Any]] = {
     "profile": {
         "required_id_field": None,
@@ -93,7 +103,17 @@ _NODE_REQUIREMENTS: dict[str, dict[str, Any]] = {
     },
 }
 
-_RATE_LIMIT_CODES = {"4", "17", "32", "429", "613"}
+_RATE_LIMIT_CODES = {"4", "17", "32", "429", "613", "80004"}
+_DISCOVERY_ENDPOINTS = {
+    "business": "/me/businesses",
+    "ad_account": "/me/adaccounts",
+    "page": "/me/accounts",
+}
+_TARGET_ID_KEYS = {
+    "business": ("META_BUSINESS_ID", "BUSINESS_ID"),
+    "ad_account": ("META_AD_ACCOUNT_ID", "AD_ACCOUNT_ID"),
+    "page": ("META_PAGE_ID", "PAGE_ID"),
+}
 
 
 def _requirements(node_type: str) -> dict[str, Any]:
@@ -105,7 +125,10 @@ def _requirements(node_type: str) -> dict[str, Any]:
 
 def get_meta_requirements_catalog() -> dict[str, dict[str, Any]]:
     """Return a detached, serializable copy of every supported node contract."""
-    return deepcopy(_NODE_REQUIREMENTS)
+    return {
+        node_type: {**deepcopy(spec), **_NODE_CAPABILITIES[node_type]}
+        for node_type, spec in _NODE_REQUIREMENTS.items()
+    }
 
 
 def _fix_location(
@@ -148,6 +171,8 @@ def classify_meta_error(
     exc_or_payload: Any,
     node_type: str,
     provider_id: int | None = None,
+    *,
+    step: str | None = None,
 ) -> dict[str, Any]:
     """Map Meta/gateway failures to safe, actionable Noyau guidance."""
     spec = _requirements(node_type)
@@ -201,10 +226,10 @@ def classify_meta_error(
         ]
     elif code == "190":
         category = "expired_token"
-        message = "The Meta access token is expired or invalid."
+        message = "The Meta token is expired, invalid, or revoked."
         missing_item = token_key
         how_to_fix = [
-            "Open Noyau Connections and rotate the Meta access token.",
+            "Generate or update the Meta token in Noyau Connections.",
             "Confirm the replacement token is active, then retry extraction.",
         ]
     elif code in _RATE_LIMIT_CODES or status == 429:
@@ -215,13 +240,36 @@ def classify_meta_error(
             "Wait before retrying and reduce concurrent Meta extraction requests.",
             "If the issue persists, review the Meta app's rate-limit usage.",
         ]
-    elif code in {"10", "200", "294", "100"}:
+    elif code in {"10", "200", "294"}:
         category = "missing_permission"
-        message = "The Meta token is missing a permission required for this node."
+        message = "The Meta token is missing permission or the asset is not assigned."
         missing_item = required_permission
         how_to_fix = [
-            f"Grant the token the {required_permission} permission in Meta.",
-            "Reauthorize or regenerate the token, then retry extraction.",
+            "In Meta Business Settings, check System User → Assign Assets and assign this asset.",
+            f"Grant the required read scope ({required_permission}) and retry.",
+        ]
+    elif code == "100":
+        category = "invalid_parameter"
+        message = (
+            f"Meta rejected the {step or node_type} step for {node_type} because its ID format, "
+            "parameters, or requested edge are invalid."
+        )
+        missing_item = spec["required_id_field"] or "supported ID"
+        expected_id = (
+            "a numeric account ID or act_<account_id>"
+            if node_type == "ad_account"
+            else "the exact Meta object ID for this node"
+        )
+        how_to_fix = [
+            f"Check the {node_type} ID; expected {expected_id}.",
+            "Confirm the selected node supports this request and retry.",
+        ]
+    elif "meta took too long to respond (timeout)" in signal:
+        category = "meta_api_error"
+        message = str(exc_or_payload)
+        missing_item = None
+        how_to_fix = [
+            "Retry the request or select a shorter Date Preset (e.g., Last 7 days).",
         ]
     elif "token" in signal and any(
         phrase in signal for phrase in ("missing", "required", "not configured")
@@ -282,7 +330,7 @@ def _active_token_exists(
 ) -> tuple[bool, int | None]:
     spec = _requirements(node_type)
     token_keys = (
-        ("META_PAGE_TOKEN",)
+        (*_USER_TOKEN_KEYS, "META_PAGE_TOKEN")
         if spec["required_token_type"] == "page"
         else _USER_TOKEN_KEYS
     )
@@ -337,6 +385,53 @@ def _active_token_exists(
     return False, provider_id
 
 
+def _saved_target_id(
+    node_type: str,
+    provider_id: int | None,
+    provider_slug: str,
+    owner_user_id: int | None = None,
+) -> bool:
+    target_keys = _TARGET_ID_KEYS.get(node_type, ())
+    if not target_keys:
+        return False
+    if provider_id is None:
+        registry = (
+            get_provider_runtime_config(provider_slug)
+            if owner_user_id is None
+            else get_provider_runtime_config(provider_slug, owner_user_id)
+        )
+        values = _variable_map(registry or {})
+        return any(
+            bool(item.get("value") if isinstance(item, dict) else item)
+            for key, item in values.items()
+            if key in target_keys
+        )
+
+    variables = (
+        list_provider_variables(provider_id)
+        if owner_user_id is None
+        else list_provider_variables(provider_id, owner_user_id)
+    )
+    for variable in variables:
+        if (
+            variable.get("status") != "ACTIVE"
+            or variable.get("var_key") not in target_keys
+        ):
+            continue
+        revealed = (
+            reveal_variable(provider_id, int(variable["id"]))
+            if owner_user_id is None
+            else reveal_variable(
+                provider_id,
+                int(variable["id"]),
+                owner_user_id,
+            )
+        )
+        if revealed and str(revealed.get("value") or "").strip():
+            return True
+    return False
+
+
 def check_extraction_readiness(
     node_type: str,
     target_id: Any = None,
@@ -349,11 +444,32 @@ def check_extraction_readiness(
     spec = _requirements(node_type)
     if environment not in {"production", "sandbox", "demo"}:
         raise ValueError("environment must be production, sandbox, or demo")
-    requirements = deepcopy(spec)
+    requirements = {**deepcopy(spec), **_NODE_CAPABILITIES[node_type]}
     issues: list[dict[str, Any]] = []
 
+    provider_slug = spec["noyau_provider_key"]
+    if environment == "sandbox" and spec["required_token_type"] != "page":
+        provider_slug = "meta-sandbox"
+    saved_target_id = _saved_target_id(
+        node_type,
+        provider_id,
+        provider_slug,
+        owner_user_id,
+    )
+    token_exists, resolved_provider_id = _active_token_exists(
+        node_type,
+        provider_id,
+        provider_slug,
+        owner_user_id,
+    )
+    target_missing = target_id is None or str(target_id).strip() == ""
+    discovery_available = (
+        _NODE_CAPABILITIES[node_type]["supports_discovery"]
+        and target_missing
+        and token_exists
+    )
     if spec["required_id_field"] is not None and (
-        target_id is None or str(target_id).strip() == ""
+        target_missing and not saved_target_id and not discovery_available
     ):
         issue = classify_meta_error(
             ValueError("required id is missing"),
@@ -363,15 +479,6 @@ def check_extraction_readiness(
         issue["missing_item"] = spec["required_id_field"]
         issues.append(issue)
 
-    provider_slug = spec["noyau_provider_key"]
-    if environment == "sandbox" and spec["required_token_type"] != "page":
-        provider_slug = "meta-sandbox"
-    token_exists, resolved_provider_id = _active_token_exists(
-        node_type,
-        provider_id,
-        provider_slug,
-        owner_user_id,
-    )
     if not token_exists:
         issue = classify_meta_error(
             RuntimeError("Meta access token is missing"),
@@ -385,4 +492,16 @@ def check_extraction_readiness(
         "ready": not issues,
         "requirements": requirements,
         "issues": issues,
+        "notes": (
+            [
+                (
+                    f"Target discovery will run via {_DISCOVERY_ENDPOINTS[node_type]}."
+                    if node_type in _DISCOVERY_ENDPOINTS
+                    else "Target discovery will use owner-scoped stored hierarchy rows; "
+                    "if none exist, ad accounts will be discovered first."
+                )
+            ]
+            if discovery_available
+            else []
+        ),
     }

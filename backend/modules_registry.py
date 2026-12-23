@@ -14,6 +14,7 @@ from backend.routers import (
     health,
     info,
     meta_hierarchy,
+    meta_connect,
     messaging,
     pages,
     providers_registry,
@@ -41,6 +42,12 @@ MODULES: tuple[ServiceModuleManifest, ...] = (
     ServiceModuleManifest("auth", "Authentication", auth.router, False),
     ServiceModuleManifest("gateway", "Gateway", gateway.router, False),
     ServiceModuleManifest("pages", "Meta Pages", pages.router, True),
+    ServiceModuleManifest(
+        "meta_connect",
+        "Meta Onboarding",
+        meta_connect.router,
+        False,
+    ),
     ServiceModuleManifest(
         "meta_hierarchy",
         "Meta Hierarchy",

@@ -71,8 +71,27 @@
   color: #fff;
 }
 
+.dangerButton {
+  min-height: 36px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  border: 1px solid #e8c8ce;
+  border-radius: 8px;
+  background: #fff6f7;
+  color: #a84450;
+  font: inherit;
+  font-size: 11px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
 .button:disabled,
 .primaryButton:disabled,
+.dangerButton:disabled,
 .iconAction:disabled {
   opacity: .55;
   cursor: not-allowed;
@@ -88,8 +107,42 @@
 .sectionActions {
   display: flex;
   align-items: center;
-  gap: 10px;
-  margin-bottom: 14px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 7px;
+}
+
+.treeSummary {
+  margin-right: 5px;
+  color: #6d6976;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.toolbarButton {
+  min-height: 31px;
+  padding: 0 9px;
+  border: 1px solid #eceef1;
+  border-radius: 7px;
+  background: #fff;
+  color: #5d586c;
+  font: inherit;
+  font-size: 10px;
+  font-weight: 650;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.toolbarButton:hover:not(:disabled) {
+  border-color: #dcd8ff;
+  background: #f7f6ff;
+  color: #665bd8;
+}
+
+.toolbarButton:disabled {
+  opacity: .5;
+  cursor: not-allowed;
 }
 
 .sectionHeading h2 {
@@ -119,8 +172,8 @@
   min-height: 48px;
   display: flex;
   align-items: center;
-  gap: 7px;
-  padding: 6px 8px;
+  gap: 9px;
+  padding: 7px 9px;
   border: 1px solid transparent;
   border-radius: 9px;
 }
@@ -133,6 +186,14 @@
 .nodeBody {
   min-width: 0;
   flex: 1;
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.nodeIdentity {
+  min-width: 0;
   display: flex;
   align-items: center;
   gap: 9px;
@@ -148,7 +209,7 @@
   overflow: hidden;
   color: #2f2b3d;
   font-size: 12px;
-  font-weight: 620;
+  font-weight: 700;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -182,6 +243,7 @@
 }
 
 .status {
+  flex: 0 0 auto;
   padding: 4px 7px;
   border: 1px solid #eceef1;
   border-radius: 99px;
@@ -191,6 +253,16 @@
   text-transform: capitalize;
 }
 
+.localBadge {
+  padding: 3px 6px;
+  border: 1px solid #dcd8ff;
+  border-radius: 99px;
+  background: #f7f6ff;
+  color: #665bd8;
+  font-size: 9px;
+  font-weight: 650;
+}
+
 .statusActive {
   border-color: #d7eee3;
   background: #eef8f3;
@@ -198,9 +270,31 @@
 }
 
 .statusPaused {
-  border-color: #e7e5ea;
-  background: #f7f6f8;
-  color: #77727f;
+  border-color: #f0dfc0;
+  background: #fff8eb;
+  color: #9a7131;
+}
+
+.nodeMeta {
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.metaChip {
+  max-width: 190px;
+  overflow: hidden;
+  padding: 4px 7px;
+  border: 1px solid #eceef1;
+  border-radius: 99px;
+  background: #fafafc;
+  color: #5d586c;
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .count {
@@ -214,6 +308,13 @@
   flex: 0 0 auto;
   align-items: center;
   gap: 3px;
+  opacity: 0;
+  transition: opacity .15s ease;
+}
+
+.nodeRow:hover .nodeActions,
+.nodeRow:focus-within .nodeActions {
+  opacity: 1;
 }
 
 .iconAction {
@@ -361,6 +462,17 @@
 .modalForm {
   display: grid;
   gap: 14px;
+}
+
+.localWarning {
+  margin: 0;
+  padding: 12px 14px;
+  border: 1px solid #f0d7dc;
+  border-radius: 9px;
+  background: #fff6f7;
+  color: #8d3e49;
+  font-size: 12px;
+  line-height: 1.6;
 }
 
 .extractionOverlay {
@@ -580,15 +692,26 @@
   }
 
   .nodeBody {
+    grid-template-columns: minmax(0, 1fr);
     align-items: flex-start;
+    gap: 8px;
+  }
+
+  .nodeMeta {
+    justify-content: flex-start;
   }
 
   .nodeActions {
     margin-left: auto;
+    opacity: 1;
   }
 
-  .count,
-  .status {
+  .count {
     display: none;
+  }
+
+  .treeSummary {
+    flex-basis: 100%;
+    text-align: right;
   }
 }

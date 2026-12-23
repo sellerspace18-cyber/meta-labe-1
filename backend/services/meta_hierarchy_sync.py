@@ -449,7 +449,16 @@ def sync_meta_hierarchy(
                 if owner_user_id is None
                 else _resolve_credentials(provider_id, environment, owner_user_id)
             )
-            discovered = _graph_client(credentials).fetch_businesses()
+            client = _graph_client(credentials)
+            discovered = client.fetch_businesses()
+            if not discovered:
+                business_by_id: dict[str, dict[str, Any]] = {}
+                for account in client.fetch_my_ad_accounts():
+                    business = account.get("business")
+                    if not isinstance(business, dict) or not business.get("id"):
+                        continue
+                    business_by_id.setdefault(str(business["id"]), business)
+                discovered = list(business_by_id.values())
             for business in discovered:
                 business_id = _entity_id(business, "business_id")
                 known[business_id] = business

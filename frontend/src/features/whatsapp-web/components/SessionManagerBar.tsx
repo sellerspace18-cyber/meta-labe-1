@@ -21,6 +21,7 @@ interface SessionManagerBarProps {
   onRefresh: (sessionId: string) => void;
   onRefreshAll: () => void;
   onLogout: (sessionId: string) => void;
+  onDeleteSession: (sessionId: string, deleteMessages: boolean) => Promise<boolean>;
 }
 
 function statusClass(status: string) {
@@ -41,6 +42,7 @@ export function SessionManagerBar({
   onRefresh,
   onRefreshAll,
   onLogout,
+  onDeleteSession,
 }: SessionManagerBarProps) {
   const [newSessionId, setNewSessionId] = useState("");
   const [newDisplayName, setNewDisplayName] = useState("");
@@ -48,6 +50,8 @@ export function SessionManagerBar({
   const [displayNameDraft, setDisplayNameDraft] = useState("");
   const [logoutConfirmation, setLogoutConfirmation] = useState("");
   const [addModalOpen, setAddModalOpen] = useState(false);
+  const [deleteSessionId, setDeleteSessionId] = useState("");
+  const [deleteMessages, setDeleteMessages] = useState(false);
 
   function submitNewSession(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -68,6 +72,13 @@ export function SessionManagerBar({
   async function saveDisplayName(sessionId: string) {
     if (await onRenameSession(sessionId, displayNameDraft.trim() || null)) {
       setEditingSessionId("");
+    }
+  }
+
+  async function confirmDeleteSession() {
+    if (await onDeleteSession(deleteSessionId, deleteMessages)) {
+      setDeleteSessionId("");
+      setDeleteMessages(false);
     }
   }
 
@@ -116,6 +127,54 @@ export function SessionManagerBar({
         </form>
       </Modal>}
 
+      {deleteSessionId && <Modal
+        title="Delete WhatsApp session?"
+        description={`This removes ${deleteSessionId} from your sessions.`}
+        onClose={() => {
+          setDeleteSessionId("");
+          setDeleteMessages(false);
+        }}
+      >
+        <div className={styles.deleteSessionDialog}>
+          <label>
+            <input
+              type="checkbox"
+              checked={deleteMessages}
+              onChange={(event) => setDeleteMessages(event.target.checked)}
+            />
+            Also delete message history for this number
+          </label>
+          {deleteMessages && (
+            <p className={styles.deleteWarning} role="alert">
+              This permanently deletes this session’s messages and reply drafts.
+            </p>
+          )}
+          <div className={styles.sessionActions}>
+            <button
+              className="button button-danger"
+              type="button"
+              disabled={Boolean(working)}
+              onClick={() => void confirmDeleteSession()}
+            >
+              {working === `delete-${deleteSessionId}`
+                ? <><Icon name="spinner" className="fa-spin" /> Deleting…</>
+                : <><Icon name="trash" /> Delete Session</>}
+            </button>
+            <button
+              className="button button-secondary"
+              type="button"
+              disabled={Boolean(working)}
+              onClick={() => {
+                setDeleteSessionId("");
+                setDeleteMessages(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      </Modal>}
+
       {sessions.length === 0 ? (
         loading
           ? <LoadingSkeleton rows={3} />
@@ -162,16 +221,16 @@ export function SessionManagerBar({
                     <>
                       <strong>{session.display_name || "WhatsApp session"}</strong>
                       <button
-                        className={styles.renameButton}
+                        className={styles.sessionIconButton}
                         type="button"
+                        aria-label={`Rename ${session.session_id}`}
+                        title="Rename session"
                         onClick={(event) => {
                           event.stopPropagation();
                           setDisplayNameDraft(session.display_name || "");
                           setEditingSessionId(session.session_id);
                         }}
-                      >
-                        Rename
-                      </button>
+                      ><Icon name="pen-to-square" /></button>
                     </>
                   )}
                   <details className={styles.sessionId}><summary><Icon name="circle-info" /> Session details</summary><span>{session.session_id} <CopyButton value={session.session_id} stopPropagation /></span></details>
@@ -207,12 +266,14 @@ export function SessionManagerBar({
                       : "Start"}
                 </button>
                 <button
-                  className="button button-secondary"
+                  className={styles.sessionIconButton}
                   type="button"
                   disabled={Boolean(working)}
+                  aria-label={`Refresh ${session.session_id} status`}
+                  title="Refresh status"
                   onClick={() => onRefresh(session.session_id)}
                 >
-                  {working === `status-${session.session_id}` ? <><Icon name="spinner" className="fa-spin" /> Refreshing…</> : <><Icon name="rotate" /> Refresh</>}
+                  {working === `status-${session.session_id}` ? <Icon name="spinner" className="fa-spin" /> : <Icon name="rotate" />}
                 </button>
                 {logoutConfirmation === session.session_id ? (
                   <>
@@ -238,14 +299,29 @@ export function SessionManagerBar({
                   </>
                 ) : (
                   <button
-                    className="button button-danger"
+                    className={styles.sessionIconButton}
                     type="button"
                     disabled={Boolean(working)}
+                    aria-label={`Logout ${session.session_id}`}
+                    title="Disconnect / logout"
                     onClick={() => setLogoutConfirmation(session.session_id)}
                   >
-                    <><Icon name="right-from-bracket" /> Logout</>
+                    <Icon name="right-from-bracket" />
                   </button>
                 )}
+                <button
+                  className={`${styles.sessionIconButton} ${styles.deleteIconButton}`}
+                  type="button"
+                  disabled={Boolean(working)}
+                  aria-label={`Delete ${session.session_id}`}
+                  title="Delete session"
+                  onClick={() => {
+                    setDeleteMessages(false);
+                    setDeleteSessionId(session.session_id);
+                  }}
+                >
+                  <Icon name="trash" />
+                </button>
               </div>
             </article>
           ))}

@@ -21,6 +21,25 @@ interface ProviderListFilters {
   limit?: number;
 }
 
+export interface MetaAsset {
+  id: string;
+  name?: string;
+  account_id?: string;
+  currency?: string;
+  account_status?: number;
+  category?: string;
+  business_id?: string;
+}
+
+export interface MetaDiscoveryResult {
+  profile: { id: string; name?: string } | null;
+  businesses: MetaAsset[];
+  ad_accounts: MetaAsset[];
+  pages: MetaAsset[];
+  whatsapp_accounts: MetaAsset[];
+  warnings: string[];
+}
+
 function queryString(filters: Record<string, string | number | boolean | undefined>) {
   const query = new URLSearchParams();
   Object.entries(filters).forEach(([key, value]) => {
@@ -117,5 +136,35 @@ export const gatewayApi = {
     baseRequest<{ deleted: number }>("/api/gateway/logs/prune", {
       method: "POST",
       body: JSON.stringify({ days }),
+    }),
+};
+
+export const metaConnectApi = {
+  oauthStatus: () =>
+    baseRequest<{ configured: boolean; missing: string[] }>("/api/meta-connect/oauth/status"),
+  oauthStart: () =>
+    baseRequest<{ auth_url: string; state_expires_in: number }>("/api/meta-connect/oauth/start"),
+  discover: (access_token: string) =>
+    baseRequest<MetaDiscoveryResult>("/api/meta-connect/discover", {
+      method: "POST",
+      body: JSON.stringify({ access_token }),
+    }),
+  save: (values: {
+    connection_name: string;
+    access_token: string;
+    selected_business_ids: string[];
+    selected_ad_account_ids: string[];
+    selected_page_ids: string[];
+    selected_waba_ids: string[];
+  }) =>
+    baseRequest<{
+      provider_id: number;
+      provider_name: string;
+      capabilities: string[];
+      selected_assets: Record<string, string[]>;
+      warnings: string[];
+    }>("/api/meta-connect/save", {
+      method: "POST",
+      body: JSON.stringify(values),
     }),
 };

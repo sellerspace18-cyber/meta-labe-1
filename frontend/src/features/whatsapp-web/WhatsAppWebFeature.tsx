@@ -11,6 +11,7 @@ import {
   approveWhatsAppDraft,
   deleteCustomerThread,
   deleteMessage,
+  deleteWhatsAppSession,
   discardWhatsAppDraft,
   getCustomerThread,
   listCustomers,
@@ -34,10 +35,18 @@ import type {
   WhatsAppUpdateCustomerProfileRequest,
 } from "./types";
 
+const sessionPalette = ["#6674b8", "#3f8f84", "#b07b50", "#8a6cab", "#4d83a7", "#ad6572", "#71894e", "#8b765d"];
+
+async function fetchCustomerRows(sessionIds: string[]) {
+  const rows = await Promise.all(sessionIds.map((sessionId) => listCustomers(sessionId)));
+  return rows.flat();
+}
+
 export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessions" }) {
   const toast = useToast();
   const [sessions, setSessions] = useState<WhatsAppSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
+  const [sessionFilterId, setSessionFilterId] = useState<string | null>(null);
   const [customers, setCustomers] = useState<WhatsAppCustomer[]>([]);
   const [selectedPhone, setSelectedPhone] = useState("");
   const [thread, setThread] = useState<WhatsAppThreadResponse | null>(null);
@@ -58,11 +67,25 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
 
   const safeSessions = useMemo(() => (Array.isArray(sessions) ? sessions : []), [sessions]);
   const activeSession = safeSessions.find((item) => item.session_id === activeSessionId) ?? null;
+  const sessionColors = useMemo(() => {
+    const ordered = [...safeSessions].sort((left, right) =>
+      left.session_id.localeCompare(right.session_id),
+    );
+    return Object.fromEntries(ordered.map((session, index) => [
+      session.session_id,
+      sessionPalette[index % sessionPalette.length],
+    ]));
+  }, [safeSessions]);
   const activeCustomers = useMemo(
-    () => customers.filter((customer) => customer.session_id === activeSessionId),
-    [customers, activeSessionId],
+    () => sessionFilterId === null
+      ? customers
+      : customers.filter((customer) => customer.session_id === sessionFilterId),
+    [customers, sessionFilterId],
   );
-  const selectedCustomer = activeCustomers.find((item) => item.phone_number === selectedPhone) ?? null;
+  const selectedCustomer = customers.find((item) =>
+    item.session_id === activeSessionId && item.phone_number === selectedPhone,
+  ) ?? null;
+  const activeSessionLabel = activeSession?.display_name || activeSession?.phone_number || activeSessionId;
 
   useEffect(() => {
     let active = true;
@@ -72,7 +95,6 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         const values = Array.isArray(rows) ? rows : [];
         setSessions(values);
         setActiveSessionId((current) => current || values[0]?.session_id || "");
-        setCustomersLoading(Boolean(values[0]?.session_id));
       })
       .catch((requestError: unknown) => {
         if (active) {
@@ -88,6 +110,37 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    let active = true;
+    const sessionIds = safeSessions.map((session) => session.session_id);
+    void Promise.resolve()
+      .then(async () => {
+        if (!active) return;
+        if (!sessionIds.length) {
+          setCustomers([]);
+          setCustomersLoading(false);
+          return;
+        }
+        setCustomersLoading(true);
+        const rows = await fetchCustomerRows(sessionIds);
+        if (active) setCustomers(rows);
+      })
+      .catch((requestError: unknown) => {
+        if (active) {
+          setCustomers([]);
+          setError(requestError instanceof Error
+            ? requestError.message
+            : "Customer profiles could not be loaded.");
+        }
+      })
+      .finally(() => {
+        if (active) setCustomersLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [safeSessions]);
 
   useEffect(() => {
     let active = true;
@@ -108,32 +161,6 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       active = false;
     };
   }, [safeSessions]);
-
-  useEffect(() => {
-    let active = true;
-    if (view !== "inbox" || !activeSessionId) {
-      return () => {
-        active = false;
-      };
-    }
-    listCustomers(activeSessionId)
-      .then((rows) => {
-        if (active) setCustomers(Array.isArray(rows) ? rows : []);
-      })
-      .catch((requestError: unknown) => {
-        if (active) {
-          setError(requestError instanceof Error
-            ? requestError.message
-            : "Customer profiles could not be loaded.");
-        }
-      })
-      .finally(() => {
-        if (active) setCustomersLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [activeSessionId, view]);
 
   useEffect(() => {
     if (!liveStream) return;
@@ -158,10 +185,16 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       }
       const currentSessionId = activeSessionRef.current;
       const currentPhone = selectedPhoneRef.current;
+      const refreshSessionId = eventSessionId || currentSessionId;
       const refresh = [
         listSessions(),
-        view === "inbox" && currentSessionId ? listCustomers(currentSessionId) : Promise.resolve([]),
-        view === "inbox" && currentSessionId && currentPhone
+        view === "inbox" && refreshSessionId
+          ? listCustomers(refreshSessionId)
+          : Promise.resolve([]),
+        view === "inbox"
+          && currentSessionId
+          && currentPhone
+          && (!eventSessionId || eventSessionId === currentSessionId)
           ? getCustomerThread(currentSessionId, currentPhone)
           : Promise.resolve(null),
       ] as const;
@@ -170,9 +203,12 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         if (sessionResult.status === "fulfilled") setSessions(sessionResult.value);
         if (
           customerResult.status === "fulfilled"
-          && activeSessionRef.current === currentSessionId
+          && refreshSessionId
         ) {
-          setCustomers(customerResult.value);
+          setCustomers((current) => [
+            ...current.filter((customer) => customer.session_id !== refreshSessionId),
+            ...customerResult.value,
+          ]);
         }
         if (
           threadResult.status === "fulfilled"
@@ -213,7 +249,10 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
   }
 
   function selectSession(sessionId: string) {
+    activeSessionRef.current = sessionId;
+    selectedPhoneRef.current = "";
     setActiveSessionId(sessionId);
+    setSessionFilterId(sessionId || null);
     setCustomersLoading(Boolean(sessionId));
     setUnreadSessionIds((current) => {
       const unread = new Set(current);
@@ -226,9 +265,22 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     setError("");
   }
 
-  async function loadThread(phoneNumber: string) {
-    if (!activeSessionId) return;
-    const sessionId = activeSessionId;
+  function filterConversations(sessionId: string | null) {
+    setSessionFilterId(sessionId);
+    if (sessionId !== null && sessionId !== activeSessionId) {
+      activeSessionRef.current = "";
+      selectedPhoneRef.current = "";
+      setActiveSessionId("");
+      setSelectedPhone("");
+      setThread(null);
+      setThreadLoading(false);
+    }
+  }
+
+  async function loadThread(sessionId: string, phoneNumber: string) {
+    activeSessionRef.current = sessionId;
+    selectedPhoneRef.current = phoneNumber;
+    setActiveSessionId(sessionId);
     setSelectedPhone(phoneNumber);
     setThreadLoading(true);
     setThread(null);
@@ -239,21 +291,31 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         setThread(value);
       }
     } catch (requestError) {
-      setError(requestError instanceof Error
-        ? requestError.message
-        : "The selected customer's conversation could not be loaded.");
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+        setError(requestError instanceof Error
+          ? requestError.message
+          : "The selected customer's conversation could not be loaded.");
+      }
     } finally {
-      setThreadLoading(false);
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+        setThreadLoading(false);
+      }
     }
   }
 
   async function refreshCustomers() {
-    if (!activeSessionId) return;
+    const sessionIds = sessionFilterId === null
+      ? safeSessions.map((session) => session.session_id)
+      : [sessionFilterId];
+    if (!sessionIds.length) return;
     setWorking("customers");
     setError("");
     try {
-      const rows = await listCustomers(activeSessionId);
-      setCustomers(rows);
+      const rows = await fetchCustomerRows(sessionIds);
+      setCustomers((current) => [
+        ...current.filter((customer) => !sessionIds.includes(customer.session_id)),
+        ...rows,
+      ]);
       setNotice("Customer profiles refreshed.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "Customer profiles could not be refreshed.");
@@ -273,9 +335,13 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         setThread(value);
       }
     } catch (requestError) {
-      setError(requestError instanceof Error ? requestError.message : "The conversation could not be refreshed.");
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+        setError(requestError instanceof Error ? requestError.message : "The conversation could not be refreshed.");
+      }
     } finally {
-      setThreadLoading(false);
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+        setThreadLoading(false);
+      }
     }
   }
 
@@ -283,18 +349,22 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     setWorking("refresh-all");
     setError("");
     try {
-      const results = await Promise.all([
-        listSessions(),
-        activeSessionId ? listCustomers(activeSessionId) : Promise.resolve([]),
-        activeSessionId && selectedPhone
-          ? getCustomerThread(activeSessionId, selectedPhone)
+      const sessionRows = await listSessions();
+      const refreshSessionId = activeSessionId;
+      const refreshPhone = selectedPhone;
+      const [customerRows, threadValue] = await Promise.all([
+        fetchCustomerRows(sessionRows.map((session) => session.session_id)),
+        refreshSessionId && refreshPhone
+          ? getCustomerThread(refreshSessionId, refreshPhone)
           : Promise.resolve(null),
       ]);
-      setSessions(results[0]);
-      if (activeSessionRef.current === activeSessionId) {
-        setCustomers(results[1]);
-        if (results[2]) setThread(results[2]);
-      }
+      setSessions(sessionRows);
+      setCustomers(customerRows);
+      if (
+        threadValue
+        && activeSessionRef.current === refreshSessionId
+        && selectedPhoneRef.current === refreshPhone
+      ) setThread(threadValue);
       setNotice("WhatsApp data refreshed.");
     } catch (requestError) {
       setError(requestError instanceof Error ? requestError.message : "WhatsApp data could not be refreshed.");
@@ -315,7 +385,6 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.";
       setError(message);
       toast.error(message);
-      toast.error(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be started.");
     } finally {
       setWorking("");
     }
@@ -336,7 +405,6 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be added.";
       setError(message);
       toast.error(message);
-      toast.error(requestError instanceof Error ? requestError.message : "The WhatsApp session could not be added.");
     } finally {
       setWorking("");
     }
@@ -392,6 +460,48 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     }
   }
 
+  async function removeSession(sessionId: string, deleteMessages: boolean): Promise<boolean> {
+    setWorking(`delete-${sessionId}`);
+    setError("");
+    setNotice("");
+    try {
+      const result = await deleteWhatsAppSession(sessionId, deleteMessages);
+      setSessions((current) => current.filter((session) => session.session_id !== sessionId));
+      setCustomers((current) => current.filter((customer) => customer.session_id !== sessionId));
+      setQrImages((current) => {
+        const next = { ...current };
+        delete next[sessionId];
+        return next;
+      });
+      setUnreadSessionIds((current) => {
+        const next = new Set(current);
+        next.delete(sessionId);
+        return next;
+      });
+      if (activeSessionRef.current === sessionId) {
+        activeSessionRef.current = "";
+        selectedPhoneRef.current = "";
+        setActiveSessionId("");
+        setSelectedPhone("");
+        setThread(null);
+        setThreadLoading(false);
+      }
+      setSessionFilterId((current) => current === sessionId ? null : current);
+      setNotice(deleteMessages
+        ? `Session deleted with ${result.deleted_messages} messages and ${result.deleted_drafts} drafts.`
+        : "Session deleted. Message history was kept.");
+      toast.success("WhatsApp session deleted.");
+      return true;
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : "The WhatsApp session could not be deleted.";
+      setError(message);
+      toast.error(message);
+      return false;
+    } finally {
+      setWorking("");
+    }
+  }
+
   async function performConversationAction(
     action: () => Promise<unknown>,
     successNotice: string,
@@ -428,7 +538,10 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
 
   async function refreshCustomersFor(sessionId: string) {
     const rows = await listCustomers(sessionId);
-    if (activeSessionRef.current === sessionId) setCustomers(rows);
+    setCustomers((current) => [
+      ...current.filter((customer) => customer.session_id !== sessionId),
+      ...rows,
+    ]);
   }
 
   async function saveProfile(fields: WhatsAppUpdateCustomerProfileRequest) {
@@ -559,16 +672,21 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         onRefresh={(sessionId) => void refreshSessionStatus(sessionId)}
         onRefreshAll={() => void refreshAll()}
         onLogout={(sessionId) => void logoutSession(sessionId)}
+        onDeleteSession={removeSession}
       />}
       {view === "inbox" && <div className={styles.inbox}>
         <div>
           <CustomerListPanel
-            sessionId={activeSessionId}
+            sessions={safeSessions}
+            sessionFilterId={sessionFilterId}
+            sessionColors={sessionColors}
             customers={activeCustomers}
             selectedPhone={selectedPhone}
+            selectedSessionId={activeSessionId}
             loading={customersLoading}
             working={working}
-            onSelectCustomer={(phoneNumber) => void loadThread(phoneNumber)}
+            onSelectCustomer={(sessionId, phoneNumber) => void loadThread(sessionId, phoneNumber)}
+            onFilterSession={filterConversations}
             onRefresh={() => void refreshCustomers()}
           />
           <div className={styles.liveActions}>
@@ -585,6 +703,8 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         <ConversationThreadPanel
           key={`${activeSessionId}:${selectedPhone}`}
           sessionId={activeSessionId}
+          sessionLabel={activeSessionLabel}
+          sessionColor={activeSession ? sessionColors[activeSession.session_id] : "#6674b8"}
           customer={selectedCustomer ?? null}
           thread={thread}
           canSend={activeSession?.status === "CONNECTED"}
