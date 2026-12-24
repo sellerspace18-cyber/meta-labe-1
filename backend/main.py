@@ -302,7 +302,7 @@ async def http_error_handler(request: Request, error: StarletteHTTPException) ->
     log_error(error_code, "backend", "API request failed.")
     message = (
         str(error.detail)
-        if error.status_code == 429
+        if error.status_code in {413, 429}
         and request.url.path.startswith("/api/whatsapp-web")
         else "API request failed."
     )

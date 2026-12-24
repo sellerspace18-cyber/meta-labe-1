@@ -2,6 +2,7 @@
 
 import asyncio
 
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
 import pytest
 
@@ -1009,3 +1010,352 @@ def test_whatsapp_session_migration_is_idempotent_for_composite_key(monkeypatch)
     database_module._migrate_whatsapp_session_columns(CurrentCursor())
 
     assert not any(statement.startswith("ALTER TABLE") for statement, _params in executed)
+
+
+def test_captioned_image_is_one_bridge_call_and_one_stored_row(monkeypatch) -> None:
+    sent: list[tuple] = []
+    stored: list[dict] = []
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "send_bridge_message",
+        lambda *args, **kwargs: sent.append((args, kwargs))
+        or {"message_id": "image-caption-1", "media_filename": "primary_image-caption-1.jpg"},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: (stored.append(dict(message)) or {"id": 90, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+
+    result = whatsapp_web_service.send_media_message(
+        "primary",
+        "15551234567",
+        "image",
+        b"jpeg",
+        "image/jpeg",
+        "This is the caption",
+        owner_user_id=1,
+    )
+
+    assert result["status"] == "sent"
+    assert len(sent) == 1
+    assert sent[0][0][2] == "This is the caption"
+    assert sent[0][1]["caption"] == "This is the caption"
+    assert len(stored) == 1
+    assert stored[0]["text"] == "This is the caption"
+    assert stored[0]["media_filename"] == "primary_image-caption-1.jpg"
+
+
+def test_media_download_headers_and_traversal_and_cross_owner(monkeypatch) -> None:
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "fetch_bridge_media",
+        lambda filename: (b"media", "image/jpeg"),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_media_owner",
+        lambda filename: 1,
+    )
+    response = whatsapp_web_router.fetch_media(
+        "primary_photo-1.jpg",
+        session_id=None,
+        workspace_owner_id=1,
+    )
+
+    assert response.media_type == "image/jpeg"
+    assert "attachment" in response.headers["Content-Disposition"]
+    assert 'filename="primary_photo-1.jpg"' in response.headers["Content-Disposition"]
+
+    monkeypatch.setattr(whatsapp_web_service, "get_media_owner", lambda filename: 2)
+    with pytest.raises(HTTPException) as cross_owner:
+        whatsapp_web_router.fetch_media(
+            "primary_photo-1.jpg",
+            session_id=None,
+            workspace_owner_id=1,
+        )
+    assert cross_owner.value.status_code == 404
+
+    with pytest.raises(HTTPException):
+        whatsapp_web_router.fetch_media(
+            "../secret.jpg",
+            session_id=None,
+            workspace_owner_id=1,
+        )
+
+
+def test_auto_reply_filters_from_me_groups_status_and_duplicates(monkeypatch) -> None:
+    stored: list[dict] = []
+    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: (stored.append(dict(message)) or {"id": 91, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+
+    base = {
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "conversation_id": "15551234567@s.whatsapp.net",
+        "phone_number": "15551234567",
+        "text": "Hello",
+    }
+    assert whatsapp_web_service.process_webhook({
+        **base,
+        "message_id": "from-me",
+        "from_me": True,
+    })["inserted"] is False
+    assert whatsapp_web_service.process_webhook({
+        **base,
+        "message_id": "group",
+        "conversation_id": "12345@g.us",
+    })["inserted"] is False
+    assert whatsapp_web_service.process_webhook({
+        **base,
+        "message_id": "status",
+        "conversation_id": "status@broadcast",
+    })["inserted"] is False
+    assert stored == []
+
+
+def test_auto_reply_debounce_combines_rapid_messages(monkeypatch) -> None:
+    flushed: list[tuple] = []
+    monkeypatch.setattr(whatsapp_web_service, "_AI_DEBOUNCE_SECONDS", 0.01)
+
+    def flush(owner_user_id: int, session_id: str, phone_number: str) -> dict:
+        key = (owner_user_id, session_id, phone_number)
+        combined = " ".join(whatsapp_web_service._AI_DEBOUNCE_MESSAGES.pop(key, []))
+        flushed.append((owner_user_id, session_id, phone_number, combined))
+        return {"sent": False}
+
+    monkeypatch.setattr(whatsapp_web_service, "_flush_ai_auto_reply", flush)
+    whatsapp_web_service._schedule_ai_auto_reply(1, "primary", "15551234567", "First")
+    whatsapp_web_service._schedule_ai_auto_reply(1, "primary", "15551234567", "Second")
+
+    import time
+    time.sleep(0.05)
+
+    assert flushed == [(1, "primary", "15551234567", "First Second")]
+
+
+def test_ai_handoff_pause_and_resume_per_conversation(monkeypatch) -> None:
+    states: list[tuple[int, str, str, bool]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_ai_handoff",
+        lambda owner, session, phone, paused: states.append((owner, session, phone, paused))
+        or {"paused": paused},
+    )
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+
+    paused = whatsapp_web_service.pause_ai_for_conversation(1, "primary", "15551234567")
+    resumed = whatsapp_web_service.resume_ai_for_conversation(1, "primary", "15551234567")
+
+    assert paused["paused"] is True
+    assert resumed["paused"] is False
+    assert states == [
+        (1, "primary", "15551234567", True),
+        (1, "primary", "15551234567", False),
+    ]
+
+
+def test_ai_unconfigured_visible_error(monkeypatch) -> None:
+    from backend.services.capability_hub import CapabilityHubError
+
+    published: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "ai_is_paused",
+        lambda *_args: False,
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "resolve_provider_runtime",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(
+            CapabilityHubError(
+                "missing_secret",
+                "No ai_chat socket is configured.",
+                capability="ai_chat",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "publish_event",
+        lambda event_type, data: published.append((event_type, data)),
+    )
+    whatsapp_web_service._AI_DEBOUNCE_MESSAGES[(1, "primary", "15551234567")] = [
+        "I need help",
+    ]
+
+    result = whatsapp_web_service._flush_ai_auto_reply(
+        1,
+        "primary",
+        "15551234567",
+    )
+
+    assert result["sent"] is False
+    assert "configured" in result["reason"] or "ai_chat" in result["reason"]
+    assert published
+    assert published[0][0] == "ai_error"
+
+
+def test_send_media_accepts_caption_within_16mb_and_rejects_oversized(monkeypatch) -> None:
+    sent: list[dict] = []
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "send_bridge_message",
+        lambda _session, _phone, text, **kwargs: sent.append({
+            "text": text,
+            "media_type": kwargs["media_type"],
+        }) or {"message_id": "media-ok", "media_filename": "primary_photo.jpg"},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 99, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+
+    client = TestClient(app)
+    within = client.post(
+        "/api/whatsapp-web/messages/send-media",
+        data={
+            "session_id": "primary",
+            "phone_number": "15551234567",
+            "media_type": "image",
+            "caption": "A caption",
+        },
+        files={"file": ("photo.jpg", b"\x00" * 1024, "image/jpeg")},
+    )
+    assert within.status_code == 200
+    assert sent[-1] == {"text": "A caption", "media_type": "image"}
+
+    oversized = client.post(
+        "/api/whatsapp-web/messages/send-media",
+        data={
+            "session_id": "primary",
+            "phone_number": "15551234567",
+            "media_type": "image",
+            "caption": "Too large",
+        },
+        files={"file": ("photo.jpg", b"\x00" * (16 * 1024 * 1024 + 1), "image/jpeg")},
+    )
+    assert oversized.status_code == 413
+    assert oversized.json()["message"] == "Media file is too large (max 16 MB)."
+
+
+def test_manual_outbound_reply_does_not_auto_pause(monkeypatch) -> None:
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "send_bridge_message",
+        lambda *_args, **_kwargs: {"message_id": "manual-1"},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 100, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "pause_ai_for_conversation",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("Manual reply must not pause AI")),
+    )
+
+    result = whatsapp_web_service.send_message({
+        "session_id": "primary",
+        "phone_number": "15551234567",
+        "text": "Manual reply",
+    }, owner_user_id=1)
+    assert result["status"] == "sent"
+
+
+def test_session_ai_handoff_persists_owner_and_session(monkeypatch) -> None:
+    states: list[tuple[int, str, bool]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_session_ai_handoff",
+        lambda owner, session, paused: states.append((owner, session, paused))
+        or {"paused": paused},
+    )
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+
+    assert whatsapp_web_service.pause_ai_for_session(7, "session_a")["paused"] is True
+    assert whatsapp_web_service.resume_ai_for_session(7, "session_a")["paused"] is False
+    assert whatsapp_web_service.pause_ai_for_session(8, "session_a")["paused"] is True
+    assert states == [
+        (7, "session_a", True),
+        (7, "session_a", False),
+        (8, "session_a", True),
+    ]
+
+
+def test_self_message_commands_toggle_ai_without_ai(monkeypatch) -> None:
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner=None: {
+            "session_id": session_id,
+            "owner_user_id": 1,
+            "phone_number": "15551234567",
+        },
+    )
+    states: list[bool] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_session_ai_handoff",
+        lambda owner, session, paused: states.append(paused) or {"paused": paused},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_schedule_ai_auto_reply",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("AI must not run for self commands")),
+    )
+
+    base = {
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "conversation_id": "15551234567@s.whatsapp.net",
+        "phone_number": "15551234567",
+        "from_me": True,
+    }
+    assert whatsapp_web_service.process_webhook({**base, "text": " pause "})["ai_paused"] is True
+    assert whatsapp_web_service.process_webhook({**base, "text": "resume"})["ai_paused"] is False
+    assert whatsapp_web_service.process_webhook({**base, "text": "ON"})["ai_paused"] is False
+    assert states == [True, False, False]
+
+
+def test_external_client_pause_message_does_not_pause_ai(monkeypatch) -> None:
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner=None: {
+            "session_id": session_id,
+            "owner_user_id": 1,
+            "phone_number": "15551234567",
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_session_ai_handoff",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("External client must not control AI")),
+    )
+
+    result = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "conversation_id": "19998887777@s.whatsapp.net",
+        "phone_number": "19998887777",
+        "text": "pause",
+        "from_me": True,
+    })
+    assert result["ignored"] == "fromMe external"

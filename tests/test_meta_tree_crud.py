@@ -26,7 +26,12 @@ class MemoryCursor:
             conditions = re.findall(r"`([a-z_]+)` = %s", normalized)
             matches = [
                 row for row in self.tables.setdefault(table, [])
-                if all(row.get(column) == value for column, value in zip(conditions, parameters))
+                if all(
+                    str(row.get(column)) == str(value)
+                    if column == "id"
+                    else row.get(column) == value
+                    for column, value in zip(conditions, parameters)
+                )
             ]
             self.rows = [dict(row) for row in matches]
             self.rowcount = len(self.rows)
@@ -61,6 +66,30 @@ class MemoryCursor:
             self.rowcount = len(matches)
             return
         if normalized.startswith("DELETE FROM"):
+            if normalized.startswith(
+                "DELETE FROM `meta_extracted_nodes`"
+            ):
+                match = re.search(
+                    r"DELETE FROM `meta_extracted_nodes` "
+                    r"WHERE `owner_user_id` = %s AND `environment` = %s "
+                    r"AND `node_type` = %s AND `node_id` IN",
+                    normalized,
+                )
+                if match:
+                    owner_id, environment, node_type, *ids = parameters
+                    before = self.tables.setdefault("meta_extracted_nodes", [])
+                    remaining = [
+                        row for row in before
+                        if not (
+                            row.get("owner_user_id") == owner_id
+                            and row.get("environment") == environment
+                            and row.get("node_type") == node_type
+                            and str(row.get("node_id")) in {str(item) for item in ids}
+                        )
+                    ]
+                    self.rowcount = len(before) - len(remaining)
+                    self.tables["meta_extracted_nodes"] = remaining
+                    return
             match = re.search(
                 r"DELETE FROM `([a-z_]+)` WHERE `owner_user_id` = %s "
                 r"AND `environment` = %s AND `([a-z_]+)` IN",
@@ -263,6 +292,256 @@ def test_local_campaign_crud_clone_cascade_and_exact_decimal_values(
     assert calls == []
 
 
+@pytest.mark.parametrize(
+    ("node_type", "external_id_field"),
+    [
+        ("business", "business_id"),
+        ("ad_account", "ad_account_id"),
+        ("campaign", "campaign_id"),
+        ("adset", "adset_id"),
+        ("ad", "ad_id"),
+    ],
+)
+def test_local_delete_accepts_external_id_for_each_node_type(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_hierarchy: MemoryMetaHierarchy,
+    node_type: str,
+    external_id_field: str,
+) -> None:
+    monkeypatch.setattr(
+        meta_tree_extractor,
+        "extract_meta_node",
+        lambda *args, **kwargs: pytest.fail("delete must not call Meta Graph"),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_sync,
+        "sync_meta_hierarchy",
+        lambda *args, **kwargs: pytest.fail("delete must not call Meta sync"),
+    )
+    client = _client_as(
+        monkeypatch,
+        {"id": 31, "username": "workspace-owner", "role": "USER", "is_active": True},
+    )
+
+    business = meta_hierarchy_repo.create_local_node(
+        "business", "demo", 31, None, {"name": f"{node_type} business"}
+    )
+    account = meta_hierarchy_repo.create_local_node(
+        "ad_account",
+        "demo",
+        31,
+        business["business_id"],
+        {"name": f"{node_type} account", "currency": "USD"},
+    )
+    campaign = meta_hierarchy_repo.create_local_node(
+        "campaign",
+        "demo",
+        31,
+        account["ad_account_id"],
+        {"name": f"{node_type} campaign", "status": "ACTIVE"},
+    )
+    adset = meta_hierarchy_repo.create_local_node(
+        "adset",
+        "demo",
+        31,
+        campaign["campaign_id"],
+        {"name": f"{node_type} adset", "status": "ACTIVE"},
+    )
+    ad = meta_hierarchy_repo.create_local_node(
+        "ad",
+        "demo",
+        31,
+        adset["adset_id"],
+        {"name": f"{node_type} ad", "status": "ACTIVE"},
+    )
+    records = {
+        "business": business,
+        "ad_account": account,
+        "campaign": campaign,
+        "adset": adset,
+        "ad": ad,
+    }
+    target = records[node_type]
+    external_id = str(target[external_id_field])
+
+    response = client.delete(
+        f"/api/meta-hierarchy/nodes/{node_type}/{external_id}?environment=demo"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["storage"] == "local_mysql"
+    assert response.json()["deleted_counts"][node_type] == 1
+
+
+def test_delete_extracted_only_campaign_without_children(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_hierarchy: MemoryMetaHierarchy,
+) -> None:
+    memory_hierarchy.tables["meta_extracted_nodes"] = [{
+        "id": 101,
+        "owner_user_id": 31,
+        "environment": "demo",
+        "node_type": "campaign",
+        "node_id": "1487309543288744",
+        "provider_id": 7,
+        "raw_json": {
+            "id": "1487309543288744",
+            "campaign_id": "1487309543288744",
+            "name": "BIBICHproduits",
+            "status": "ACTIVE",
+            "ad_account_id": "act_123",
+            "business_id": "999",
+        },
+        "synced_at": "2026-01-01T00:00:00",
+    }]
+    client = _client_as(
+        monkeypatch,
+        {"id": 31, "username": "workspace-owner", "role": "USER", "is_active": True},
+    )
+
+    response = client.delete(
+        "/api/meta-hierarchy/nodes/campaign/1487309543288744?environment=demo"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["deleted_counts"] == {
+        "business": 0,
+        "ad_account": 0,
+        "campaign": 1,
+        "adset": 0,
+        "ad": 0,
+    }
+    assert memory_hierarchy.tables["meta_extracted_nodes"] == []
+
+
+def test_delete_extracted_only_campaign_cascades_children(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_hierarchy: MemoryMetaHierarchy,
+) -> None:
+    memory_hierarchy.tables["meta_extracted_nodes"] = [
+        {
+            "id": 101,
+            "owner_user_id": 31,
+            "environment": "demo",
+            "node_type": "campaign",
+            "node_id": "campaign-1",
+            "raw_json": {
+                "id": "campaign-1",
+                "campaign_id": "campaign-1",
+                "name": "Campaign",
+                "ad_account_id": "account-1",
+                "business_id": "business-1",
+            },
+        },
+        {
+            "id": 102,
+            "owner_user_id": 31,
+            "environment": "demo",
+            "node_type": "adset",
+            "node_id": "adset-1",
+            "raw_json": {
+                "id": "adset-1",
+                "adset_id": "adset-1",
+                "name": "Adset",
+                "campaign_id": "campaign-1",
+                "ad_account_id": "account-1",
+                "business_id": "business-1",
+            },
+        },
+        {
+            "id": 103,
+            "owner_user_id": 31,
+            "environment": "demo",
+            "node_type": "ad",
+            "node_id": "ad-1",
+            "raw_json": {
+                "id": "ad-1",
+                "ad_id": "ad-1",
+                "name": "Ad",
+                "adset_id": "adset-1",
+                "campaign_id": "campaign-1",
+                "ad_account_id": "account-1",
+                "business_id": "business-1",
+            },
+        },
+    ]
+    client = _client_as(
+        monkeypatch,
+        {"id": 31, "username": "workspace-owner", "role": "USER", "is_active": True},
+    )
+
+    response = client.delete(
+        "/api/meta-hierarchy/nodes/campaign/campaign-1?environment=demo"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["deleted_counts"] == {
+        "business": 0,
+        "ad_account": 0,
+        "campaign": 1,
+        "adset": 1,
+        "ad": 1,
+    }
+    assert memory_hierarchy.tables["meta_extracted_nodes"] == []
+
+
+def test_delete_extracted_only_enforces_owner_user_id(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_hierarchy: MemoryMetaHierarchy,
+) -> None:
+    memory_hierarchy.tables["meta_extracted_nodes"] = [{
+        "id": 201,
+        "owner_user_id": 42,
+        "environment": "demo",
+        "node_type": "business",
+        "node_id": "foreign-business",
+        "raw_json": {"id": "foreign-business", "name": "Foreign"},
+    }]
+    client = _client_as(
+        monkeypatch,
+        {"id": 31, "username": "workspace-owner", "role": "USER", "is_active": True},
+    )
+
+    response = client.delete(
+        "/api/meta-hierarchy/nodes/business/foreign-business?environment=demo"
+    )
+
+    assert response.status_code == 403
+    assert len(memory_hierarchy.tables["meta_extracted_nodes"]) == 1
+
+
+def test_local_delete_accepts_internal_id_and_adaccount_alias(
+    monkeypatch: pytest.MonkeyPatch,
+    memory_hierarchy: MemoryMetaHierarchy,
+) -> None:
+    client = _client_as(
+        monkeypatch,
+        {"id": 31, "username": "workspace-owner", "role": "USER", "is_active": True},
+    )
+    business = meta_hierarchy_repo.create_local_node(
+        "business", "demo", 31, None, {"name": "Internal ID business"}
+    )
+    account = meta_hierarchy_repo.create_local_node(
+        "ad_account",
+        "demo",
+        31,
+        business["business_id"],
+        {"name": "Internal ID account", "currency": "USD"},
+    )
+    account_row = next(
+        row for row in memory_hierarchy.tables["meta_ad_accounts"]
+        if row["ad_account_id"] == account["ad_account_id"]
+    )
+    account_row["id"] = 123456
+
+    response = client.delete(
+        "/api/meta-hierarchy/nodes/adaccount/123456?environment=demo"
+    )
+
+    assert response.status_code == 200
+    assert response.json()["deleted_counts"]["ad_account"] == 1
+
+
 def test_local_crud_rejects_other_workspace_nodes(
     monkeypatch: pytest.MonkeyPatch,
     memory_hierarchy: MemoryMetaHierarchy,
@@ -293,9 +572,9 @@ def test_local_crud_rejects_other_workspace_nodes(
     )
 
     assert [edited.status_code, duplicated.status_code, deleted.status_code] == [
-        404,
-        404,
-        404,
+        403,
+        403,
+        403,
     ]
     assert next(
         row for row in memory_hierarchy.tables["meta_businesses"]

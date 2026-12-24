@@ -16,6 +16,7 @@ export interface WhatsAppSession {
   last_error: string | null;
   phone_number: string | null;
   display_name: string | null;
+  ai_paused?: boolean;
 }
 
 export type WhatsAppSessionsResponse = WhatsAppSession[];
@@ -41,6 +42,7 @@ export interface WhatsAppCustomerProfile {
   last_tone: string | null;
   anomaly_flag: boolean;
   anomaly_reason: string | null;
+  ai_paused?: boolean;
   last_session_id?: string | null;
   total_messages: number;
   pending_drafts_count: number | null;
@@ -54,7 +56,7 @@ export interface WhatsAppMessage {
   id: number | string;
   direction: "INBOUND" | "OUTBOUND";
   text: string;
-  message_type?: "text" | "image" | "audio";
+  message_type?: "text" | "image" | "video" | "audio" | "document";
   media_filename?: string | null;
   media_mime?: string | null;
   message_timestamp: string;

@@ -1,12 +1,19 @@
 """Persistence operations for the isolated Meta hierarchy data layer."""
 
 import json
+from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
 from uuid import uuid4
 
-from database.database import fetch_all, run_query, run_transaction, upsert_rows
+from database.database import (
+    fetch_all,
+    insert_row,
+    run_query,
+    run_transaction,
+    upsert_rows,
+)
 
 
 ENVIRONMENTS = frozenset({"production", "sandbox", "demo"})
@@ -19,53 +26,58 @@ _ZERO_DECIMAL_CURRENCIES = frozenset({
     "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF",
 })
 _THREE_DECIMAL_CURRENCIES = frozenset({"BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"})
+_ACTIVE_EXTRACT_RUN_ID: ContextVar[str | None] = ContextVar(
+    "meta_extract_run_id",
+    default=None,
+)
 _TABLE_FIELDS: dict[str, tuple[str, ...]] = {
     "meta_businesses": (
-        "owner_user_id", "environment", "business_id", "name", "status", "provider_id",
+        "owner_user_id", "extract_run_id", "environment", "business_id", "name", "status", "provider_id",
         "raw_json", "synced_at",
     ),
     "meta_ad_accounts": (
-        "owner_user_id", "environment", "ad_account_id", "business_id", "name", "currency",
+        "owner_user_id", "extract_run_id", "environment", "ad_account_id", "business_id", "name", "currency",
         "timezone_name", "account_status", "amount_spent", "balance",
         "raw_json", "synced_at",
     ),
     "meta_hierarchy_pages": (
-        "owner_user_id", "environment", "page_id", "business_id", "name", "category",
+        "owner_user_id", "extract_run_id", "environment", "page_id", "business_id", "name", "category",
         "fan_count", "followers_count", "raw_json", "synced_at",
     ),
     "meta_campaigns": (
-        "owner_user_id", "environment", "campaign_id", "ad_account_id", "business_id", "name",
+        "owner_user_id", "extract_run_id", "environment", "campaign_id", "ad_account_id", "business_id", "name",
         "objective", "status", "effective_status", "daily_budget",
         "lifetime_budget", "buying_type", "raw_json", "synced_at",
     ),
     "meta_adsets": (
-        "owner_user_id", "environment", "adset_id", "campaign_id", "ad_account_id",
+        "owner_user_id", "extract_run_id", "environment", "adset_id", "campaign_id", "ad_account_id",
         "business_id", "name", "status", "effective_status",
         "optimization_goal", "billing_event", "daily_budget", "lifetime_budget",
         "targeting_json", "raw_json", "synced_at",
     ),
     "meta_ads": (
-        "owner_user_id", "environment", "ad_id", "adset_id", "campaign_id", "ad_account_id",
+        "owner_user_id", "extract_run_id", "environment", "ad_id", "adset_id", "campaign_id", "ad_account_id",
         "business_id", "creative_id", "name", "status", "effective_status",
         "creative_title", "creative_body", "call_to_action_type",
         "thumbnail_url", "raw_json", "synced_at",
     ),
     "meta_insights_daily": (
-        "owner_user_id", "environment", "entity_level", "entity_id", "business_id",
+        "owner_user_id", "extract_run_id", "environment", "entity_level", "entity_id", "business_id",
         "ad_account_id", "date_start", "date_stop", "currency", "spend",
         "impressions", "reach", "clicks", "ctr", "cpc", "cpm",
         "actions_json", "action_values_json", "cost_per_action_json",
         "attribution_setting", "raw_json", "synced_at",
     ),
     "meta_insights_breakdowns": (
-        "owner_user_id", "environment", "breakdown_group", "entity_level", "entity_id",
+        "owner_user_id", "extract_run_id", "environment", "breakdown_group", "entity_level", "entity_id",
         "business_id", "ad_account_id", "date_start", "date_stop", "currency",
         "dimension_key", "dimensions_json", "spend", "impressions", "reach",
         "clicks", "ctr", "cpc", "cpm", "actions_json", "action_values_json",
+        "messages", "purchases", "cost_per_result", "frequency",
         "cost_per_action_json", "attribution_setting", "raw_json", "synced_at",
     ),
     "meta_extracted_nodes": (
-        "owner_user_id", "environment", "node_type", "node_id", "provider_id", "raw_json",
+        "owner_user_id", "extract_run_id", "environment", "node_type", "node_id", "provider_id", "raw_json",
         "synced_at",
     ),
 }
@@ -163,10 +175,23 @@ class MetaHierarchyNodeNotFoundError(LookupError):
 
 
 def _local_spec(node_type: str) -> dict[str, str | None]:
+    aliases = {
+        "adaccount": "ad_account",
+        "ad-account": "ad_account",
+    }
+    node_type = aliases.get(str(node_type).strip().lower(), str(node_type).strip().lower())
     try:
         return LOCAL_NODE_SPECS[node_type]
     except KeyError as error:
         raise ValueError("Unsupported local Meta hierarchy node type.") from error
+
+
+def _normalize_local_node_type(node_type: str) -> str:
+    spec = _local_spec(node_type)
+    for normalized, candidate in LOCAL_NODE_SPECS.items():
+        if candidate is spec:
+            return normalized
+    raise ValueError("Unsupported local Meta hierarchy node type.")
 
 
 def _select_local_node(
@@ -178,7 +203,8 @@ def _select_local_node(
     *,
     lock: bool = False,
 ) -> dict[str, Any] | None:
-    spec = _local_spec(node_type)
+    normalized_type = _normalize_local_node_type(node_type)
+    spec = _local_spec(normalized_type)
     suffix = " FOR UPDATE" if lock else ""
     cursor.execute(
         f"SELECT * FROM `{spec['table']}` "
@@ -187,6 +213,14 @@ def _select_local_node(
         (owner_user_id, _validate_environment(environment), node_id),
     )
     row = cursor.fetchone()
+    if row is None:
+        cursor.execute(
+            f"SELECT * FROM `{spec['table']}` "
+            f"WHERE `owner_user_id` = %s AND `environment` = %s "
+            f"AND `id` = %s{suffix}",
+            (owner_user_id, _validate_environment(environment), node_id),
+        )
+        row = cursor.fetchone()
     if row is None:
         return None
     decoded = _decode_rows([dict(row)])
@@ -212,6 +246,190 @@ def _select_local_children(
         (owner_user_id, _validate_environment(environment), parent_id),
     )
     return _decode_rows([dict(row) for row in cursor.fetchall()])
+
+
+def _decode_extracted_row(row: dict[str, Any]) -> dict[str, Any]:
+    decoded = dict(row)
+    raw = decoded.get("raw_json")
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = {}
+    decoded["raw_json"] = raw if isinstance(raw, dict) else {}
+    return decoded
+
+
+def _select_extracted_node(
+    cursor: Any,
+    node_type: str,
+    node_id: str,
+    environment: str,
+    owner_user_id: int,
+    *,
+    lock: bool = False,
+) -> dict[str, Any] | None:
+    normalized_type = _normalize_local_node_type(node_type)
+    suffix = " FOR UPDATE" if lock else ""
+    cursor.execute(
+        "SELECT * FROM `meta_extracted_nodes` "
+        "WHERE `owner_user_id` = %s AND `environment` = %s "
+        "AND `node_type` = %s AND `node_id` = %s" + suffix,
+        (owner_user_id, _validate_environment(environment), normalized_type, node_id),
+    )
+    row = cursor.fetchone()
+    if row is None:
+        cursor.execute(
+            "SELECT * FROM `meta_extracted_nodes` "
+            "WHERE `owner_user_id` = %s AND `environment` = %s "
+            "AND `node_type` = %s" + suffix,
+            (owner_user_id, _validate_environment(environment), normalized_type),
+        )
+        for candidate in cursor.fetchall():
+            if str(candidate.get("id") or "") == str(node_id):
+                row = candidate
+                break
+    return _decode_extracted_row(dict(row)) if row is not None else None
+
+
+def _extracted_id(node_type: str, raw: dict[str, Any], row: dict[str, Any]) -> str:
+    id_field = _local_spec(node_type)["id_field"]
+    value = raw.get(str(id_field)) or row.get("node_id")
+    if value is None:
+        value = raw.get("id")
+    return str(value).strip()
+
+
+def _extracted_local_row(
+    node_type: str,
+    extracted: dict[str, Any],
+) -> dict[str, Any]:
+    raw = dict(extracted.get("raw_json") or {})
+    owner_user_id = extracted.get("owner_user_id")
+    environment = extracted.get("environment")
+    node_id = _extracted_id(node_type, raw, extracted)
+    spec = _local_spec(node_type)
+    row: dict[str, Any] = {
+        "owner_user_id": owner_user_id,
+        "environment": environment,
+        str(spec["id_field"]): node_id,
+        "name": raw.get("name") or node_id,
+        "status": raw.get("status") or raw.get("effective_status"),
+        "raw_json": raw,
+        "synced_at": extracted.get("synced_at") or _now(),
+    }
+    if node_type == "business":
+        row.pop("status", None)
+    if node_type == "ad_account":
+        business = raw.get("business")
+        row["business_id"] = (
+            str(raw.get("business_id") or business.get("id"))
+            if isinstance(business, dict)
+            else str(raw.get("business_id") or "")
+        )
+        row["currency"] = raw.get("currency")
+        row["account_status"] = raw.get("account_status") or raw.get("status")
+    if node_type == "campaign":
+        row["business_id"] = str(raw.get("business_id") or "")
+        row["ad_account_id"] = str(raw.get("ad_account_id") or raw.get("account_id") or "")
+        row["objective"] = raw.get("objective")
+        row["effective_status"] = raw.get("effective_status")
+        row["daily_budget"] = raw.get("daily_budget")
+        row["lifetime_budget"] = raw.get("lifetime_budget")
+    if node_type == "adset":
+        row["business_id"] = str(raw.get("business_id") or "")
+        row["ad_account_id"] = str(raw.get("ad_account_id") or raw.get("account_id") or "")
+        row["campaign_id"] = str(raw.get("campaign_id") or "")
+        row["effective_status"] = raw.get("effective_status")
+        row["daily_budget"] = raw.get("daily_budget")
+        row["lifetime_budget"] = raw.get("lifetime_budget")
+    if node_type == "ad":
+        row["business_id"] = str(raw.get("business_id") or "")
+        row["ad_account_id"] = str(raw.get("ad_account_id") or raw.get("account_id") or "")
+        row["campaign_id"] = str(raw.get("campaign_id") or "")
+        row["adset_id"] = str(raw.get("adset_id") or "")
+        row["effective_status"] = raw.get("effective_status")
+    return row
+
+
+def _extracted_parent_id(node_type: str, raw: dict[str, Any]) -> str | None:
+    if node_type == "ad_account":
+        business = raw.get("business")
+        return str(raw.get("business_id") or (business.get("id") if isinstance(business, dict) else "") or "")
+    if node_type == "campaign":
+        return str(raw.get("ad_account_id") or raw.get("account_id") or "")
+    if node_type == "adset":
+        return str(raw.get("campaign_id") or "")
+    if node_type == "ad":
+        return str(raw.get("adset_id") or "")
+    return None
+
+
+def _select_extracted_children(
+    cursor: Any,
+    parent_type: str,
+    parent_id: str,
+    environment: str,
+    owner_user_id: int,
+) -> list[dict[str, Any]]:
+    if parent_type not in _LOCAL_CHILDREN:
+        return []
+    child_type, _ = _LOCAL_CHILDREN[parent_type]
+    cursor.execute(
+        "SELECT * FROM `meta_extracted_nodes` "
+        "WHERE `owner_user_id` = %s AND `environment` = %s "
+        "AND `node_type` = %s",
+        (owner_user_id, _validate_environment(environment), child_type),
+    )
+    children = []
+    for candidate in cursor.fetchall():
+        row = _decode_extracted_row(dict(candidate))
+        raw = row["raw_json"]
+        if _extracted_parent_id(child_type, raw) == str(parent_id):
+            children.append(row)
+    return children
+
+
+def _materialize_extracted_subtree(
+    cursor: Any,
+    node_type: str,
+    extracted: dict[str, Any],
+    environment: str,
+    owner_user_id: int,
+) -> dict[str, Any]:
+    local = _extracted_local_row(node_type, extracted)
+    if _select_local_node(
+        cursor,
+        node_type,
+        str(local[str(_local_spec(node_type)["id_field"])]),
+        environment,
+        owner_user_id,
+    ) is None:
+        _insert_local_row(cursor, node_type, local)
+    local = _select_local_node(
+        cursor,
+        node_type,
+        str(local[str(_local_spec(node_type)["id_field"])]),
+        environment,
+        owner_user_id,
+    ) or local
+    if node_type in _LOCAL_CHILDREN:
+        parent_id = str(local[str(_local_spec(node_type)["id_field"])])
+        for child in _select_extracted_children(
+            cursor,
+            node_type,
+            parent_id,
+            environment,
+            owner_user_id,
+        ):
+            _materialize_extracted_subtree(
+                cursor,
+                _LOCAL_CHILDREN[node_type][0],
+                child,
+                environment,
+                owner_user_id,
+            )
+    return local
 
 
 def _validated_budget(value: Any, field: str) -> Decimal | None:
@@ -335,17 +553,76 @@ def get_local_node(
     environment: str,
     owner_user_id: int,
 ) -> dict[str, Any] | None:
-    spec = _local_spec(node_type)
+    normalized_type = _normalize_local_node_type(node_type)
+    spec = _local_spec(normalized_type)
+    environment = _validate_environment(environment)
     rows = fetch_all(
         str(spec["table"]),
         {
             "owner_user_id": owner_user_id,
-            "environment": _validate_environment(environment),
+            "environment": environment,
             str(spec["id_field"]): node_id,
         },
     )
     decoded = _decode_rows(rows)
-    return decoded[0] if decoded else None
+    if decoded:
+        return decoded[0]
+    rows = fetch_all(
+        str(spec["table"]),
+        {
+            "owner_user_id": owner_user_id,
+            "environment": environment,
+        },
+    )
+    for row in _decode_rows(rows):
+        if str(row.get("id") or "") == str(node_id):
+            return row
+    environment = _validate_environment(environment)
+    extracted_rows = fetch_all(
+        "meta_extracted_nodes",
+        {
+            "owner_user_id": owner_user_id,
+            "environment": environment,
+            "node_type": normalized_type,
+        },
+    )
+    for row in extracted_rows:
+        extracted = _decode_extracted_row(dict(row))
+        local = _extracted_local_row(normalized_type, extracted)
+        external_id = str(local[str(_local_spec(normalized_type)["id_field"])])
+        if external_id == str(node_id) or str(extracted.get("id") or "") == str(node_id):
+            return local
+    return None
+
+
+def node_exists_local(
+    node_type: str,
+    node_id: str,
+    environment: str,
+) -> bool:
+    spec = _local_spec(node_type)
+    environment = _validate_environment(environment)
+    rows = fetch_all(
+        str(spec["table"]),
+        {"environment": environment},
+    )
+    for row in _decode_rows(rows):
+        if str(row.get(spec["id_field"]) or "") == str(node_id):
+            return True
+        if str(row.get("id") or "") == str(node_id):
+            return True
+    extracted_rows = fetch_all(
+        "meta_extracted_nodes",
+        {"environment": environment, "node_type": node_type},
+    )
+    for row in extracted_rows:
+        extracted = _decode_extracted_row(dict(row))
+        local = _extracted_local_row(node_type, extracted)
+        if str(local.get(spec["id_field"]) or "") == str(node_id):
+            return True
+        if str(extracted.get("id") or "") == str(node_id):
+            return True
+    return False
 
 
 def create_local_node(
@@ -400,6 +677,7 @@ def update_local_node(
     owner_user_id: int,
     fields: dict[str, Any],
 ) -> dict[str, Any] | None:
+    node_type = _normalize_local_node_type(node_type)
     def operation(cursor: Any) -> dict[str, Any] | None:
         current = _select_local_node(
             cursor,
@@ -410,12 +688,30 @@ def update_local_node(
             lock=True,
         )
         if current is None:
+            extracted = _select_extracted_node(
+                cursor,
+                node_type,
+                node_id,
+                environment,
+                owner_user_id,
+                lock=True,
+            )
+            if extracted is not None:
+                current = _materialize_extracted_subtree(
+                    cursor,
+                    node_type,
+                    extracted,
+                    environment,
+                    owner_user_id,
+                )
+        if current is None:
             return None
         changes = _normalize_local_fields(node_type, fields)
         if not changes:
             raise ValueError("At least one editable field is required.")
         changes["synced_at"] = _now()
         spec = _local_spec(node_type)
+        external_id = str(current[str(spec["id_field"])])
         assignments = ", ".join(f"`{field}` = %s" for field in changes)
         cursor.execute(
             f"UPDATE `{spec['table']}` SET {assignments} "
@@ -430,18 +726,26 @@ def update_local_node(
                 ),
                 owner_user_id,
                 _validate_environment(environment),
-                node_id,
+                external_id,
             ),
         )
         return _select_local_node(
             cursor,
             node_type,
-            node_id,
+            external_id,
             environment,
             owner_user_id,
         )
 
-    return run_transaction(operation)
+    updated = run_transaction(operation)
+    if updated is not None:
+        _mirror_normalized_node_to_extracted(
+            node_type,
+            updated,
+            environment,
+            owner_user_id,
+        )
+    return updated
 
 
 def _copyable_fields(node_type: str, source: dict[str, Any]) -> dict[str, Any]:
@@ -450,6 +754,96 @@ def _copyable_fields(node_type: str, source: dict[str, Any]) -> dict[str, Any]:
         if db_field in source:
             fields[api_field] = source[db_field]
     return fields
+
+
+def _mirror_normalized_node_to_extracted(
+    node_type: str,
+    local: dict[str, Any],
+    environment: str,
+    owner_user_id: int,
+    *,
+    create: bool = False,
+) -> None:
+    spec = _local_spec(node_type)
+    external_id = str(local[str(spec["id_field"])])
+    existing_rows = fetch_all(
+        "meta_extracted_nodes",
+        {
+            "owner_user_id": owner_user_id,
+            "environment": environment,
+            "node_type": node_type,
+            "node_id": external_id,
+        },
+    )
+    existing = _decode_extracted_row(dict(existing_rows[0])) if existing_rows else {}
+    if not existing_rows and not create:
+        return
+    raw = dict(existing.get("raw_json") or {})
+    raw.update({
+        "id": external_id,
+        str(spec["id_field"]): external_id,
+        "name": local.get("name"),
+    })
+    if "status" in local:
+        raw["status"] = local["status"]
+    if "account_status" in local:
+        raw["account_status"] = local["account_status"]
+    if "effective_status" in local:
+        raw["effective_status"] = local["effective_status"]
+    for field in (
+        "currency", "objective", "daily_budget", "lifetime_budget",
+        "business_id", "ad_account_id", "campaign_id", "adset_id",
+    ):
+        if field in local:
+            raw[field] = local[field]
+    upsert_extracted_node({
+        "owner_user_id": owner_user_id,
+        "environment": environment,
+        "node_type": node_type,
+        "node_id": external_id,
+        "provider_id": existing.get("provider_id"),
+        "raw_json": raw,
+        "synced_at": _now(),
+        **(
+            {"extract_run_id": existing["extract_run_id"]}
+            if existing.get("extract_run_id") else {}
+        ),
+    })
+
+
+def _mirror_normalized_subtree_to_extracted(
+    node_type: str,
+    local: dict[str, Any],
+    environment: str,
+    owner_user_id: int,
+) -> None:
+    _mirror_normalized_node_to_extracted(
+        node_type,
+        local,
+        environment,
+        owner_user_id,
+        create=True,
+    )
+    if node_type not in _LOCAL_CHILDREN:
+        return
+    child_type, parent_field = _LOCAL_CHILDREN[node_type]
+    child_spec = _local_spec(child_type)
+    parent_id = str(local[str(_local_spec(node_type)["id_field"])])
+    children = fetch_all(
+        str(child_spec["table"]),
+        {
+            "owner_user_id": owner_user_id,
+            "environment": environment,
+            parent_field: parent_id,
+        },
+    )
+    for child in _decode_rows(children):
+        _mirror_normalized_subtree_to_extracted(
+            child_type,
+            child,
+            environment,
+            owner_user_id,
+        )
 
 
 def _clone_subtree(
@@ -506,6 +900,7 @@ def duplicate_local_node(
     owner_user_id: int,
     include_children: bool = True,
 ) -> tuple[dict[str, Any] | None, dict[str, int]]:
+    node_type = _normalize_local_node_type(node_type)
     def operation(cursor: Any) -> tuple[dict[str, Any] | None, dict[str, int]]:
         source = _select_local_node(
             cursor,
@@ -516,6 +911,23 @@ def duplicate_local_node(
             lock=True,
         )
         counts = {key: 0 for key in LOCAL_NODE_SPECS}
+        if source is None:
+            extracted = _select_extracted_node(
+                cursor,
+                node_type,
+                node_id,
+                environment,
+                owner_user_id,
+                lock=True,
+            )
+            if extracted is not None:
+                source = _materialize_extracted_subtree(
+                    cursor,
+                    node_type,
+                    extracted,
+                    environment,
+                    owner_user_id,
+                )
         if source is None:
             return None, counts
         parent_type = _local_spec(node_type)["parent_type"]
@@ -560,7 +972,28 @@ def duplicate_local_node(
             counts[node_type] = 1
         return cloned, counts
 
-    return run_transaction(operation)
+    result = run_transaction(operation)
+    cloned, counts = result
+    extracted_source = [
+        row for row in fetch_all(
+            "meta_extracted_nodes",
+            {
+                "owner_user_id": owner_user_id,
+                "environment": environment,
+                "node_type": node_type,
+            },
+        )
+        if str(row.get("node_id") or "") == str(node_id)
+        or str(row.get("id") or "") == str(node_id)
+    ]
+    if cloned is not None and extracted_source:
+        _mirror_normalized_subtree_to_extracted(
+            node_type,
+            cloned,
+            environment,
+            owner_user_id,
+        )
+    return cloned, counts
 
 
 def delete_local_node(
@@ -569,6 +1002,8 @@ def delete_local_node(
     environment: str,
     owner_user_id: int,
 ) -> dict[str, int] | None:
+    node_type = _normalize_local_node_type(node_type)
+
     def operation(cursor: Any) -> dict[str, int] | None:
         root = _select_local_node(
             cursor,
@@ -578,11 +1013,55 @@ def delete_local_node(
             owner_user_id,
             lock=True,
         )
+        extracted_root = None
+        if root is None:
+            extracted_root = _select_extracted_node(
+                cursor,
+                node_type,
+                node_id,
+                environment,
+                owner_user_id,
+                lock=True,
+            )
+            if extracted_root is not None:
+                root = _materialize_extracted_subtree(
+                    cursor,
+                    node_type,
+                    extracted_root,
+                    environment,
+                    owner_user_id,
+                )
         if root is None:
             return None
         selected: dict[str, list[dict[str, Any]]] = {
             key: [] for key in LOCAL_NODE_SPECS
         }
+        selected_extracted: dict[str, list[dict[str, Any]]] = {
+            key: [] for key in LOCAL_NODE_SPECS
+        }
+        if extracted_root is not None:
+            def collect_extracted(current_type: str, current: dict[str, Any]) -> None:
+                selected_extracted[current_type].append(current)
+                if current_type not in _LOCAL_CHILDREN:
+                    return
+                current_id = str(
+                    current["node_id"]
+                    if current.get("node_id") is not None
+                    else _extracted_id(
+                        current_type,
+                        _decode_extracted_row(dict(current)).get("raw_json", {}),
+                        current,
+                    )
+                )
+                for child in _select_extracted_children(
+                    cursor,
+                    current_type,
+                    current_id,
+                    environment,
+                    owner_user_id,
+                ):
+                    collect_extracted(_LOCAL_CHILDREN[current_type][0], child)
+            collect_extracted(node_type, extracted_root)
 
         def collect(current_type: str, current: dict[str, Any]) -> None:
             selected[current_type].append(current)
@@ -618,6 +1097,19 @@ def delete_local_node(
                 (owner_user_id, _validate_environment(environment), *ids),
             )
             counts[current_type] = int(cursor.rowcount)
+        for current_type in _LOCAL_DELETE_ORDER:
+            rows = selected[current_type]
+            if not rows:
+                continue
+            spec = _local_spec(current_type)
+            ids = [str(row[str(spec["id_field"])]) for row in rows]
+            placeholders = ", ".join(["%s"] * len(ids))
+            cursor.execute(
+                "DELETE FROM `meta_extracted_nodes` "
+                "WHERE `owner_user_id` = %s AND `environment` = %s "
+                "AND `node_type` = %s AND `node_id` IN (" + placeholders + ")",
+                (owner_user_id, _validate_environment(environment), current_type, *ids),
+            )
         return counts
 
     return run_transaction(operation)
@@ -666,6 +1158,9 @@ def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
             for field in fields
             if field != "owner_user_id" or "owner_user_id" in source
         }
+        row["extract_run_id"] = (
+            source.get("extract_run_id") or _ACTIVE_EXTRACT_RUN_ID.get()
+        )
         row["environment"] = _validate_environment(source.get("environment"))
         for field in required:
             value = source.get(field)
@@ -679,7 +1174,10 @@ def _upsert(table: str, values: dict[str, Any] | list[dict[str, Any]]) -> int:
                 raise ValueError("entity_level must be account, campaign, adset, or ad")
             if row["breakdown_group"] not in BREAKDOWN_GROUPS:
                 raise ValueError("Unsupported Meta Insights breakdown group.")
-            for field in ("spend", "ctr", "cpc", "cpm"):
+            for field in (
+                "spend", "ctr", "cpc", "cpm", "messages", "purchases",
+                "cost_per_result", "frequency",
+            ):
                 value = source.get(field)
                 if value is not None:
                     if isinstance(value, bool):
@@ -763,6 +1261,481 @@ def upsert_insight_breakdown(
 
 def upsert_extracted_node(row: dict[str, Any]) -> int:
     return _upsert("meta_extracted_nodes", row)
+
+
+def begin_extract_run_context(extract_run_id: str) -> Token[str | None]:
+    return _ACTIVE_EXTRACT_RUN_ID.set(extract_run_id)
+
+
+def end_extract_run_context(token: Token[str | None]) -> None:
+    _ACTIVE_EXTRACT_RUN_ID.reset(token)
+
+
+def create_extract_run(
+    owner_user_id: int,
+    environment: str,
+    provider_id: int | None,
+    node_type: str,
+    target_id: str | None,
+    label: str | None = None,
+) -> str:
+    extract_run_id = str(uuid4())
+    insert_row("meta_extract_runs", {
+        "id": extract_run_id,
+        "owner_user_id": owner_user_id,
+        "environment": _validate_environment(environment),
+        "provider_id": provider_id,
+        "node_type": node_type,
+        "target_id": target_id,
+        "label": label,
+        "status": "in_progress",
+        "summary_counts_json": {},
+        "started_at": _now(),
+        "finished_at": None,
+    })
+    return extract_run_id
+
+
+def finish_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    status: str,
+    summary_counts: dict[str, Any],
+    snapshot: dict[str, Any] | None = None,
+) -> None:
+    run_query(
+        """
+        UPDATE `meta_extract_runs`
+        SET `status` = %s, `summary_counts_json` = %s,
+            `snapshot_json` = %s, `finished_at` = %s
+        WHERE `id` = %s AND `owner_user_id` = %s
+        """,
+        (
+            status,
+            json.dumps(summary_counts, separators=(",", ":")),
+            json.dumps(snapshot, separators=(",", ":"), default=str)
+            if snapshot is not None else None,
+            _now(),
+            extract_run_id,
+            owner_user_id,
+        ),
+        fetch=False,
+    )
+
+
+def get_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+) -> dict[str, Any] | None:
+    rows = run_query(
+        """
+        SELECT * FROM `meta_extract_runs`
+        WHERE `id` = %s AND `owner_user_id` = %s
+        LIMIT 1
+        """,
+        (extract_run_id, owner_user_id),
+    )
+    if not rows:
+        return None
+    row = dict(rows[0])
+    for field in ("summary_counts_json", "snapshot_json"):
+        value = row.get(field)
+        if isinstance(value, str):
+            row[field] = json.loads(value)
+    return row
+
+
+def list_extract_runs(
+    owner_user_id: int,
+    environment: str | None = None,
+) -> list[dict[str, Any]]:
+    query = """
+        SELECT `id`, `owner_user_id`, `environment`, `provider_id`, `node_type`, `target_id`,
+               `label`,
+               `status`, `summary_counts_json`, `started_at`, `finished_at`,
+               `is_local_copy`, `source_run_id`
+        FROM `meta_extract_runs`
+        WHERE `owner_user_id` = %s
+    """
+    parameters: list[Any] = [owner_user_id]
+    if environment is not None:
+        query += " AND `environment` = %s"
+        parameters.append(_validate_environment(environment))
+    query += " ORDER BY `started_at` DESC, `id` DESC"
+    rows = run_query(query, parameters)
+    labels = {
+        "profile": "Profile",
+        "business": "Business",
+        "ad_account": "Ad Account",
+        "page": "Page",
+        "campaign": "Campaign",
+        "adset": "Ad Set",
+        "ad": "Ad",
+        "creative": "Creative",
+        "breakdowns": "Breakdowns",
+    }
+    result = []
+    for source in rows:
+        row = dict(source)
+        started = row.get("started_at")
+        if isinstance(started, datetime):
+            timestamp = started.strftime("%Y-%m-%d · %H:%M")
+        else:
+            timestamp = str(started or "")
+        if not row.get("label"):
+            row["label"] = (
+                f"{timestamp} — "
+                f"{labels.get(str(row.get('node_type')), str(row.get('node_type')))} "
+                f"({row.get('status')})"
+                f"{' (Local Copy)' if row.get('is_local_copy') else ''}"
+            )
+        value = row.get("summary_counts_json")
+        if isinstance(value, str):
+            row["summary_counts_json"] = json.loads(value)
+        result.append(row)
+    return result
+
+
+def duplicate_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    label: str | None = None,
+) -> dict[str, Any] | None:
+    def operation(cursor: Any) -> dict[str, Any] | None:
+        cursor.execute(
+            """
+            SELECT `id`, `owner_user_id`, `environment`, `provider_id`,
+                   `node_type`, `target_id`, `label`, `status`, `summary_counts_json`,
+                   `snapshot_json`, `started_at`, `finished_at`
+            FROM `meta_extract_runs`
+            WHERE `id` = %s AND `owner_user_id` = %s
+            LIMIT 1 FOR UPDATE
+            """,
+            (extract_run_id, owner_user_id),
+        )
+        source = cursor.fetchone()
+        if source is None:
+            return None
+        source = dict(source)
+        snapshot = source.get("snapshot_json")
+        counts = source.get("summary_counts_json")
+        if isinstance(snapshot, str):
+            snapshot = json.loads(snapshot)
+        if isinstance(counts, str):
+            counts = json.loads(counts)
+        duplicate_id = str(uuid4())
+        now = _now()
+        duplicate_label = label or (
+            f"{source.get('label') or source.get('target_id') or source['node_type']} "
+            f"· Local Copy · "
+            f"{now.replace(tzinfo=timezone.utc).astimezone().strftime('%d %b %H:%M')}"
+        )
+        cursor.execute(
+            """
+            INSERT INTO `meta_extract_runs` (
+                `id`, `owner_user_id`, `environment`, `provider_id`, `node_type`,
+                `target_id`, `status`, `summary_counts_json`, `snapshot_json`,
+                `is_local_copy`, `source_run_id`, `started_at`, `finished_at`, `label`
+            ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 1, %s, %s, %s, %s)
+            """,
+            (
+                duplicate_id,
+                owner_user_id,
+                source["environment"],
+                source.get("provider_id"),
+                source["node_type"],
+                source.get("target_id"),
+                source["status"],
+                json.dumps(counts, separators=(",", ":"), default=str),
+                json.dumps(snapshot, separators=(",", ":"), default=str),
+                extract_run_id,
+                now,
+                now,
+                duplicate_label,
+            ),
+        )
+        return {
+            **source,
+            "id": duplicate_id,
+            "owner_user_id": owner_user_id,
+            "snapshot_json": snapshot,
+            "summary_counts_json": counts,
+            "is_local_copy": 1,
+            "source_run_id": extract_run_id,
+            "label": duplicate_label,
+            "started_at": now,
+            "finished_at": now,
+        }
+
+    return run_transaction(operation)
+
+
+def rename_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    label: str,
+) -> dict[str, Any] | None:
+    def operation(cursor: Any) -> dict[str, Any] | None:
+        cursor.execute(
+            """
+            SELECT `id`, `owner_user_id`, `label`, `is_local_copy`
+            FROM `meta_extract_runs`
+            WHERE `id` = %s AND `owner_user_id` = %s
+            LIMIT 1 FOR UPDATE
+            """,
+            (extract_run_id, owner_user_id),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        cursor.execute(
+            """
+            UPDATE `meta_extract_runs`
+            SET `label` = %s
+            WHERE `id` = %s AND `owner_user_id` = %s
+            """,
+            (label, extract_run_id, owner_user_id),
+        )
+        return {**dict(row), "label": label}
+
+    return run_transaction(operation)
+
+
+def delete_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    *,
+    allow_real_snapshot: bool = False,
+) -> bool | None:
+    def operation(cursor: Any) -> bool | None:
+        cursor.execute(
+            """
+            SELECT `is_local_copy` FROM `meta_extract_runs`
+            WHERE `id` = %s AND `owner_user_id` = %s
+            LIMIT 1 FOR UPDATE
+            """,
+            (extract_run_id, owner_user_id),
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return None
+        if not row.get("is_local_copy") and not allow_real_snapshot:
+            return False
+        cursor.execute(
+            """
+            DELETE FROM `meta_extract_runs`
+            WHERE `id` = %s AND `owner_user_id` = %s
+            """,
+            (extract_run_id, owner_user_id),
+        )
+        return True
+
+    return run_transaction(operation)
+
+
+def update_extract_run_metrics(
+    extract_run_id: str,
+    owner_user_id: int,
+    entity_level: str,
+    entity_id: str,
+    metrics: dict[str, Any],
+) -> dict[str, Any] | None:
+    def operation(cursor: Any) -> dict[str, Any] | None:
+        cursor.execute(
+            """
+            SELECT `environment`, `snapshot_json`, `is_local_copy`
+            FROM `meta_extract_runs`
+            WHERE `id` = %s AND `owner_user_id` = %s
+            LIMIT 1 FOR UPDATE
+            """,
+            (extract_run_id, owner_user_id),
+        )
+        run = cursor.fetchone()
+        if run is None:
+            return None
+        snapshot_value = run.get("snapshot_json")
+        if isinstance(snapshot_value, str):
+            snapshot_value = json.loads(snapshot_value)
+        if not isinstance(snapshot_value, dict):
+            raise ValueError("The selected snapshot has no editable data.")
+        snapshot = json.loads(json.dumps(snapshot_value, default=str))
+        tree = snapshot.get("tree", {})
+        target = _snapshot_entity(tree, entity_level, entity_id)
+        target_raw = target.get("raw_json") if target else None
+        if isinstance(target_raw, str):
+            target_raw = json.loads(target_raw)
+        if not run.get("is_local_copy") and not (
+            target and isinstance(target_raw, dict) and target_raw.get("local_crud")
+        ):
+            raise ValueError(
+                "Metrics can only be edited in a Local Copy or on local entities."
+            )
+        insight_rows = snapshot.setdefault("insights", [])
+        matches = [
+            row for row in insight_rows
+            if isinstance(row, dict)
+            and row.get("entity_level") == entity_level
+            and str(row.get("entity_id")) == entity_id
+        ]
+        if matches:
+            current = max(
+                matches,
+                key=lambda row: (
+                    str(row.get("date_start") or ""),
+                    str(row.get("date_stop") or ""),
+                ),
+            )
+        elif target and isinstance(target_raw, dict) and target_raw.get("local_crud"):
+            today = datetime.now(timezone.utc).date().isoformat()
+            current = {
+                "environment": run["environment"],
+                "entity_level": entity_level,
+                "entity_id": entity_id,
+                "business_id": target.get("business_id"),
+                "ad_account_id": target.get("ad_account_id"),
+                "date_start": today,
+                "date_stop": today,
+                "currency": target.get("currency"),
+                "actions_json": [],
+                "raw_json": {"local_crud": True},
+            }
+            insight_rows.append(current)
+        else:
+            raise ValueError("No matching entity is stored in this snapshot.")
+
+        current.update({
+            key: value
+            for key, value in metrics.items()
+            if key not in {
+                "messaging_conversations", "purchases", "cost_per_result",
+            }
+        })
+        actions = current.get("actions_json")
+        if isinstance(actions, str):
+            actions = json.loads(actions)
+        action_map = {
+            "messaging_conversations": (
+                "onsite_conversion.messaging_conversation_started_7d"
+            ),
+            "purchases": "purchase",
+        }
+        if any(key in metrics for key in action_map):
+            preserved = [
+                action for action in (actions or [])
+                if isinstance(action, dict)
+                and action.get("action_type") not in action_map.values()
+            ]
+            for field, action_type in action_map.items():
+                value = metrics.get(field)
+                if field in metrics and value is not None:
+                    preserved.append({
+                        "action_type": action_type,
+                        "value": str(value),
+                    })
+            current["actions_json"] = preserved or None
+
+        spend = _decimal_or_none(current.get("spend"))
+        impressions = _decimal_or_none(current.get("impressions"))
+        clicks = _decimal_or_none(current.get("clicks"))
+        action_values = {
+            str(action.get("action_type")): _decimal_or_none(action.get("value"))
+            for action in (current.get("actions_json") or [])
+            if isinstance(action, dict)
+        }
+        messages = next((
+            action_values[key]
+            for key in (
+                "onsite_conversion.messaging_conversation_started_7d",
+                "onsite_conversion.total_messaging_connection",
+            )
+            if key in action_values
+        ), None)
+        purchases = action_values.get("purchase")
+        derived = {
+            "ctr": clicks / impressions * 100 if clicks is not None and impressions else None,
+            "cpc": spend / clicks if spend is not None and clicks else None,
+            "cpm": spend / impressions * 1000 if spend is not None and impressions else None,
+            "cost_per_result": (
+                spend / (messages + purchases)
+                if spend is not None
+                and (messages is not None or purchases is not None)
+                and (messages or Decimal(0)) + (purchases or Decimal(0)) > 0
+                else None
+            ),
+        }
+        for field in ("ctr", "cpc", "cpm"):
+            if metrics.get(field) is None:
+                current[field] = (
+                    format(derived[field], "f")
+                    if derived[field] is not None else None
+                )
+        current["cost_per_result"] = (
+            str(metrics["cost_per_result"])
+            if metrics.get("cost_per_result") is not None
+            else (
+                format(derived["cost_per_result"], "f")
+                if derived["cost_per_result"] is not None else None
+            )
+        )
+        cursor.execute(
+            """
+            UPDATE `meta_extract_runs`
+            SET `snapshot_json` = %s
+            WHERE `id` = %s AND `owner_user_id` = %s
+            """,
+            (
+                json.dumps(snapshot, separators=(",", ":"), default=str),
+                extract_run_id,
+                owner_user_id,
+            ),
+        )
+        return {
+            "entity_level": entity_level,
+            "entity_id": entity_id,
+            "metrics": current,
+        }
+
+    return run_transaction(operation)
+
+
+def _decimal_or_none(value: Any) -> Decimal | None:
+    if value is None:
+        return None
+    try:
+        parsed = Decimal(str(value))
+    except (InvalidOperation, ValueError):
+        return None
+    return parsed if parsed.is_finite() else None
+
+
+def _snapshot_entity(
+    tree: Any,
+    entity_level: str,
+    entity_id: str,
+) -> dict[str, Any] | None:
+    key_by_level = {
+        "account": "ad_account_id",
+        "campaign": "campaign_id",
+        "adset": "adset_id",
+        "ad": "ad_id",
+    }
+    key = key_by_level[entity_level]
+
+    def visit(items: Any) -> dict[str, Any] | None:
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get(key)) == entity_id:
+                return item
+            for child_key in ("ad_accounts", "campaigns", "adsets", "ads"):
+                found = visit(item.get(child_key))
+                if found is not None:
+                    return found
+        return None
+
+    return visit(tree.get("businesses", []) if isinstance(tree, dict) else [])
 
 
 def _decode_rows(
@@ -989,6 +1962,34 @@ def list_insight_breakdowns(
             "cost_per_action_json", "raw_json",
         ),
     )
+
+
+def count_insight_breakdowns(
+    environment: str,
+    breakdown_group: str | None = None,
+    entity_level: str | None = None,
+    entity_id: str | None = None,
+    ad_account_id: str | None = None,
+    owner_user_id: int | None = None,
+) -> int:
+    query = "SELECT COUNT(*) AS `count` FROM `meta_insights_breakdowns` WHERE `environment` = %s"
+    parameters: list[Any] = [_validate_environment(environment)]
+    if owner_user_id is not None:
+        query += " AND `owner_user_id` = %s"
+        parameters.append(owner_user_id)
+    for column, value in (
+        ("breakdown_group", breakdown_group),
+        ("entity_level", entity_level),
+        ("entity_id", entity_id),
+        ("ad_account_id", ad_account_id),
+    ):
+        if value is not None:
+            query += f" AND `{column}` = %s"
+            parameters.append(value)
+    rows = run_query(query, parameters)
+    if not rows:
+        return 0
+    return int(rows[0].get("count") or 0)
 
 
 def get_hierarchy_summary(

@@ -4,6 +4,28 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
+    "wa_ai_handoff": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_ai_handoff (
+                owner_user_id INT NOT NULL,
+                session_id VARCHAR(64) NOT NULL,
+                phone_number VARCHAR(32) NOT NULL,
+                paused BOOLEAN NOT NULL DEFAULT TRUE,
+                paused_at DATETIME NULL,
+                resumed_at DATETIME NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                PRIMARY KEY (owner_user_id, session_id, phone_number),
+                INDEX idx_wa_ai_handoff_session_phone (session_id, phone_number)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "owner_user_id", "session_id", "phone_number", "paused",
+            "paused_at", "resumed_at", "updated_at",
+        ),
+        "primary_key": ("owner_user_id", "session_id", "phone_number"),
+        "tenant_owned": True,
+    },
     "wa_messages": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_messages (

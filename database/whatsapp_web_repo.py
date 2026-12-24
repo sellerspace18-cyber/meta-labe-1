@@ -33,6 +33,94 @@ _DRAFT_FIELDS = {
 }
 
 
+SESSION_AI_HANDOFF_PHONE = "__session__"
+
+
+def set_session_ai_handoff(
+    owner_user_id: int,
+    session_id: str,
+    paused: bool,
+) -> dict[str, Any]:
+    return set_ai_handoff(
+        owner_user_id,
+        session_id,
+        SESSION_AI_HANDOFF_PHONE,
+        paused,
+    )
+
+
+def is_session_ai_paused(
+    owner_user_id: int,
+    session_id: str,
+) -> bool:
+    return is_ai_paused(
+        owner_user_id,
+        session_id,
+        SESSION_AI_HANDOFF_PHONE,
+    )
+
+
+def set_ai_handoff(
+    owner_user_id: int,
+    session_id: str,
+    phone_number: str,
+    paused: bool,
+) -> dict[str, Any]:
+    now = _now()
+    run_query(
+        """
+        INSERT INTO wa_ai_handoff
+            (owner_user_id, session_id, phone_number, paused, paused_at, resumed_at, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s)
+        ON DUPLICATE KEY UPDATE
+            paused = VALUES(paused),
+            paused_at = CASE WHEN VALUES(paused) THEN VALUES(paused_at) ELSE paused_at END,
+            resumed_at = CASE WHEN VALUES(paused) THEN resumed_at ELSE VALUES(resumed_at) END,
+            updated_at = VALUES(updated_at)
+        """,
+        (
+            owner_user_id,
+            session_id,
+            phone_number,
+            paused,
+            now if paused else None,
+            None if paused else now,
+            now,
+        ),
+        fetch=False,
+    )
+    rows = run_query(
+        """
+        SELECT * FROM wa_ai_handoff
+        WHERE owner_user_id = %s AND session_id = %s AND phone_number = %s
+        LIMIT 1
+        """,
+        (owner_user_id, session_id, phone_number),
+    )
+    return rows[0] if rows else {
+        "owner_user_id": owner_user_id,
+        "session_id": session_id,
+        "phone_number": phone_number,
+        "paused": paused,
+    }
+
+
+def is_ai_paused(
+    owner_user_id: int,
+    session_id: str,
+    phone_number: str,
+) -> bool:
+    rows = run_query(
+        """
+        SELECT paused FROM wa_ai_handoff
+        WHERE owner_user_id = %s AND session_id = %s AND phone_number = %s
+        LIMIT 1
+        """,
+        (owner_user_id, session_id, phone_number),
+    )
+    return bool(rows and bool(rows[0].get("paused")))
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
@@ -483,6 +571,26 @@ def get_media_owner(filename: str) -> int | None:
     if not rows or rows[0].get("owner_user_id") is None:
         return None
     return int(rows[0]["owner_user_id"])
+
+
+def get_media_record(
+    filename: str,
+    owner_user_id: int,
+    session_id: str,
+) -> dict[str, Any] | None:
+    rows = run_query(
+        """
+        SELECT owner_user_id, session_id, media_filename, media_mime
+        FROM wa_messages
+        WHERE media_filename = %s
+          AND owner_user_id = %s
+          AND session_id = %s
+        ORDER BY id DESC
+        LIMIT 1
+        """,
+        (filename, owner_user_id, session_id),
+    )
+    return rows[0] if rows else None
 
 
 def insert_message(message: dict[str, Any]) -> tuple[dict[str, Any], bool]:

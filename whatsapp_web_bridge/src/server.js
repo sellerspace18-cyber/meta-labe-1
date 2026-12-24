@@ -111,7 +111,7 @@ app.get('/media/:filename', async (request, response) => {
   if (
     typeof filename !== 'string'
     || path.basename(filename) !== filename
-    || !/^[A-Za-z0-9_-]{2,40}_[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp|gif|ogg|mp3|m4a|wav|aac|opus)$/i.test(filename)
+    || !/^[A-Za-z0-9_-]{2,40}_[A-Za-z0-9._-]+\.(?:jpg|jpeg|png|webp|gif|ogg|mp3|m4a|wav|aac|opus|mp4|mov|pdf|doc|docx|txt|csv|zip)$/i.test(filename)
   ) {
     response.status(400).json({ error_code: 'INVALID_MEDIA_FILENAME', message: 'Invalid media filename' });
     return;

@@ -7,6 +7,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.main import app
+from backend.routers import meta_hierarchy as meta_hierarchy_router
 from backend.services import meta_analytics, meta_hierarchy, meta_hierarchy_sync
 from backend.services.auth import require_auth
 from database import meta_hierarchy_repo
@@ -77,6 +78,10 @@ def test_breakdown_precision_survives_parser_repository_and_analytics(
     assert parsed["reach"] is None
     assert parsed["clicks"] == 0
     assert parsed["cpc"] == Decimal("0")
+    assert parsed["messages"] == Decimal("0")
+    assert parsed["purchases"] == Decimal("0")
+    assert parsed["cost_per_result"] is None
+    assert parsed["frequency"] is None
     assert parsed["dimensions_json"] == {"age": "25-34", "gender": "female"}
     assert parsed["dimension_key"] == "25-34|female"
     assert parsed["raw_json"] == _raw_demographic_row()
@@ -97,6 +102,13 @@ def test_breakdown_precision_survives_parser_repository_and_analytics(
     assert persisted[0]["impressions"] == 0
     assert persisted[0]["reach"] is None
     assert persisted[0]["clicks"] == 0
+    assert persisted[0]["messages"] == Decimal("0")
+    assert persisted[0]["purchases"] == Decimal("0")
+
+    zero = {**parsed, "spend": Decimal("0E-8"), "cpc": Decimal("0E-8")}
+    assert meta_hierarchy_repo.upsert_insight_breakdown(zero) == 1
+    assert persisted[1]["spend"] == Decimal("0E-8")
+    assert persisted[1]["cpc"] == Decimal("0E-8")
 
     other = {
         **parsed,
@@ -150,6 +162,50 @@ def test_breakdown_upsert_is_idempotent_and_never_touches_daily_insights(
 def test_positive_spend_diagnostic_keeps_tiny_real_values(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    insight = {
+        "business_id": "business-1",
+        "ad_account_id": "act_10",
+        "entity_level": "campaign",
+        "entity_id": "campaign-1",
+        "date_start": "2026-12-01",
+        "date_stop": "2026-12-01",
+        "currency": "USD",
+        "spend": Decimal("0.00008"),
+        "actions_json": [],
+    }
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_insights",
+        lambda *_args, **_kwargs: [insight, dict(insight)],
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "list_businesses", lambda *_args: [])
+    monkeypatch.setattr(meta_hierarchy_repo, "list_ad_accounts", lambda *_args: [])
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_campaigns",
+        lambda *_args: [{"campaign_id": "campaign-1", "name": "Campaign one"}],
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "list_adsets", lambda *_args: [])
+    monkeypatch.setattr(meta_hierarchy_repo, "list_ads", lambda *_args: [])
+
+    report = meta_analytics.diagnose_hierarchy_data("production")
+    alert = next(
+        item for item in report["alerts"]
+        if item["type"] == "zero_conversion_spend"
+    )
+    assert alert["spend"] == Decimal("0.00008")
+    assert alert["name"] == "Campaign one"
+    assert alert["id"] == "campaign-1"
+    assert alert["level"] == "campaign"
+    assert sum(
+        item["type"] == "zero_conversion_spend"
+        for item in report["alerts"]
+    ) == 1
+
+
+def test_positive_spend_with_messages_does_not_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         meta_hierarchy_repo,
         "list_insights",
@@ -160,22 +216,30 @@ def test_positive_spend_diagnostic_keeps_tiny_real_values(
             "entity_id": "campaign-1",
             "date_start": "2026-12-01",
             "date_stop": "2026-12-01",
-            "currency": "USD",
-            "spend": Decimal("0.00008"),
-            "actions_json": [],
+            "spend": Decimal("2.86"),
+            "actions_json": [
+                {
+                    "action_type": (
+                        "onsite_conversion.messaging_conversation_started_7d"
+                    ),
+                    "value": "18",
+                },
+                {"action_type": "purchase", "value": "0"},
+            ],
         }],
     )
+    monkeypatch.setattr(meta_hierarchy_repo, "list_businesses", lambda *_args: [])
     monkeypatch.setattr(meta_hierarchy_repo, "list_ad_accounts", lambda *_args: [])
     monkeypatch.setattr(meta_hierarchy_repo, "list_campaigns", lambda *_args: [])
     monkeypatch.setattr(meta_hierarchy_repo, "list_adsets", lambda *_args: [])
     monkeypatch.setattr(meta_hierarchy_repo, "list_ads", lambda *_args: [])
 
     report = meta_analytics.diagnose_hierarchy_data("production")
-    alert = next(
-        item for item in report["alerts"]
-        if item["type"] == "zero_conversion_spend"
+
+    assert not any(
+        alert["type"] == "zero_conversion_spend"
+        for alert in report["alerts"]
     )
-    assert alert["spend"] == Decimal("0.00008")
 
 
 def test_throttle_headers_are_json_parsed_and_missing_headers_are_safe(
@@ -364,6 +428,7 @@ def test_breakdown_routes_are_authenticated_and_return_exact_decimal_strings(
         require_auth,
         lambda: {"id": 1, "role": "ADMIN"},
     )
+    monkeypatch.setattr(meta_hierarchy_router, "_view_snapshot", lambda *_args: None)
     monkeypatch.setattr(
         meta_hierarchy,
         "list_insight_breakdowns",
@@ -398,6 +463,23 @@ def test_breakdown_routes_are_authenticated_and_return_exact_decimal_strings(
             "errors": [],
         },
     )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "create_extract_run",
+        lambda *_args, **_kwargs: "run-breakdown-1",
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "begin_extract_run_context",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "end_extract_run_context", lambda *_args: None)
+    monkeypatch.setattr(meta_hierarchy_repo, "finish_extract_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        meta_hierarchy_router,
+        "_capture_extract_snapshot",
+        lambda *_args: {"tree": {}, "insights": [], "breakdowns": []},
+    )
 
     rows = client.get(
         "/api/meta-hierarchy/breakdowns?breakdown_group=demographics"
@@ -410,6 +492,48 @@ def test_breakdown_routes_are_authenticated_and_return_exact_decimal_strings(
         json={"ad_account_id": "act_10", "breakdown_groups": ["demographics"]},
     )
     assert rows.status_code == analytics.status_code == extracted.status_code == 200
-    assert rows.json()[0]["spend"] == "0.00008"
+    assert rows.json()["rows"][0]["spend"] == "0.00008"
+    assert rows.json()["stored_total_for_owner"] >= 0
+    assert rows.json()["stored_for_group"] >= 0
+    assert rows.json()["filtered_count"] >= 0
     assert analytics.json()[0]["spend"] == "0.00008"
     assert extracted.json()["status"] == "ok"
+    assert extracted.json()["extract_run_id"] == "run-breakdown-1"
+
+
+def test_entity_breakdown_metrics_preserve_precision_and_store_frequency() -> None:
+    parsed = meta_hierarchy.parse_meta_breakdown_row(
+        _raw_demographic_row(
+            spend="2.86",
+            impressions="100",
+            clicks="4",
+            ctr="4",
+            cpc="0.715",
+            cpm="28.6",
+            frequency="3.25",
+            actions=[
+                {
+                    "action_type": (
+                        "onsite_conversion.messaging_conversation_started_7d"
+                    ),
+                    "value": "18",
+                },
+                {"action_type": "purchase", "value": "0"},
+            ],
+        ),
+        "production",
+        "demographics",
+        "campaign",
+        "business-1",
+        "act_10",
+        "USD",
+    )
+    assert parsed["entity_level"] == "campaign"
+    assert parsed["entity_id"] == "campaign-1"
+    assert parsed["messages"] == Decimal("18")
+    assert parsed["purchases"] == Decimal("0")
+    assert parsed["cost_per_result"] == Decimal("0.15888889")
+    assert parsed["frequency"] == Decimal("3.25")
+    assert {
+        "messages", "purchases", "cost_per_result", "frequency",
+    }.issubset(TABLES["meta_insights_breakdowns"]["columns"])

@@ -176,7 +176,7 @@ class MessagingSendRequest(BaseModel):
 class WhatsAppWebWebhookRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    event_type: Literal["session_status", "inbound_message"]
+    event_type: Literal["session_status", "inbound_message", "manual_reply"]
     session_id: str = Field(min_length=2, max_length=40)
     status: str | None = Field(default=None, max_length=32)
     phone_number: str | None = Field(default=None, max_length=32)
@@ -184,10 +184,11 @@ class WhatsAppWebWebhookRequest(BaseModel):
     message_id: str | None = Field(default=None, max_length=128)
     conversation_id: str | None = Field(default=None, max_length=128)
     text: str | None = Field(default=None, max_length=10000)
-    message_type: Literal["text", "image", "audio"] = "text"
+    message_type: Literal["text", "image", "video", "audio", "document"] = "text"
     media_filename: str | None = Field(default=None, max_length=255)
     media_mime: str | None = Field(default=None, max_length=128)
     timestamp: int | None = Field(default=None, ge=0)
+    from_me: bool | None = None
     extracted_name: str | None = Field(default=None, max_length=255)
     extracted_product: str | None = Field(default=None, max_length=255)
     extracted_intent: str | None = Field(default=None, max_length=255)

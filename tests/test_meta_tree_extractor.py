@@ -1209,6 +1209,23 @@ def test_extract_endpoint_accepts_discovered_node_lists(
             "errors": [],
         },
     )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "create_extract_run",
+        lambda *_args, **_kwargs: "run-tree-1",
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "begin_extract_run_context",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "end_extract_run_context", lambda *_args: None)
+    monkeypatch.setattr(meta_hierarchy_repo, "finish_extract_run", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        hierarchy_router,
+        "_capture_extract_snapshot",
+        lambda *_args: {"tree": {}, "insights": [], "breakdowns": []},
+    )
     client = TestClient(app)
 
     response = client.post(
@@ -1219,3 +1236,4 @@ def test_extract_endpoint_accepts_discovered_node_lists(
     assert response.status_code == 200
     assert response.json()["data"] == discovered_campaigns
     assert response.json()["extracted_node"] == discovered_campaigns
+    assert response.json()["extract_run_id"] == "run-tree-1"

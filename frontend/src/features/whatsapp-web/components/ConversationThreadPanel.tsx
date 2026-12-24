@@ -30,6 +30,8 @@ interface ConversationThreadPanelProps {
   onDiscardDraft: (draftId: number | string) => Promise<boolean>;
   onSendText: (text: string) => Promise<boolean>;
   onSendMedia: (file: File, caption: string) => Promise<boolean>;
+  onPauseAI: () => Promise<boolean>;
+  onResumeAI: () => Promise<boolean>;
 }
 
 function missingValue(value: string | null | undefined) {
@@ -111,6 +113,8 @@ export function ConversationThreadPanel({
   onDiscardDraft,
   onSendText,
   onSendMedia,
+  onPauseAI,
+  onResumeAI,
 }: ConversationThreadPanelProps) {
   const [editingProfile, setEditingProfile] = useState(false);
   const [profileDraft, setProfileDraft] = useState<WhatsAppUpdateCustomerProfileRequest>({});
@@ -186,6 +190,36 @@ export function ConversationThreadPanel({
     }
   }
 
+  async function downloadMedia(filename: string) {
+    setLocalError("");
+    try {
+      const response = await fetch(whatsappMediaUrl(filename, sessionId), {
+        credentials: "include",
+      });
+      if (!response.ok) {
+        throw new Error(
+          response.status === 404
+            ? "The media file is missing or unavailable."
+            : "The media download failed.",
+        );
+      }
+      const disposition = response.headers.get("Content-Disposition") || "";
+      const filenameMatch = disposition.match(/filename="([^"]+)"/i);
+      const downloadName = filenameMatch?.[1] || filename;
+      const blob = await response.blob();
+      const objectUrl = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = objectUrl;
+      anchor.download = downloadName;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(objectUrl);
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : "The media download failed.");
+    }
+  }
+
   return (
     <Panel
       title={`Conversation · ${sessionLabel || sessionId || "Select a session"}`}
@@ -241,6 +275,28 @@ export function ConversationThreadPanel({
               </div>
             </div>
             <div className={styles.headerActions}>
+              {customer.ai_paused ? (
+                <>
+                  <span className={styles.anomalyBadge}>AI PAUSED</span>
+                  <button
+                    className="button button-secondary"
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void onResumeAI()}
+                  >
+                    Resume Auto-Reply
+                  </button>
+                </>
+              ) : (
+                <button
+                  className="button button-secondary"
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void onPauseAI()}
+                >
+                  AI Active · Pause Auto-Reply
+                </button>
+              )}
               <button className="button button-secondary" type="button" disabled={busy || loading} onClick={startEditingProfile}>
                 Edit Profile
               </button>
@@ -364,19 +420,60 @@ export function ConversationThreadPanel({
                       })()}
                     </div>
                     {message.message_type === "image" && message.media_filename && (
-                      <Image
-                        className={styles.messageMedia}
-                        src={whatsappMediaUrl(message.media_filename)}
-                        alt={message.text || "WhatsApp image"}
-                        width={640}
-                        height={480}
-                        unoptimized
-                      />
+                      <>
+                        <Image
+                          className={styles.messageMedia}
+                          src={whatsappMediaUrl(message.media_filename, sessionId)}
+                          alt={message.text || "WhatsApp image"}
+                          width={640}
+                          height={480}
+                          unoptimized
+                        />
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          onClick={() => void downloadMedia(message.media_filename as string)}
+                        >
+                          Download
+                        </button>
+                      </>
                     )}
                     {message.message_type === "audio" && message.media_filename && (
-                      <audio className={styles.messageMedia} controls src={whatsappMediaUrl(message.media_filename)}>
-                        Audio playback is not supported by this browser.
-                      </audio>
+                      <>
+                        <audio className={styles.messageMedia} controls src={whatsappMediaUrl(message.media_filename, sessionId)}>
+                          Audio playback is not supported by this browser.
+                        </audio>
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          onClick={() => void downloadMedia(message.media_filename as string)}
+                        >
+                          Download
+                        </button>
+                      </>
+                    )}
+                    {message.message_type === "video" && message.media_filename && (
+                      <>
+                        <video className={styles.messageMedia} controls src={whatsappMediaUrl(message.media_filename, sessionId)}>
+                          Video playback is not supported.
+                        </video>
+                        <button
+                          className="button button-secondary"
+                          type="button"
+                          onClick={() => void downloadMedia(message.media_filename as string)}
+                        >
+                          Download
+                        </button>
+                      </>
+                    )}
+                    {message.message_type === "document" && message.media_filename && (
+                      <button
+                        className="button button-secondary"
+                        type="button"
+                        onClick={() => void downloadMedia(message.media_filename as string)}
+                      >
+                        Download document
+                      </button>
                     )}
                     {analysisTags(message).length > 0 && (
                       <div className={styles.tags}>
@@ -463,15 +560,16 @@ export function ConversationThreadPanel({
                     <textarea value={replyText} onChange={(event) => setReplyText(event.target.value)} />
                   </label>
                   <label className={`field ${styles.field}`}>
-                    <span>Image or audio/voice note</span>
+                    <span>Image, video, audio, or document</span>
                     <input
                       ref={mediaFileInput}
                       type="file"
-                      accept="image/*,audio/*"
+                      accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv,.zip"
                       onChange={(event) => {
                         const selectedFile = event.target.files?.[0] ?? null;
-                        if (selectedFile && !/^(image|audio)\//.test(selectedFile.type)) {
-                          setLocalError("Choose an image or audio file.");
+                        if (selectedFile && !/^(image|video|audio)\//.test(selectedFile.type)
+                          && !/\.(pdf|doc|docx|txt|csv|zip)$/i.test(selectedFile.name)) {
+                          setLocalError("Choose an image, video, audio, or document file.");
                           setMediaFile(null);
                           return;
                         }
@@ -485,7 +583,7 @@ export function ConversationThreadPanel({
                     <button
                       className="button button-primary"
                       type="submit"
-                      disabled={!replyText.trim() || !canSend || busy}
+                      disabled={!replyText.trim() || Boolean(mediaFile) || !canSend || busy}
                     >
                       {working === "send" ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="paper-plane" /> Send</>}
                     </button>

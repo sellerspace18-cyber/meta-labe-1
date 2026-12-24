@@ -26,7 +26,7 @@ from backend.services.auth import (
 
 
 router = APIRouter(prefix="/whatsapp-web", tags=["WhatsApp Web"])
-MAX_MEDIA_BYTES = 20 * 1024 * 1024
+MAX_MEDIA_BYTES = 16 * 1024 * 1024
 
 
 def _workspace_owner_id(
@@ -245,6 +245,38 @@ def delete_customer(
     return {"deleted": True}
 
 
+@router.post("/customers/{phone_number}/ai/pause")
+def pause_customer_ai(
+    phone_number: str,
+    session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        result = whatsapp_web_service.pause_ai_for_session(
+            workspace_owner_id,
+            session_id,
+        )
+        return {"ai_paused": True, "handoff": result}
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+
+
+@router.post("/customers/{phone_number}/ai/resume")
+def resume_customer_ai(
+    phone_number: str,
+    session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        result = whatsapp_web_service.resume_ai_for_session(
+            workspace_owner_id,
+            session_id,
+        )
+        return {"ai_paused": False, "handoff": result}
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+
+
 @router.post("/customers/{phone_number}/analyze")
 def analyze_customer(
     phone_number: str,
@@ -346,18 +378,30 @@ def send_message(
 @router.get("/media/{filename}")
 def fetch_media(
     filename: str,
+    session_id: str | None = Query(default=None, min_length=2, max_length=40),
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> Response:
     try:
-        content, media_type = whatsapp_web_service.media(filename, workspace_owner_id)
+        content, media_type = whatsapp_web_service.media(
+            filename,
+            workspace_owner_id,
+            session_id=session_id,
+        )
     except ValueError as error:
         raise HTTPException(status_code=404, detail=str(error)) from None
-    if not media_type.startswith(("image/", "audio/")):
+    if not media_type.startswith(("image/", "audio/", "video/", "application/")):
         raise HTTPException(status_code=502, detail="Bridge returned an unsupported media type.")
+    safe_filename = "".join(
+        character if character.isalnum() or character in "._- " else "_"
+        for character in filename
+    ).strip() or "whatsapp-media"
     return Response(
         content=content,
         media_type=media_type,
-        headers={"X-Content-Type-Options": "nosniff"},
+        headers={
+            "X-Content-Type-Options": "nosniff",
+            "Content-Disposition": f'attachment; filename="{safe_filename}"',
+        },
     )
 
 
@@ -370,13 +414,21 @@ async def send_media(
     file: UploadFile = File(...),
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
-    if media_type not in {"image", "audio"}:
-        raise HTTPException(status_code=422, detail="Media type must be image or audio.")
+    if media_type not in {"image", "video", "audio", "document"}:
+        raise HTTPException(
+            status_code=422,
+            detail="Media type must be image, video, audio, or document.",
+        )
     content = await file.read(MAX_MEDIA_BYTES + 1)
     if len(content) > MAX_MEDIA_BYTES:
-        raise HTTPException(status_code=413, detail="Media file exceeds the 20 MB limit.")
+        raise HTTPException(status_code=413, detail="Media file is too large (max 16 MB).")
     mime_type = file.content_type or "application/octet-stream"
-    if not mime_type.startswith(f"{media_type}/"):
+    mime_matches = (
+        mime_type.startswith("application/")
+        if media_type == "document"
+        else mime_type.startswith(f"{media_type}/")
+    )
+    if not mime_matches:
         raise HTTPException(status_code=422, detail="Uploaded file type does not match media_type.")
     try:
         return whatsapp_web_service.send_media_message(

@@ -684,7 +684,7 @@ def extract_meta_breakdowns(
         issue["step"] = "resolve_target"
         return {
             "status": "blocked",
-            "counts": {"breakdowns": 0},
+            "counts": {"breakdowns": 0, "meta_returned": 0, "breakdowns_saved": 0},
             "throttle_usage": {},
             "errors": [issue],
         }
@@ -708,7 +708,7 @@ def extract_meta_breakdowns(
     if not readiness["ready"]:
         return {
             "status": "blocked",
-            "counts": {"breakdowns": 0},
+            "counts": {"breakdowns": 0, "meta_returned": 0, "breakdowns_saved": 0},
             "throttle_usage": {},
             "errors": [
                 {**issue, "step": "readiness"}
@@ -730,7 +730,7 @@ def extract_meta_breakdowns(
         blocked = issue["code"] in {"missing_token", "expired_token", "missing_permission"}
         return {
             "status": "blocked" if blocked else "failed",
-            "counts": {"breakdowns": 0},
+            "counts": {"breakdowns": 0, "meta_returned": 0, "breakdowns_saved": 0},
             "throttle_usage": {},
             "errors": [issue],
         }
@@ -759,7 +759,7 @@ def extract_meta_breakdowns(
         issue["step"] = "resolve_account"
         return {
             "status": "blocked",
-            "counts": {"breakdowns": 0},
+            "counts": {"breakdowns": 0, "meta_returned": 0, "breakdowns_saved": 0},
             "throttle_usage": {},
             "errors": [issue],
         }
@@ -772,12 +772,13 @@ def extract_meta_breakdowns(
         issue["step"] = "resolve_business"
         return {
             "status": "blocked",
-            "counts": {"breakdowns": 0},
+            "counts": {"breakdowns": 0, "meta_returned": 0, "breakdowns_saved": 0},
             "throttle_usage": {},
             "errors": [issue],
         }
 
     count = 0
+    meta_returned = 0
     successful_groups = 0
     errors: list[dict[str, Any]] = []
     for group in groups:
@@ -788,6 +789,7 @@ def extract_meta_breakdowns(
                 date_preset,
                 level=selected_level,
             )
+            meta_returned += len(rows)
             parsed = [
                 meta_hierarchy.parse_meta_breakdown_row(
                     row,
@@ -818,7 +820,11 @@ def extract_meta_breakdowns(
     )
     return {
         "status": status,
-        "counts": {"breakdowns": count},
+        "counts": {
+            "breakdowns": count,
+            "meta_returned": meta_returned,
+            "breakdowns_saved": count,
+        },
         "throttle_usage": client.throttle_usage,
         "errors": errors,
     }

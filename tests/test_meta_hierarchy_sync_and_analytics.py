@@ -1,6 +1,8 @@
 """Focused tests for Meta hierarchy synchronization and analytics."""
 
 import json
+from datetime import date, timedelta
+from decimal import Decimal
 from typing import Any
 
 import pytest
@@ -80,6 +82,14 @@ def seeded_demo(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[dict[str, Any
         "list_insights",
         lambda _environment, **filters: list_rows(
             "meta_insights_daily",
+            **filters,
+        ),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_businesses",
+        lambda _environment, **filters: list_rows(
+            "meta_businesses",
             **filters,
         ),
     )
@@ -709,7 +719,7 @@ def test_analytics_and_sync_routes_are_authenticated(
     monkeypatch.setattr(
         meta_analytics,
         "diagnose_hierarchy_data",
-        lambda _environment, *_args: {
+        lambda _environment, *_args, **_kwargs: {
             "environment": "demo",
             "alerts": [],
             "alert_count": 0,
@@ -734,3 +744,93 @@ def test_analytics_and_sync_routes_are_authenticated(
     assert performance_response.json()[0]["spend"] == 0
     assert diagnostics_response.status_code == 200
     assert diagnostics_response.json()["alert_count"] == 0
+
+
+def test_time_window_filters_and_breakdown_summary_use_snapshot_dates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    start = date(2026, 12, 1)
+    rows = [
+        {
+            "environment": "production",
+            "breakdown_group": "demographics",
+            "entity_level": "campaign",
+            "entity_id": "campaign-window",
+            "business_id": "business-window",
+            "ad_account_id": "act_window",
+            "date_start": (start + timedelta(days=offset)).isoformat(),
+            "date_stop": (start + timedelta(days=offset)).isoformat(),
+            "dimension_key": "25-34|female",
+            "currency": "USD",
+            "spend": Decimal("1.00000000"),
+            "impressions": 10,
+            "reach": 10,
+            "clicks": 1,
+            "ctr": Decimal("10"),
+            "cpc": Decimal("1"),
+            "cpm": Decimal("100"),
+        }
+        for offset in range(30)
+    ]
+    rows.append({
+        **rows[-1],
+        "breakdown_group": "hourly",
+        "date_start": "2026-12-24",
+        "date_stop": "2026-12-30",
+        "dimension_key": "2026-12-30 10:00:00 - 10:59:59",
+        "spend": Decimal("0.00008000"),
+    })
+    monkeypatch.setitem(
+        app.dependency_overrides,
+        require_auth,
+        lambda: {"id": 7, "role": "USER"},
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "get_extract_run",
+        lambda run_id, owner: (
+            {"id": run_id, "owner_user_id": owner, "environment": "production"}
+            if owner == 7 else None
+        ),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_router,
+        "_view_snapshot",
+        lambda _run_id, _owner, _environment: {"breakdowns": rows},
+    )
+    client = TestClient(app)
+    expected_counts = {
+        "1D": 1,
+        "7D": 7,
+        "15D": 15,
+        "20D": 20,
+        "25D": 25,
+        "30D": 30,
+    }
+    for window, expected in expected_counts.items():
+        response = client.get(
+            "/api/meta-hierarchy/analytics/breakdowns"
+            "?breakdown_group=demographics&entity_level=campaign"
+            f"&extract_run_id=window-run&time_window={window}"
+        )
+        assert response.status_code == 200
+        assert response.json()[0]["spend"] == str(expected)
+    hourly_summary = client.get(
+        "/api/meta-hierarchy/analytics/breakdowns"
+        "?breakdown_group=demographics&entity_level=campaign"
+        "&extract_run_id=window-run&time_window=1H"
+    )
+    assert hourly_summary.status_code == 200
+    assert hourly_summary.json()[0]["breakdown_group"] == "hourly"
+    assert hourly_summary.json()[0]["spend"] == "0.00008"
+
+    daily = [
+        {"date_start": row["date_start"], "date_stop": row["date_stop"]}
+        for row in rows
+        if row["breakdown_group"] == "demographics"
+    ]
+    assert {
+        window: len(meta_hierarchy_router._time_window_rows(daily, window))
+        for window in expected_counts
+    } == expected_counts
+    assert len(meta_hierarchy_router._time_window_rows(rows, "1H")) == 1

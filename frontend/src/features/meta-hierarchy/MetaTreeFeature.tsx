@@ -14,6 +14,7 @@ import type {
   MetaEnvironment,
   MetaCrudNodeType,
   MetaExtractionResponse,
+  MetaExtractRun,
   MetaLocalNodeFields,
   MetaNodeType,
   MetaReadiness,
@@ -193,6 +194,7 @@ function statusLabel(status: unknown): string {
 function formatBudget(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   const amount = String(value).trim();
+  if (Number.isFinite(Number(amount)) && Number(amount) === 0) return "0";
   const [whole, fraction] = amount.split(".");
   if (!/^-?\d+$/.test(whole)) return amount;
   const groupedWhole = whole.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -375,10 +377,12 @@ function NodeTree({
             {(entry.type === "campaign" || entry.type === "adset") && (budgets.length
               ? budgets.map((budget) => (
                 <span className={styles.metaChip} key={budget.label}>
-                  {budget.label} {currency}{formatBudget(budget.value)}
+                  {budget.label} {currency}{budget.value === null || budget.value === undefined
+                    ? <span title="Not returned by Meta">—</span>
+                    : formatBudget(budget.value)}
                 </span>
               ))
-              : <span className={styles.metaChip}>Budget —</span>)}
+              : <span className={styles.metaChip} title="Not returned by Meta">Budget —</span>)}
             {entry.children.length > 0 && <span className={styles.count}>{entry.children.length} {entry.children.length === 1 ? "item" : "items"}</span>}
           </div>
         </div>
@@ -601,7 +605,13 @@ function LocalNodeDialog({
 }
 
 export function MetaTreeFeature() {
-  const [environment, setEnvironment] = useState<MetaEnvironment>("production");
+  const environment: MetaEnvironment = "production";
+  const [extractRunId, setExtractRunId] = useState(() => (
+    typeof window === "undefined"
+      ? "latest"
+      : new URLSearchParams(window.location.search).get("extract_run_id") || "latest"
+  ));
+  const [extractRuns, setExtractRuns] = useState<MetaExtractRun[]>([]);
   const [tree, setTree] = useState<MetaTreeResponse | null>(null);
   const [treeLoading, setTreeLoading] = useState(true);
   const [treeError, setTreeError] = useState("");
@@ -627,15 +637,17 @@ export function MetaTreeFeature() {
   const [extraction, setExtraction] = useState<MetaExtractionResponse | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractionError, setExtractionError] = useState("");
+  const [extractLabel, setExtractLabel] = useState("");
   const [processStatus, setProcessStatus] = useState<ProcessStatus>("idle");
   const [expandAll, setExpandAll] = useState<boolean | null>(null);
   const [treeExpansionRevision, setTreeExpansionRevision] = useState(0);
 
   const loadTree = useCallback(async () => {
-    setTreeLoading(true);
-    setTreeError("");
     try {
-      const result = await metaHierarchyApi.tree({ environment });
+      const result = await metaHierarchyApi.tree({
+        environment,
+        extract_run_id: extractRunId === "latest" ? undefined : extractRunId,
+      });
       setTree(result);
       if (asNodes(result.businesses).length === 0) setSearch("");
       return true;
@@ -645,23 +657,22 @@ export function MetaTreeFeature() {
     } finally {
       setTreeLoading(false);
     }
-  }, [environment]);
+  }, [environment, extractRunId]);
 
   useEffect(() => {
     let active = true;
-    metaHierarchyApi.tree({ environment }).then((result) => {
-      if (active) {
-        setTree(result);
-        if (asNodes(result.businesses).length === 0) setSearch("");
-        setTreeError("");
-      }
+    metaHierarchyApi.extractRuns().then((runs) => {
+      if (active) setExtractRuns(runs);
     }).catch((error: unknown) => {
-      if (active) setTreeError(error instanceof Error ? error.message : "The stored tree could not be loaded.");
-    }).finally(() => {
-      if (active) setTreeLoading(false);
+      if (active) setTreeError(error instanceof Error ? error.message : "Extract runs could not be loaded.");
     });
     return () => { active = false; };
   }, [environment]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void loadTree(), 0);
+    return () => window.clearTimeout(timer);
+  }, [loadTree]);
 
   useEffect(() => {
     let active = true;
@@ -722,6 +733,7 @@ export function MetaTreeFeature() {
   const openNodeExtraction = (entry: TreeEntry) => {
     setNodeType(entry.type);
     setTargetId(nodeId(entry.node, entry.type));
+    setExtractLabel("");
     if (typeof entry.node.provider_id === "number" || typeof entry.node.provider_id === "string") {
       setProviderId(String(entry.node.provider_id));
     }
@@ -743,6 +755,7 @@ export function MetaTreeFeature() {
       const response = await metaHierarchyApi.extract({
         environment,
         node_type: nodeType,
+        label: extractLabel.trim() || undefined,
         target_id: nodeType === "profile" ? undefined : targetId || undefined,
         provider_id: providerId ? Number(providerId) : undefined,
         include_children: includeChildren,
@@ -751,6 +764,15 @@ export function MetaTreeFeature() {
       });
       setExtraction(response);
       setProcessStatus(response.status === "ok" ? "done" : response.status);
+      if (response.extract_run_id) {
+        setExtractRunId(response.extract_run_id);
+        setExtractRuns(await metaHierarchyApi.extractRuns());
+        const runTree = await metaHierarchyApi.tree({
+          environment,
+          extract_run_id: response.extract_run_id,
+        });
+        setTree(runTree);
+      }
     } catch (error) {
       setExtractionError(error instanceof Error ? error.message : "Meta extraction failed.");
       setProcessStatus("failed");
@@ -770,6 +792,7 @@ export function MetaTreeFeature() {
   const openExtractionModal = () => {
     setNodeType("business");
     setTargetId("");
+    setExtractLabel("");
     setIncludeChildren(false);
     setIncludeInsights(false);
     resetExtractionCheck();
@@ -856,7 +879,7 @@ export function MetaTreeFeature() {
   ].join(" · ");
   const noStoredBusinesses = treeLoaded && businessCount === 0 && accountCount === 0;
   const showFirstRun = noStoredBusinesses && search.trim() === "";
-  const automaticProviderSlug = environment === "sandbox" && nodeType !== "page" ? "meta-sandbox" : "meta-production";
+  const automaticProviderSlug = "meta-production";
   const automaticProvider = providers.find((provider) => provider.slug === automaticProviderSlug);
   const nodeCapabilities = capabilityCatalog?.[nodeType];
   const supportsDiscovery = nodeCapabilities?.supports_discovery === true;
@@ -895,11 +918,20 @@ export function MetaTreeFeature() {
       />
       <div className={styles.controls}>
         <label className={styles.field}>
-          Environment
-          <select value={environment} onChange={(event) => { setEnvironment(event.target.value as MetaEnvironment); setSearch(""); }}>
-            <option value="production">Production</option>
-            <option value="sandbox">Sandbox</option>
-            <option value="demo">Demo</option>
+          Snapshot / Extract Run
+          <select value={extractRunId} onChange={(event) => {
+            const nextRunId = event.target.value;
+            setExtractRunId(nextRunId);
+            setTreeLoading(true);
+            setTreeError("");
+            const url = new URL(window.location.href);
+            if (nextRunId === "latest") url.searchParams.delete("extract_run_id");
+            else url.searchParams.set("extract_run_id", nextRunId);
+            window.history.replaceState(null, "", url);
+          }}>
+            <option value="latest">Latest</option>
+            <option value="all">All stored / Legacy</option>
+            {extractRuns.map((run) => <option value={run.id} key={run.id}>{run.label}</option>)}
           </select>
         </label>
         {!noStoredBusinesses && <label className={`${styles.field} ${styles.search}`}>
@@ -912,7 +944,11 @@ export function MetaTreeFeature() {
         }}>
           <Icon name="plus" /> Add Node
         </button>
-        <button className={styles.button} type="button" onClick={() => void loadTree()} disabled={treeLoading}>
+        <button className={styles.button} type="button" onClick={() => {
+          setTreeLoading(true);
+          setTreeError("");
+          void loadTree();
+        }} disabled={treeLoading}>
           <Icon name="arrows-rotate" /> {treeLoading ? "Refreshing…" : "Refresh Stored Tree"}
         </button>
       </div>
@@ -966,7 +1002,7 @@ export function MetaTreeFeature() {
       <DetailDrawer title={selectedNode ? `Details · ${nodeName(selectedNode, inferNodeType(selectedNode))}` : "Details"} open={Boolean(selectedNode)} onOpenChange={(open) => { if (!open) setSelectedNode(null); }}>
         {selectedNode && <dl className={styles.detailFields}>{Object.entries(selectedNode).map(([field, value]) => {
           const rendered = displayValue(value);
-          return <div className={styles.detailField} key={field}><dt>{field}</dt><dd><span className={field === "raw_json" || (typeof value === "object" && value !== null) ? styles.jsonValue : undefined}>{rendered}</span>{value !== null && value !== undefined && <CopyButton value={typeof value === "string" ? value : rendered} />}</dd></div>;
+          return <div className={styles.detailField} key={field}><dt>{field}</dt><dd><span title={value === null || value === undefined ? "Not returned by Meta" : undefined} className={field === "raw_json" || (typeof value === "object" && value !== null) ? styles.jsonValue : undefined}>{rendered}</span>{value !== null && value !== undefined && <CopyButton value={typeof value === "string" ? value : rendered} />}</dd></div>;
         })}</dl>}
       </DetailDrawer>
       {localAction && <LocalNodeDialog
@@ -991,6 +1027,9 @@ export function MetaTreeFeature() {
             <section className={styles.processSection}>
               <h3>Step A · Configure & Check</h3>
               <div className={styles.fields}>
+                <label className={styles.field}>Snapshot name (optional)
+                  <input value={extractLabel} onChange={(event) => setExtractLabel(event.target.value)} placeholder="Auto-name from entity and time window" />
+                </label>
                 <label className={styles.field}>Node Type
                   <select value={nodeType} onChange={(event) => {
                     const selectedNodeType = event.target.value as MetaNodeType;
@@ -1067,6 +1106,10 @@ export function MetaTreeFeature() {
                 </div>
               )}
               {extraction && <ExtractionAlerts readiness={null} result={extraction} />}
+              {extraction?.extract_run_id && <div className={styles.fields}>
+                <Link className={styles.button} href={`/meta-hierarchy?extract_run_id=${encodeURIComponent(extraction.extract_run_id)}`}>View this run in Overview</Link>
+                <Link className={styles.button} href={`/meta-hierarchy/breakdowns?extract_run_id=${encodeURIComponent(extraction.extract_run_id)}`}>View this run in Breakdowns</Link>
+              </div>}
               <div className={styles.fields}>
                 <button className={styles.button} type="button" onClick={() => setExtractModalOpen(false)} disabled={extracting}>Close</button>
                 {extraction && <button className={styles.primaryButton} type="button" onClick={async () => {

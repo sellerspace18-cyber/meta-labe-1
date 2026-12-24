@@ -67,10 +67,14 @@ export interface MetaExtractionResponse {
   data?: MetaRecord | null;
   extracted_node?: MetaRecord | null;
   errors: MetaReadinessIssue[];
+  extract_run_id?: string;
+  extracted_at?: string;
 }
 
 export interface MetaBreakdownRow extends MetaRecord {
   breakdown_group: MetaBreakdownGroup;
+  entity_level?: MetaEntityLevel;
+  entity_id?: string;
   dimension_key: string;
   currency: string | null;
   spend: string | number | null;
@@ -80,6 +84,10 @@ export interface MetaBreakdownRow extends MetaRecord {
   ctr: string | number | null;
   cpc: string | number | null;
   cpm: string | number | null;
+  messages?: string | number | null;
+  purchases?: string | number | null;
+  cost_per_result?: string | number | null;
+  frequency?: string | number | null;
   dimensions_json?: unknown;
   actions_json?: unknown;
   action_values_json?: unknown;
@@ -88,11 +96,55 @@ export interface MetaBreakdownRow extends MetaRecord {
   raw_json?: unknown;
 }
 
+export interface MetaBreakdownListResponse {
+  rows: MetaBreakdownRow[];
+  stored_total_for_owner: number;
+  stored_for_group: number;
+  filtered_count: number;
+}
+
 export interface MetaBreakdownExtractionResponse {
   status: "ok" | "partial" | "blocked" | "failed";
   counts: Record<string, number>;
   throttle_usage: Record<string, unknown>;
   errors: MetaReadinessIssue[];
+  extract_run_id?: string;
+  extracted_at?: string;
+}
+
+export interface MetaExtractRun {
+  id: string;
+  environment: MetaEnvironment;
+  provider_id: number | null;
+  node_type: string;
+  target_id: string | null;
+  status: string;
+  label: string;
+  started_at: string;
+  finished_at: string | null;
+  summary_counts_json: Record<string, number>;
+  is_local_copy: boolean;
+  source_run_id: string | null;
+}
+
+export interface MetaSnapshotComparison {
+  base_run_id: string;
+  target_run_id: string;
+  summary_entity_level: string | null;
+  summary: {
+    base: Record<string, string | null>;
+    target: Record<string, string | null>;
+    delta: Record<string, string | null>;
+  };
+  entities: Array<{
+    entity_level: string;
+    entity_id: string;
+    ad_account_id: string;
+    currency: string | null;
+    base: Record<string, string | null>;
+    target: Record<string, string | null>;
+    delta: Record<string, string | null>;
+  }>;
 }
 
 export interface MetaSummaryRow extends MetaRecord {
@@ -121,6 +173,10 @@ export interface MetaPerformanceRow extends MetaRecord {
   leads: number | null;
   cost_per_message: number | null;
   cost_per_purchase: number | null;
+  ctr?: number | null;
+  cpc?: number | null;
+  cpm?: number | null;
+  cost_per_result?: number | null;
 }
 
 export interface MetaDiagnosticAlert extends MetaRecord {
@@ -133,16 +189,6 @@ export interface MetaDiagnosticsResponse {
   environment: MetaEnvironment;
   alerts: MetaDiagnosticAlert[];
   alert_count: number;
-}
-
-export interface MetaDemoSeedResponse {
-  environment: "demo";
-  counts: Record<string, number>;
-}
-
-export interface MetaDemoResetResponse {
-  environment: "demo";
-  deleted_rows: number;
 }
 
 export interface MetaHierarchySyncResponse {

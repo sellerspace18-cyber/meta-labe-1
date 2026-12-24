@@ -1,6 +1,6 @@
 """Contracts for Meta hierarchy query and demo operations."""
 
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -72,6 +72,7 @@ class MetaHierarchySyncResponse(BaseModel):
 
 class MetaBreakdownExtractRequest(BaseModel):
     environment: MetaEnvironment = "production"
+    label: str | None = Field(default=None, min_length=1, max_length=255)
     ad_account_id: str | None = Field(default=None, min_length=1, max_length=128)
     entity_id: str | None = Field(default=None, min_length=1, max_length=128)
     entity_level: MetaEntityLevel | None = None
@@ -89,10 +90,20 @@ class MetaBreakdownExtractionResponse(BaseModel):
     counts: dict[str, int]
     throttle_usage: dict[str, Any]
     errors: list[dict[str, Any]]
+    extract_run_id: str | None = None
+    extracted_at: datetime | None = None
+
+
+class MetaBreakdownListResponse(BaseModel):
+    rows: list[dict[str, Any]]
+    stored_total_for_owner: int
+    stored_for_group: int
+    filtered_count: int
 
 
 class MetaTreeExtractRequest(BaseModel):
     node_type: MetaNodeType
+    label: str | None = Field(default=None, min_length=1, max_length=255)
     target_id: str | int | None = None
     provider_id: int | None = Field(default=None, ge=1)
     environment: MetaEnvironment = "production"
@@ -107,6 +118,8 @@ class MetaTreeExtractionResponse(BaseModel):
     data: dict[str, Any] | list[dict[str, Any]] | None = None
     extracted_node: dict[str, Any] | list[dict[str, Any]] | None = None
     errors: list[dict[str, Any]]
+    extract_run_id: str | None = None
+    extracted_at: datetime | None = None
 
 
 class MetaLocalNodeCreate(BaseModel):
@@ -161,6 +174,42 @@ class MetaLocalNodeDuplicate(BaseModel):
     include_children: bool = True
 
 
+class MetaExtractRunRename(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1, max_length=255)
+
+
+class MetaExtractRunDuplicate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    label: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class MetaSnapshotMetricsUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    extract_run_id: str = Field(min_length=1, max_length=36)
+    spend: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    impressions: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    reach: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    clicks: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    ctr: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    cpc: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    cpm: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    messaging_conversations: Decimal | None = Field(
+        default=None,
+        max_digits=20,
+        decimal_places=8,
+    )
+    purchases: Decimal | None = Field(default=None, max_digits=20, decimal_places=8)
+    cost_per_result: Decimal | None = Field(
+        default=None,
+        max_digits=20,
+        decimal_places=8,
+    )
+
+
 class MetaPerformanceRow(BaseModel):
     business_id: str | None
     ad_account_id: str | None
@@ -179,6 +228,10 @@ class MetaPerformanceRow(BaseModel):
     leads: int | float | None
     cost_per_message: int | float | None
     cost_per_purchase: int | float | None
+    ctr: int | float | None = None
+    cpc: int | float | None = None
+    cpm: int | float | None = None
+    cost_per_result: int | float | None = None
 
 
 class MetaBreakdownAnalyticsRow(BaseModel):
@@ -192,6 +245,10 @@ class MetaBreakdownAnalyticsRow(BaseModel):
     ctr: str | None
     cpc: str | None
     cpm: str | None
+    messages: str | None = None
+    purchases: str | None = None
+    cost_per_result: str | None = None
+    frequency: str | None = None
 
 
 class MetaAnalyticsDiagnosticsResponse(BaseModel):

@@ -118,10 +118,21 @@ export function sendWhatsAppMedia(
   file: File,
   caption?: string,
 ): Promise<WhatsAppActionResponse> {
+  const maxMediaBytes = 16 * 1024 * 1024;
+  if (file.size > maxMediaBytes) {
+    return Promise.reject(new Error("Media file is too large (max 16 MB)."));
+  }
   const form = new FormData();
   form.set("session_id", sessionId);
   form.set("phone_number", phoneNumber);
-  form.set("media_type", file.type.startsWith("audio/") ? "audio" : "image");
+  const mediaType = file.type.startsWith("video/")
+    ? "video"
+    : file.type.startsWith("audio/")
+      ? "audio"
+      : file.type.startsWith("image/")
+        ? "image"
+        : "document";
+  form.set("media_type", mediaType);
   if (caption) form.set("caption", caption);
   form.set("file", file);
   return baseRequest<WhatsAppActionResponse>(
@@ -130,8 +141,9 @@ export function sendWhatsAppMedia(
   );
 }
 
-export function whatsappMediaUrl(filename: string): string {
-  return `${API_BASE}/api/whatsapp-web/media/${encodeURIComponent(filename)}`;
+export function whatsappMediaUrl(filename: string, sessionId?: string): string {
+  const sessionQuery = sessionId ? `?session_id=${encodeURIComponent(sessionId)}` : "";
+  return `${API_BASE}/api/whatsapp-web/media/${encodeURIComponent(filename)}${sessionQuery}`;
 }
 
 export function updateCustomerProfile(
@@ -211,4 +223,24 @@ export function sendWhatsAppMessage(
       text: payload.message,
     }),
   });
+}
+
+export function pauseWhatsAppAI(
+  sessionId: string,
+  phoneNumber: string,
+): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/ai/pause?session_id=${encodeURIComponent(sessionId)}`,
+    { method: "POST" },
+  );
+}
+
+export function resumeWhatsAppAI(
+  sessionId: string,
+  phoneNumber: string,
+): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/ai/resume?session_id=${encodeURIComponent(sessionId)}`,
+    { method: "POST" },
+  );
 }

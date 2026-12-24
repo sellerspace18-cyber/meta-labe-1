@@ -11,6 +11,7 @@ from database import meta_hierarchy_repo
 _ACTION_PRIORITIES = {
     "messaging_conversations_started": (
         "onsite_conversion.messaging_conversation_started_7d",
+        "onsite_conversion.messaging_conversation_started",
         "onsite_conversion.total_messaging_connection",
     ),
     "purchases": (
@@ -124,25 +125,36 @@ def _aggregate_optional(values: list[Any]) -> int | float | None:
 
 
 def get_performance_breakdown(
-    environment: str = "demo",
+    environment: str = "production",
     entity_level: str = "campaign",
     business_id: str | None = None,
     ad_account_id: str | None = None,
     date_start: str | None = None,
     date_stop: str | None = None,
     owner_user_id: int | None = None,
+    source_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     if entity_level not in meta_hierarchy_repo.ENTITY_LEVELS:
         raise ValueError("entity_level must be account, campaign, adset, or ad")
-    source_rows = meta_hierarchy_repo.list_insights(
-        environment,
-        entity_level=entity_level,
-        business_id=business_id,
-        ad_account_id=ad_account_id,
-        date_start=date_start,
-        date_stop=date_stop,
-        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
-    )
+    if source_rows is None:
+        source_rows = meta_hierarchy_repo.list_insights(
+            environment,
+            entity_level=entity_level,
+            business_id=business_id,
+            ad_account_id=ad_account_id,
+            date_start=date_start,
+            date_stop=date_stop,
+            **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+        )
+    else:
+        source_rows = [
+            row for row in source_rows
+            if row.get("entity_level") == entity_level
+            and (business_id is None or row.get("business_id") == business_id)
+            and (ad_account_id is None or row.get("ad_account_id") == ad_account_id)
+            and (date_start is None or str(row.get("date_start")) >= date_start)
+            and (date_stop is None or str(row.get("date_stop")) <= date_stop)
+        ]
     grouped: dict[tuple[Any, ...], list[dict[str, Any]]] = defaultdict(list)
     for row in source_rows:
         key = (
@@ -193,6 +205,47 @@ def get_performance_breakdown(
                 combined[cost_name] = _number(
                     Decimal(str(spend)) / Decimal(str(count))
                 )
+        impressions = _decimal(combined["impressions"])
+        clicks = _decimal(combined["clicks"])
+        results_count = sum(
+            (
+                Decimal(str(combined[field]))
+                for field in (
+                    "messaging_conversations_started",
+                    "purchases",
+                )
+                if combined[field] is not None
+            ),
+            Decimal(0),
+        )
+        single = rows[0] if len(rows) == 1 else {}
+        derived_rates = {
+            "ctr": (
+                Decimal(str(clicks)) / Decimal(str(impressions)) * 100
+                if clicks is not None and impressions not in (None, Decimal(0))
+                else None
+            ),
+            "cpc": (
+                Decimal(str(spend)) / Decimal(str(clicks))
+                if spend is not None and clicks not in (None, Decimal(0))
+                else None
+            ),
+            "cpm": (
+                Decimal(str(spend)) / Decimal(str(impressions)) * 1000
+                if spend is not None and impressions not in (None, Decimal(0))
+                else None
+            ),
+            "cost_per_result": (
+                Decimal(str(spend)) / results_count
+                if spend is not None and results_count > 0
+                else None
+            ),
+        }
+        for field in ("ctr", "cpc", "cpm", "cost_per_result"):
+            explicit = _decimal(single.get(field))
+            combined[field] = _number(
+                explicit if explicit is not None else derived_rates[field]
+            )
         result.append({
             "business_id": key[0],
             "ad_account_id": key[1],
@@ -225,20 +278,31 @@ def get_breakdown_summary(
     business_id: str | None = None,
     ad_account_id: str | None = None,
     owner_user_id: int | None = None,
+    source_rows: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     if breakdown_group not in meta_hierarchy_repo.BREAKDOWN_GROUPS:
         raise ValueError("Unsupported Meta Insights breakdown group.")
     if entity_level not in meta_hierarchy_repo.ENTITY_LEVELS:
         raise ValueError("entity_level must be account, campaign, adset, or ad")
-    rows = meta_hierarchy_repo.list_insight_breakdowns(
-        environment,
-        breakdown_group=breakdown_group,
-        entity_level=entity_level,
-        entity_id=entity_id,
-        business_id=business_id,
-        ad_account_id=ad_account_id,
-        **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
-    )
+    if source_rows is None:
+        rows = meta_hierarchy_repo.list_insight_breakdowns(
+            environment,
+            breakdown_group=breakdown_group,
+            entity_level=entity_level,
+            entity_id=entity_id,
+            business_id=business_id,
+            ad_account_id=ad_account_id,
+            **({"owner_user_id": owner_user_id} if owner_user_id is not None else {}),
+        )
+    else:
+        rows = [
+            row for row in source_rows
+            if row.get("breakdown_group") == breakdown_group
+            and (entity_level is None or row.get("entity_level") == entity_level)
+            and (entity_id is None or row.get("entity_id") == entity_id)
+            and (business_id is None or row.get("business_id") == business_id)
+            and (ad_account_id is None or row.get("ad_account_id") == ad_account_id)
+        ]
     grouped: dict[tuple[str, Any], list[dict[str, Any]]] = defaultdict(list)
     for row in rows:
         grouped[(str(row.get("dimension_key") or ""), row.get("currency"))].append(row)
@@ -267,6 +331,43 @@ def get_breakdown_summary(
         impressions = integer_sum(source_rows, "impressions")
         clicks = integer_sum(source_rows, "clicks")
         reach = source_rows[0].get("reach") if len(source_rows) == 1 else None
+        message_values = [
+            row.get("messages")
+            if row.get("messages") is not None
+            else _selected_action_value(
+                _action_rows(row.get("actions_json"), "actions_json"),
+                _ACTION_PRIORITIES["messaging_conversations_started"],
+            )
+            for row in source_rows
+        ]
+        purchase_values = [
+            row.get("purchases")
+            if row.get("purchases") is not None
+            else _selected_action_value(
+                _action_rows(row.get("actions_json"), "actions_json"),
+                _ACTION_PRIORITIES["purchases"],
+            )
+            for row in source_rows
+        ]
+        messages = (
+            sum((Decimal(str(value)) for value in message_values), Decimal(0))
+            if message_values and all(value is not None for value in message_values)
+            else None
+        )
+        purchases = (
+            sum((Decimal(str(value)) for value in purchase_values), Decimal(0))
+            if purchase_values and all(value is not None for value in purchase_values)
+            else None
+        )
+        result_count = sum(
+            (value for value in (messages, purchases) if value is not None),
+            Decimal(0),
+        )
+        frequency_values = [
+            _decimal(row.get("frequency"))
+            for row in source_rows
+            if row.get("frequency") is not None
+        ]
         ctr = (
             Decimal(clicks) * Decimal(100) / Decimal(impressions)
             if clicks is not None and impressions not in (None, 0)
@@ -293,6 +394,13 @@ def get_breakdown_summary(
             "ctr": ctr,
             "cpc": cpc,
             "cpm": cpm,
+            "messages": messages,
+            "purchases": purchases,
+            "cost_per_result": (
+                spend / result_count
+                if spend is not None and result_count > 0 else None
+            ),
+            "frequency": max(frequency_values) if frequency_values else None,
         })
     return sorted(
         results,
@@ -341,19 +449,44 @@ def _normalized_account_id(account_id: str) -> str:
 
 
 def diagnose_hierarchy_data(
-    environment: str = "demo",
+    environment: str = "production",
     owner_user_id: int | None = None,
+    source_rows: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     owner_filter = (
         {"owner_user_id": owner_user_id}
         if owner_user_id is not None else {}
     )
-    rows = meta_hierarchy_repo.list_insights(environment, **owner_filter)
+    rows = (
+        source_rows
+        if source_rows is not None
+        else meta_hierarchy_repo.list_insights(environment, **owner_filter)
+    )
     active = _active_entity_keys(environment, owner_user_id)
     alerts: list[dict[str, Any]] = []
+    entity_names: dict[tuple[str, str], str] = {}
+    for level, list_method, id_field in (
+        ("business", meta_hierarchy_repo.list_businesses, "business_id"),
+        ("account", meta_hierarchy_repo.list_ad_accounts, "ad_account_id"),
+        ("campaign", meta_hierarchy_repo.list_campaigns, "campaign_id"),
+        ("adset", meta_hierarchy_repo.list_adsets, "adset_id"),
+        ("ad", meta_hierarchy_repo.list_ads, "ad_id"),
+    ):
+        entities = (
+            list_method(environment, **owner_filter)
+            if owner_filter else list_method(environment)
+        )
+        entity_names.update({
+            (level, str(entity.get(id_field))): str(
+                entity.get("name") or entity.get(id_field)
+            )
+            for entity in entities
+            if entity.get(id_field) is not None
+        })
     insight_keys: set[tuple[str, str]] = set()
     account_rollups: dict[tuple[str, str, str], Decimal] = {}
     campaign_rollups: dict[tuple[str, str, str], Decimal] = defaultdict(Decimal)
+    conversion_rollups: dict[tuple[str, str, str, str], dict[str, Any]] = {}
 
     for row in rows:
         level = str(row.get("entity_level"))
@@ -389,32 +522,50 @@ def diagnose_hierarchy_data(
                     "message": "Active entity has NULL spend.",
                 })
 
-        if row.get("spend") is not None and row.get("actions_json") is not None:
-            actions = extract_actions(
-                row.get("actions_json"),
-                row.get("cost_per_action_json"),
-                row.get("spend"),
-            )
+        rollup_key = (
+            level,
+            entity_id,
+            str(row.get("ad_account_id") or ""),
+            str(row.get("currency") or ""),
+        )
+        rollup = conversion_rollups.setdefault(
+            rollup_key,
+            {
+                "business_id": row.get("business_id"),
+                "spend": Decimal(0),
+                "messages": Decimal(0),
+                "purchases": Decimal(0),
+                "actions_complete": True,
+                "dates": set(),
+                "seen": set(),
+            },
+        )
+        date_key = (
+            str(row.get("date_start") or ""),
+            str(row.get("date_stop") or ""),
+        )
+        if date_key not in rollup["seen"]:
+            rollup["seen"].add(date_key)
             spend = _decimal(row.get("spend"))
-            if (
-                spend is not None
-                and spend > 0
-                and actions["messaging_conversations_started"] == 0
-                and actions["purchases"] == 0
-            ):
-                alerts.append({
-                    "type": "zero_conversion_spend",
-                    "severity": "warning",
-                    "business_id": row.get("business_id"),
-                    "ad_account_id": row.get("ad_account_id"),
-                    "entity_level": level,
-                    "entity_id": entity_id,
-                    "date_start": row.get("date_start"),
-                    "date_stop": row.get("date_stop"),
-                    "currency": row.get("currency"),
-                    "spend": row.get("spend"),
-                    "message": "Positive spend has no messaging conversations or purchases.",
-                })
+            if spend is not None:
+                rollup["spend"] += spend
+            rollup["dates"].add(date_key)
+            if row.get("actions_json") is None:
+                rollup["actions_complete"] = False
+            else:
+                actions = extract_actions(
+                    row.get("actions_json"),
+                    row.get("cost_per_action_json"),
+                    row.get("spend"),
+                )
+                for field in ("messaging_conversations_started", "purchases"):
+                    value = _decimal(actions[field])
+                    if value is None:
+                        rollup["actions_complete"] = False
+                    elif field == "messaging_conversations_started":
+                        rollup["messages"] += value
+                    else:
+                        rollup["purchases"] += value
 
         account_key = (
             str(row.get("ad_account_id")),
@@ -426,6 +577,31 @@ def diagnose_hierarchy_data(
             account_rollups[account_key] = spend_value
         elif spend_value is not None and level == "campaign":
             campaign_rollups[account_key] += spend_value
+
+    for (level, entity_id, account_id, currency), rollup in conversion_rollups.items():
+        if (
+            rollup["spend"] <= 0
+            or not rollup["actions_complete"]
+            or rollup["messages"] + rollup["purchases"] > 0
+        ):
+            continue
+        dates = sorted(rollup["dates"])
+        alerts.append({
+            "type": "zero_conversion_spend",
+            "severity": "warning",
+            "business_id": rollup["business_id"],
+            "ad_account_id": account_id or None,
+            "entity_level": level,
+            "entity_id": entity_id,
+            "name": entity_names.get((level, entity_id), entity_id),
+            "id": entity_id,
+            "level": level,
+            "date_start": dates[0][0] if dates else None,
+            "date_stop": dates[-1][1] if dates else None,
+            "currency": currency or None,
+            "spend": rollup["spend"],
+            "message": "Positive spend has no messaging conversations or purchases.",
+        })
 
     for account_key, account_spend in account_rollups.items():
         campaign_spend = campaign_rollups.get(account_key)
@@ -448,6 +624,9 @@ def diagnose_hierarchy_data(
             "severity": "warning",
             "entity_level": level,
             "entity_id": entity_id,
+            "name": entity_names.get((level, entity_id), entity_id),
+            "id": entity_id,
+            "level": level,
             "message": "Active entity has no hierarchy insight rows.",
         })
 
@@ -466,4 +645,30 @@ def diagnose_hierarchy_data(
                 "message": "Business has ad accounts using multiple currencies.",
             })
 
-    return {"environment": environment, "alerts": alerts, "alert_count": len(alerts)}
+    unique_alerts: list[dict[str, Any]] = []
+    seen_alerts: set[str] = set()
+    for alert in alerts:
+        level = str(alert.get("entity_level") or "")
+        entity_id = alert.get("entity_id")
+        if not level and alert.get("ad_account_id") is not None:
+            level = "account"
+            entity_id = alert["ad_account_id"]
+        elif not level and alert.get("business_id") is not None:
+            level = "business"
+            entity_id = alert["business_id"]
+        if level and entity_id is not None:
+            alert.setdefault("level", level)
+            alert.setdefault("id", str(entity_id))
+            alert.setdefault(
+                "name",
+                entity_names.get((level, str(entity_id)), str(entity_id)),
+            )
+        identity = json.dumps(alert, sort_keys=True, default=str)
+        if identity not in seen_alerts:
+            seen_alerts.add(identity)
+            unique_alerts.append(alert)
+    return {
+        "environment": environment,
+        "alerts": unique_alerts,
+        "alert_count": len(unique_alerts),
+    }

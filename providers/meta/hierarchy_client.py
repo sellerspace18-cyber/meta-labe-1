@@ -32,7 +32,7 @@ _AD_FIELDS = (
 )
 _INSIGHT_FIELDS = (
     "account_id,campaign_id,adset_id,ad_id,date_start,date_stop,"
-    "account_currency,spend,impressions,reach,clicks,ctr,cpc,cpm,actions,"
+    "account_currency,spend,impressions,reach,clicks,ctr,cpc,cpm,frequency,actions,"
     "action_values,cost_per_action_type,attribution_setting"
 )
 _BREAKDOWN_DIMENSIONS = {

@@ -87,7 +87,7 @@ export function DashboardShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="app-frame">
-      <header className="top-frame">
+      <header className="top-frame dashboard-header">
         <div className="brand-line">
           <Link className="brand" href="/meta-hierarchy/tree"><span className="brand-mark">M</span>META<span>LAB</span></Link>
           <span className="brand-caption">PERFORMANCE WORKSPACE</span>

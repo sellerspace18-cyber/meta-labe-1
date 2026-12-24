@@ -28,7 +28,15 @@ const mediaExtensions = {
   'audio/aac': 'aac',
   'audio/wav': 'wav',
   'audio/x-wav': 'wav',
-  'audio/opus': 'opus'
+  'audio/opus': 'opus',
+  'video/mp4': 'mp4',
+  'video/quicktime': 'mov',
+  'application/pdf': 'pdf',
+  'application/msword': 'doc',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document': 'docx',
+  'text/plain': 'txt',
+  'text/csv': 'csv',
+  'application/zip': 'zip'
 };
 
 function assertSessionId(sessionId) {
@@ -285,6 +293,7 @@ function extractText(content) {
     || content?.extendedTextMessage?.text
     || content?.imageMessage?.caption
     || content?.videoMessage?.caption
+    || content?.documentMessage?.caption
     || '';
 }
 
@@ -294,8 +303,12 @@ async function forwardInboundMessage(sessionId, message) {
   const content = unwrapMessage(message);
   const messageType = content?.imageMessage
     ? 'image'
+    : content?.videoMessage
+      ? 'video'
     : content?.audioMessage
       ? 'audio'
+      : content?.documentMessage
+        ? 'document'
       : 'text';
   let text = extractText(content);
   if (!text && messageType !== 'text') {
@@ -315,11 +328,25 @@ async function forwardInboundMessage(sessionId, message) {
   );
 
   if (
-    key.fromMe
-    || !conversationId
+    !conversationId
     || conversationId === 'status@broadcast'
     || conversationId.endsWith('@g.us')
   ) {
+    return;
+  }
+
+  if (key.fromMe) {
+    const phoneJid = key.remoteJidAlt || key.participantAlt || conversationId;
+    await notifyBackend({
+      event_type: 'inbound_message',
+      session_id: sessionId,
+      message_id: key.id || '',
+      conversation_id: conversationId,
+      phone_number: phoneJid.split('@')[0].split(':')[0],
+      text,
+      from_me: true,
+      message_type: 'text'
+    });
     return;
   }
 
@@ -336,8 +363,13 @@ async function forwardInboundMessage(sessionId, message) {
         { logger, reuploadRequest: sessions.get(sessionId)?.socket?.updateMediaMessage }
       );
       if (Buffer.isBuffer(buffer)) {
-        mediaMime = content.imageMessage?.mimetype || content.audioMessage?.mimetype || 'application/octet-stream';
-        const extension = mediaExtensions[mediaMime] || (messageType === 'image' ? 'jpg' : 'ogg');
+        mediaMime = content.imageMessage?.mimetype
+          || content.videoMessage?.mimetype
+          || content.documentMessage?.mimetype
+          || content.audioMessage?.mimetype
+          || 'application/octet-stream';
+        const extension = mediaExtensions[mediaMime]
+          || (messageType === 'image' ? 'jpg' : messageType === 'video' ? 'mp4' : messageType === 'document' ? 'bin' : 'ogg');
         const safeMessageId = String(key.id || randomUUID()).replace(/[^A-Za-z0-9._-]/g, '_');
         mediaFilename = `${sessionId}_${safeMessageId}.${extension}`;
         await mkdir(config.mediaDir, { recursive: true });
@@ -413,8 +445,8 @@ export async function sendMessage(sessionId, phoneNumber, text, media = {}) {
     throw new Error('phone_number must contain 7 to 15 digits, optionally prefixed with +');
   }
   const mediaType = media.mediaType;
-  if (mediaType !== undefined && !['image', 'audio'].includes(mediaType)) {
-    throw new Error('media_type must be image or audio');
+  if (mediaType !== undefined && !['image', 'video', 'audio', 'document'].includes(mediaType)) {
+    throw new Error('media_type must be image, video, audio, or document');
   }
   if (!mediaType && (typeof text !== 'string' || !text.trim())) {
     throw new Error('text must be a non-empty string');
@@ -444,12 +476,18 @@ export async function sendMessage(sessionId, phoneNumber, text, media = {}) {
       throw new Error('media_base64 must contain encoded media');
     }
     mimeType = typeof media.mimeType === 'string' ? media.mimeType : '';
-    if (!mimeType.startsWith(`${mediaType}/`)) {
+    if (mediaType === 'document'
+      ? !mimeType.startsWith('application/')
+      : !mimeType.startsWith(`${mediaType}/`)) {
       throw new Error('mime_type must match media_type');
     }
     content = mediaType === 'image'
       ? { image: buffer, caption: String(media.caption || '') }
-      : { audio: buffer, mimetype: mimeType, ptt: true };
+      : mediaType === 'video'
+        ? { video: buffer, mimetype: mimeType, caption: String(media.caption || '') }
+        : mediaType === 'document'
+          ? { document: buffer, mimetype: mimeType, fileName: 'whatsapp-document', caption: String(media.caption || '') }
+          : { audio: buffer, mimetype: mimeType, ptt: true };
   }
   const now = Date.now();
   if (now - session.lastSendAt < sendCooldownMs) {

@@ -2,20 +2,30 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
-import { AskAIButton, CopyButton, DataCard, DetailDrawer, EmptyState, Icon, PageHeading } from "@/components/ui";
+import { AskAIButton, CopyButton, DataCard, DetailDrawer, EmptyState, Icon, Modal, PageHeading } from "@/components/ui";
 import { metaHierarchyApi } from "./api";
 import styles from "./MetaHierarchyFeature.module.css";
 import type {
   MetaDiagnosticsResponse,
+  MetaBreakdownGroup,
+  MetaBreakdownRow,
   MetaEnvironment,
   MetaEntityLevel,
+  MetaExtractRun,
   MetaHierarchyFilters,
+  MetaCrudNodeType,
+  MetaLocalNodeFields,
   MetaPerformanceRow,
   MetaRecord,
+  MetaSnapshotComparison,
+  MetaTreeResponse,
 } from "./types";
 
 type HierarchyLevel = "businesses" | "accounts" | "campaigns" | "adsets" | "ads" | "diagnostics";
 type StatusFilter = "all" | "active" | "paused" | "attention";
+type ResultsFilter = "all" | "has_results" | "no_results";
+type HealthFilter = "all" | "warnings";
+type Verdict = "Scale" | "Watch" | "Stop / Fix" | "No Data";
 
 interface ExplorerData {
   businesses: MetaRecord[];
@@ -23,8 +33,16 @@ interface ExplorerData {
   campaigns: MetaRecord[];
   adsets: MetaRecord[];
   ads: MetaRecord[];
+  pages: MetaRecord[];
   performance: MetaPerformanceRow[];
   diagnostics: MetaDiagnosticsResponse | null;
+}
+
+interface NodeDialogState {
+  mode: "add" | "edit";
+  nodeType: MetaCrudNodeType;
+  record: MetaRecord | null;
+  fields: MetaLocalNodeFields & { parent_id?: string };
 }
 
 interface Metrics {
@@ -55,6 +73,10 @@ interface CurrencyMetrics {
   messages: number | null;
   purchases: number | null;
   leads: number | null;
+  ctr: number | null;
+  cpc: number | null;
+  cpm: number | null;
+  costPerResult: number | null;
 }
 
 interface DisplayRow {
@@ -62,6 +84,7 @@ interface DisplayRow {
   metrics: Metrics;
   health: "good" | "waste" | "watch" | "neutral";
   status: string;
+  verdict: Verdict;
 }
 
 const EMPTY_DATA: ExplorerData = {
@@ -70,6 +93,7 @@ const EMPTY_DATA: ExplorerData = {
   campaigns: [],
   adsets: [],
   ads: [],
+  pages: [],
   performance: [],
   diagnostics: null,
 };
@@ -81,14 +105,34 @@ const LEVELS: Array<{ key: HierarchyLevel; label: string }> = [
   { key: "adsets", label: "Ad Sets" },
   { key: "ads", label: "Ads & Creatives" },
 ];
+const INSPECTOR_BREAKDOWN_TABS: Array<{ value: MetaBreakdownGroup; label: string }> = [
+  { value: "demographics", label: "Age/Gender" },
+  { value: "geo", label: "Geo" },
+  { value: "placement", label: "Placement" },
+  { value: "device", label: "Device" },
+  { value: "hourly", label: "Hourly" },
+];
 
 const NUMBER_FORMAT = new Intl.NumberFormat("en", { maximumFractionDigits: 2 });
 const INTEGER_FORMAT = new Intl.NumberFormat("en", { maximumFractionDigits: 0 });
+const TARGET_CPR_KEY = "meta-hierarchy-target-cpr";
 
 function displayValue(value: unknown): string {
   if (value === null || value === undefined || value === "") return "—";
   if (typeof value === "object") return JSON.stringify(value);
   return String(value);
+}
+
+function comparisonCell(value: string | null) {
+  return value === null
+    ? <span title="Not returned by Meta">—</span>
+    : value;
+}
+
+function comparisonDelta(value: string | null, money: boolean) {
+  if (value === null) return <span title="Not returned by Meta">—</span>;
+  if (/^-?0(?:\.0+)?$/.test(value)) return "0";
+  return `${value.startsWith("-") ? "-" : "+"}${money ? "$" : ""}${value.replace(/^-/, "")}`;
 }
 
 function numericValue(value: unknown): number | null {
@@ -111,22 +155,21 @@ function sumValues(values: Array<number | null>): number | null {
   return present.length ? present.reduce((total, value) => total + value, 0) : null;
 }
 
-function nonAdditiveTotal(values: Array<number | null>): number | null {
-  const present = values.filter((value): value is number => value !== null);
-  return present.length === 1 ? present[0] : null;
+function missingValue(label = "Not returned by Meta") {
+  return <span title={label}>—</span>;
 }
 
-function formatNumber(value: number | null, integer = false): string {
-  if (value === null) return "—";
+function formatNumber(value: number | null, integer = false) {
+  if (value === null) return missingValue();
   return (integer ? INTEGER_FORMAT : NUMBER_FORMAT).format(value);
 }
 
-function formatPercent(value: number | null): string {
-  return value === null ? "—" : `${NUMBER_FORMAT.format(value)}%`;
+function formatPercent(value: number | null) {
+  return value === null ? missingValue() : `${NUMBER_FORMAT.format(value)}%`;
 }
 
-function formatMoney(value: number | null, currency: string | null): string {
-  if (value === null) return "—";
+function formatMoney(value: number | null, currency: string | null) {
+  if (value === null) return missingValue();
   if (!currency) return NUMBER_FORMAT.format(value);
   try {
     return new Intl.NumberFormat("en", {
@@ -150,10 +193,14 @@ function currencyGroups(metrics: Metrics): CurrencyMetrics[] {
     messages: metrics.messages,
     purchases: metrics.purchases,
     leads: metrics.leads,
+    ctr: metrics.ctr,
+    cpc: metrics.cpc,
+    cpm: metrics.cpm,
+    costPerResult: metrics.costPerResult,
   }];
 }
 
-function formatMultiCurrency(rows: DisplayRow[], valueFor: (metrics: CurrencyMetrics) => number | null): string {
+function formatMultiCurrency(rows: DisplayRow[], valueFor: (metrics: CurrencyMetrics) => number | null) {
   const groups = new Map<string, { currency: string | null; values: number[] }>();
   rows.forEach(({ metrics }) => {
     currencyGroups(metrics).forEach((currencyMetrics) => {
@@ -165,10 +212,13 @@ function formatMultiCurrency(rows: DisplayRow[], valueFor: (metrics: CurrencyMet
       groups.set(key, group);
     });
   });
-  if (groups.size === 0) return "—";
-  return [...groups.values()]
-    .map(({ currency, values }) => formatMoney(values.reduce((total, value) => total + value, 0), currency))
-    .join(" · ");
+  if (groups.size === 0) return missingValue();
+  return <>{[...groups.values()].map(({ currency, values }, index) => (
+    <span key={`${currency ?? "unknown"}-${index}`}>
+      {index > 0 ? " · " : ""}
+      {formatMoney(values.reduce((total, value) => total + value, 0), currency)}
+    </span>
+  ))}</>;
 }
 
 function formatGroupedRatio(
@@ -176,7 +226,7 @@ function formatGroupedRatio(
   numerator: (metrics: CurrencyMetrics) => number | null,
   denominator: (metrics: CurrencyMetrics) => number | null,
   multiplier = 1,
-): string {
+){
   const groups = new Map<string, { currency: string | null; top: number; bottom: number }>();
   rows.forEach(({ metrics }) => {
     currencyGroups(metrics).forEach((currencyMetrics) => {
@@ -190,36 +240,66 @@ function formatGroupedRatio(
       groups.set(key, group);
     });
   });
-  if (groups.size === 0) return "—";
-  return [...groups.values()].map(({ currency, top, bottom }) => (
-    bottom === 0 ? "—" : formatMoney((top / bottom) * multiplier, currency)
-  )).join(" · ");
+  if (groups.size === 0) return missingValue();
+  return <>{[...groups.values()].map(({ currency, top, bottom }, index) => (
+    <span key={`${currency ?? "unknown"}-${index}`}>
+      {index > 0 ? " · " : ""}
+      {bottom === 0
+        ? <span title="Not available when the denominator is zero">—</span>
+        : formatMoney((top / bottom) * multiplier, currency)}
+    </span>
+  ))}</>;
 }
 
-function formatMetricMoney(metrics: Metrics, key: "spend" | "cpc" | "cpm" | "costPerResult"): string {
+function formatMetricMoney(metrics: Metrics, key: "spend" | "cpc" | "cpm" | "costPerResult") {
   const groups = currencyGroups(metrics).map((group) => {
     let value: number | null;
     if (key === "spend") {
       value = group.spend;
     } else if (key === "cpc") {
-      value = group.spend !== null && group.clicks !== null && group.clicks !== 0 ? group.spend / group.clicks : null;
+      value = group.cpc ?? (group.spend !== null && group.clicks !== null && group.clicks !== 0 ? group.spend / group.clicks : null);
     } else if (key === "cpm") {
-      value = group.spend !== null && group.impressions !== null && group.impressions !== 0
+      value = group.cpm ?? (group.spend !== null && group.impressions !== null && group.impressions !== 0
         ? (group.spend / group.impressions) * 1000
-        : null;
+        : null);
     } else {
       const results = group.messages === null && group.purchases === null ? null : (group.messages ?? 0) + (group.purchases ?? 0);
-      value = group.spend !== null && results !== null && results > 0 ? group.spend / results : null;
+      value = group.costPerResult ?? (group.spend !== null && results !== null && results > 0 ? group.spend / results : null);
     }
-    return value === null ? null : formatMoney(value, group.currency);
-  }).filter((value): value is string => value !== null);
-  return groups.length ? [...new Set(groups)].join(" · ") : "—";
+    return value === null ? null : { value, currency: group.currency };
+  }).filter((value): value is { value: number; currency: string | null } => value !== null);
+  if (!groups.length) return missingValue();
+  const unique = [...new Map(groups.map((group) => [
+    `${group.value}:${group.currency ?? ""}`,
+    group,
+  ])).values()];
+  return <>{unique.map((group, index) => (
+    <span key={`${group.value}-${group.currency ?? "unknown"}-${index}`}>
+      {index > 0 ? " · " : ""}
+      {formatMoney(group.value, group.currency)}
+    </span>
+  ))}</>;
 }
 
 function recordId(row: MetaRecord): string {
-  const keys = ["business_id", "ad_account_id", "campaign_id", "adset_id", "ad_id", "entity_id"];
+  const keys = ["entity_id", "ad_id", "adset_id", "campaign_id", "ad_account_id", "business_id"];
   const key = keys.find((candidate) => row[candidate] !== null && row[candidate] !== undefined);
   return key ? displayValue(row[key]) : "Record";
+}
+
+function recordIdForLevel(row: MetaRecord, level: HierarchyLevel): string {
+  const keys: Partial<Record<HierarchyLevel, string>> = {
+    businesses: "business_id",
+    accounts: "ad_account_id",
+    campaigns: "campaign_id",
+    adsets: "adset_id",
+    ads: "ad_id",
+  };
+  const key = keys[level];
+  if (key && row[key] !== null && row[key] !== undefined) {
+    return displayValue(row[key]);
+  }
+  return recordId(row);
 }
 
 function recordName(row: MetaRecord): string {
@@ -290,6 +370,10 @@ function metricsFor(row: MetaRecord, level: HierarchyLevel, all: MetaPerformance
     messages: sum(group, "messaging_conversations_started"),
     purchases: sum(group, "purchases"),
     leads: sum(group, "leads"),
+    ctr: group.length === 1 ? numericValue(group[0].ctr) : null,
+    cpc: group.length === 1 ? numericValue(group[0].cpc) : null,
+    cpm: group.length === 1 ? numericValue(group[0].cpm) : null,
+    costPerResult: group.length === 1 ? numericValue(group[0].cost_per_result) : null,
   }));
   return {
     currency: fallbackCurrency ?? rows.find((item) => item.currency)?.currency ?? null,
@@ -303,11 +387,35 @@ function metricsFor(row: MetaRecord, level: HierarchyLevel, all: MetaPerformance
     purchases,
     leads: sum(rows, "leads"),
     frequency: reach !== null && reach !== 0 && impressions !== null ? impressions / reach : null,
-    ctr: impressions !== null && impressions !== 0 && clicks !== null ? (clicks / impressions) * 100 : null,
-    cpc: clicks !== null && clicks !== 0 && spend !== null ? spend / clicks : null,
-    cpm: impressions !== null && impressions !== 0 && spend !== null ? (spend / impressions) * 1000 : null,
-    costPerResult: results > 0 && spend !== null ? spend / results : null,
+    ctr: rows.length === 1 && numericValue(rows[0].ctr) !== null
+      ? numericValue(rows[0].ctr)
+      : impressions !== null && impressions !== 0 && clicks !== null ? (clicks / impressions) * 100 : null,
+    cpc: rows.length === 1 && numericValue(rows[0].cpc) !== null
+      ? numericValue(rows[0].cpc)
+      : clicks !== null && clicks !== 0 && spend !== null ? spend / clicks : null,
+    cpm: rows.length === 1 && numericValue(rows[0].cpm) !== null
+      ? numericValue(rows[0].cpm)
+      : impressions !== null && impressions !== 0 && spend !== null ? (spend / impressions) * 1000 : null,
+    costPerResult: rows.length === 1 && numericValue(rows[0].cost_per_result) !== null
+      ? numericValue(rows[0].cost_per_result)
+      : results > 0 && spend !== null ? spend / results : null,
   };
+}
+
+function getVerdict(metrics: Metrics, target: number | null): Verdict {
+  if (metrics.spend === null && metrics.impressions === null
+    && metrics.clicks === null && metrics.messages === null && metrics.purchases === null) {
+    return "No Data";
+  }
+  const results = (metrics.messages ?? 0) + (metrics.purchases ?? 0);
+  if (results > 0 && target !== null && metrics.costPerResult !== null
+    && metrics.costPerResult <= target) return "Scale";
+  if (results > 0 && target !== null && metrics.costPerResult !== null
+    && metrics.costPerResult <= target * 1.25) return "Watch";
+  if ((metrics.spend !== null && metrics.spend > 0 && results === 0)
+    || (target !== null && metrics.costPerResult !== null
+      && metrics.costPerResult > target * 1.25)) return "Stop / Fix";
+  return "Watch";
 }
 
 function getHealth(metrics: Metrics, status: string): DisplayRow["health"] {
@@ -363,58 +471,153 @@ function ErrorMessage({ children }: { children: string }) {
 }
 
 export function MetaHierarchyFeature() {
-  const [environmentDraft, setEnvironmentDraft] = useState<MetaEnvironment>("demo");
-  const [environment, setEnvironment] = useState<MetaEnvironment>("demo");
+  const environment: MetaEnvironment = "production";
+  const [extractRunId, setExtractRunId] = useState(() => (
+    typeof window === "undefined"
+      ? "latest"
+      : new URLSearchParams(window.location.search).get("extract_run_id") || "latest"
+  ));
+  const [extractRuns, setExtractRuns] = useState<MetaExtractRun[]>([]);
+  const initialRunId = useRef(extractRunId);
+  const [targetCpr, setTargetCpr] = useState(() => (
+    typeof window === "undefined" ? "" : window.localStorage.getItem(TARGET_CPR_KEY) ?? ""
+  ));
+  const [timeWindow, setTimeWindow] = useState("7D");
+  const [customOpen, setCustomOpen] = useState(false);
+  const [customDateStart, setCustomDateStart] = useState("");
+  const [customDateStop, setCustomDateStop] = useState("");
+  const timeWindowRef = useRef({ value: "7D", dateStart: "", dateStop: "" });
   const [businessDraft, setBusinessDraft] = useState("");
   const [accountDraft, setAccountDraft] = useState("");
   const [searchDraft, setSearchDraft] = useState("");
   const [statusDraft, setStatusDraft] = useState<StatusFilter>("all");
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+  const [resultsDraft, setResultsDraft] = useState<ResultsFilter>("all");
+  const [resultsFilter, setResultsFilter] = useState<ResultsFilter>("all");
+  const [healthDraft, setHealthDraft] = useState<HealthFilter>("all");
+  const [healthFilter, setHealthFilter] = useState<HealthFilter>("all");
   const [filters, setFilters] = useState<MetaHierarchyFilters>({});
   const [level, setLevel] = useState<HierarchyLevel>("businesses");
   const [data, setData] = useState<ExplorerData>(EMPTY_DATA);
   const [loading, setLoading] = useState(true);
-  const [busyAction, setBusyAction] = useState("");
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [actionMessage, setActionMessage] = useState("");
   const [selectedRecord, setSelectedRecord] = useState<MetaRecord | null>(null);
+  const [drawerBreakdownGroup, setDrawerBreakdownGroup] = useState<MetaBreakdownGroup>("demographics");
+  const [drawerBreakdownRows, setDrawerBreakdownRows] = useState<MetaBreakdownRow[]>([]);
+  const [drawerBreakdownLoading, setDrawerBreakdownLoading] = useState(false);
+  const [drawerBreakdownError, setDrawerBreakdownError] = useState("");
+  const [nodeDialog, setNodeDialog] = useState<NodeDialogState | null>(null);
+  const [metricsDialog, setMetricsDialog] = useState<DisplayRow | null>(null);
+  const [metricsDraft, setMetricsDraft] = useState<Record<string, string>>({});
+  const [writing, setWriting] = useState(false);
+  const [duplicateLabel, setDuplicateLabel] = useState("");
+  const renameInput = useRef<HTMLInputElement>(null);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [baseRunId, setBaseRunId] = useState("");
+  const [targetRunId, setTargetRunId] = useState("");
+  const [comparison, setComparison] = useState<MetaSnapshotComparison | null>(null);
+  const [comparisonError, setComparisonError] = useState("");
   const requestId = useRef(0);
+  const targetCprValue = targetCpr.trim() && Number.isFinite(Number(targetCpr)) && Number(targetCpr) >= 0
+    ? Number(targetCpr)
+    : null;
 
-  const loadData = useCallback(async (nextEnvironment: MetaEnvironment, nextFilters: MetaHierarchyFilters) => {
+  useEffect(() => {
+    if (!targetCpr.trim() || !Number.isFinite(Number(targetCpr)) || Number(targetCpr) < 0) {
+      window.localStorage.removeItem(TARGET_CPR_KEY);
+      return;
+    }
+    window.localStorage.setItem(TARGET_CPR_KEY, String(Number(targetCpr)));
+  }, [targetCpr]);
+
+  const loadData = useCallback(async (
+    nextEnvironment: MetaEnvironment,
+    nextFilters: MetaHierarchyFilters,
+    nextRunId: string,
+  ) => {
     const currentRequest = ++requestId.current;
     setLoading(true);
     setError("");
+    const runQuery = nextRunId === "latest" ? undefined : nextRunId;
     const results = await Promise.allSettled([
       metaHierarchyApi.businesses(nextEnvironment),
       metaHierarchyApi.adAccounts(nextEnvironment, nextFilters.business_id),
       metaHierarchyApi.campaigns(nextEnvironment, nextFilters),
       metaHierarchyApi.adsets(nextEnvironment, nextFilters),
       metaHierarchyApi.ads(nextEnvironment, nextFilters),
-      metaHierarchyApi.performance(nextEnvironment, nextFilters, "account"),
-      metaHierarchyApi.performance(nextEnvironment, nextFilters, "campaign"),
-      metaHierarchyApi.performance(nextEnvironment, nextFilters, "adset"),
-      metaHierarchyApi.performance(nextEnvironment, nextFilters, "ad"),
-      metaHierarchyApi.diagnostics(nextEnvironment),
+      metaHierarchyApi.performance(
+        nextEnvironment, nextFilters, "account", runQuery,
+        timeWindowRef.current.value === "Custom" ? undefined : timeWindowRef.current.value,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStart : undefined,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStop : undefined,
+      ),
+      metaHierarchyApi.performance(
+        nextEnvironment, nextFilters, "campaign", runQuery,
+        timeWindowRef.current.value === "Custom" ? undefined : timeWindowRef.current.value,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStart : undefined,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStop : undefined,
+      ),
+      metaHierarchyApi.performance(
+        nextEnvironment, nextFilters, "adset", runQuery,
+        timeWindowRef.current.value === "Custom" ? undefined : timeWindowRef.current.value,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStart : undefined,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStop : undefined,
+      ),
+      metaHierarchyApi.performance(
+        nextEnvironment, nextFilters, "ad", runQuery,
+        timeWindowRef.current.value === "Custom" ? undefined : timeWindowRef.current.value,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStart : undefined,
+        timeWindowRef.current.value === "Custom" ? timeWindowRef.current.dateStop : undefined,
+      ),
+      metaHierarchyApi.diagnostics(nextEnvironment, runQuery),
+      metaHierarchyApi.tree({
+        environment: nextEnvironment,
+        business_id: nextFilters.business_id,
+        ad_account_id: nextFilters.ad_account_id,
+        extract_run_id: runQuery,
+      }),
+      metaHierarchyApi.pages(nextEnvironment, nextFilters.business_id),
     ]);
     if (currentRequest !== requestId.current) return;
 
     const failures: string[] = [];
     results.forEach((result, index) => {
       if (result.status === "rejected") {
-        failures.push(`${["businesses", "ad accounts", "campaigns", "ad sets", "ads", "account metrics", "campaign metrics", "ad set metrics", "ad metrics", "diagnostics"][index]}: ${result.reason instanceof Error ? result.reason.message : "The request failed."}`);
+        failures.push(`${["businesses", "ad accounts", "campaigns", "ad sets", "ads", "account metrics", "campaign metrics", "ad set metrics", "ad metrics", "diagnostics", "snapshot hierarchy", "pages"][index]}: ${result.reason instanceof Error ? result.reason.message : "The request failed."}`);
       }
     });
     const valueAt = <T,>(index: number, fallback: T): T => {
       const result = results[index];
       return result.status === "fulfilled" ? result.value as T : fallback;
     };
+    const snapshotTree = valueAt<MetaTreeResponse | null>(10, null);
+    const snapshotBusinesses = snapshotTree?.businesses ?? [];
+    const snapshotAccounts = snapshotBusinesses.flatMap((business) => business.ad_accounts ?? []);
+    const snapshotCampaigns = snapshotAccounts
+      .flatMap((account) => account.campaigns ?? [])
+      .filter((campaign) =>
+        (!nextFilters.ad_account_id || campaign.ad_account_id === nextFilters.ad_account_id)
+        && (!nextFilters.business_id || campaign.business_id === nextFilters.business_id));
+    const snapshotAdsets = snapshotCampaigns
+      .flatMap((campaign) => campaign.adsets ?? [])
+      .filter((adset) =>
+        (!nextFilters.ad_account_id || adset.ad_account_id === nextFilters.ad_account_id)
+        && (!nextFilters.campaign_id || adset.campaign_id === nextFilters.campaign_id));
+    const snapshotAds = snapshotAdsets
+      .flatMap((adset) => adset.ads ?? [])
+      .filter((ad) =>
+        (!nextFilters.ad_account_id || ad.ad_account_id === nextFilters.ad_account_id)
+        && (!nextFilters.campaign_id || ad.campaign_id === nextFilters.campaign_id)
+        && (!nextFilters.adset_id || ad.adset_id === nextFilters.adset_id));
     setData({
-      businesses: valueAt(0, []),
-      adAccounts: valueAt(1, []),
-      campaigns: valueAt(2, []),
-      adsets: valueAt(3, []),
-      ads: valueAt(4, []),
+      businesses: snapshotTree ? snapshotBusinesses : valueAt(0, []),
+      adAccounts: snapshotTree ? snapshotAccounts : valueAt(1, []),
+      campaigns: snapshotTree ? snapshotCampaigns : valueAt(2, []),
+      adsets: snapshotTree ? snapshotAdsets : valueAt(3, []),
+      ads: snapshotTree ? snapshotAds : valueAt(4, []),
+      pages: snapshotTree ? snapshotTree.pages ?? [] : valueAt(11, []),
       performance: [
         ...valueAt(5, []),
         ...valueAt(6, []),
@@ -428,7 +631,10 @@ export function MetaHierarchyFeature() {
   }, []);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => void loadData("demo", {}), 0);
+    metaHierarchyApi.extractRuns().then(setExtractRuns).catch((loadError: unknown) => {
+      setError(loadError instanceof Error ? loadError.message : "Extract runs could not be loaded.");
+    });
+    const timer = window.setTimeout(() => void loadData("production", {}, initialRunId.current), 0);
     return () => window.clearTimeout(timer);
   }, [loadData]);
 
@@ -441,51 +647,92 @@ export function MetaHierarchyFeature() {
     switch (level) {
       case "businesses": return data.businesses;
       case "accounts": return data.adAccounts.filter((row) => !filters.business_id || row.business_id === filters.business_id);
-      case "campaigns": return data.campaigns;
-      case "adsets": return data.adsets;
-      case "ads": return data.ads;
+      case "campaigns": return data.campaigns.filter((row) =>
+        (!filters.business_id || row.business_id === filters.business_id)
+        && (!filters.ad_account_id || row.ad_account_id === filters.ad_account_id));
+      case "adsets": return data.adsets.filter((row) =>
+        (!filters.business_id || row.business_id === filters.business_id)
+        && (!filters.ad_account_id || row.ad_account_id === filters.ad_account_id)
+        && (!filters.campaign_id || row.campaign_id === filters.campaign_id));
+      case "ads": return data.ads.filter((row) =>
+        (!filters.business_id || row.business_id === filters.business_id)
+        && (!filters.ad_account_id || row.ad_account_id === filters.ad_account_id)
+        && (!filters.campaign_id || row.campaign_id === filters.campaign_id)
+        && (!filters.adset_id || row.adset_id === filters.adset_id));
       case "diagnostics": return [];
     }
-  }, [data, filters.business_id, level]);
+  }, [data, filters, level]);
 
   const displayRows = useMemo(() => levelEntities.map((entity) => {
     const metrics = metricsFor(entity, level, data.performance);
     const status = statusValue(entity);
-    return { entity, metrics, status, health: getHealth(metrics, status) };
+    const health = getHealth(metrics, status);
+    return { entity, metrics, status, health, verdict: getVerdict(metrics, targetCprValue) };
   }).filter((row) => matchesStatus(row, statusFilter))
+    .filter(({ metrics }) => {
+      if (resultsFilter === "all") return true;
+      const results = (metrics.messages ?? 0) + (metrics.purchases ?? 0);
+      return resultsFilter === "has_results" ? results > 0 : results <= 0;
+    })
+    .filter(({ health }) => healthFilter === "all" || health === "watch" || health === "waste")
     .filter(({ entity }) => !search || Object.values(entity).some((value) => displayValue(value).toLowerCase().includes(search.toLowerCase()))),
-  [data.performance, level, levelEntities, search, statusFilter]);
+  [data.performance, healthFilter, level, levelEntities, resultsFilter, search, statusFilter, targetCprValue]);
 
-  const totalReach = nonAdditiveTotal(displayRows.map(({ metrics }) => metrics.reach));
-  const totalImpressions = sumValues(displayRows.map(({ metrics }) => metrics.impressions));
-  const totalClicks = sumValues(displayRows.map(({ metrics }) => metrics.clicks));
   const totalMessages = sumValues(displayRows.map(({ metrics }) => metrics.messages));
   const totalPurchases = sumValues(displayRows.map(({ metrics }) => metrics.purchases));
   const totalSpend = formatMultiCurrency(displayRows, (metrics) => metrics.spend);
-  const totalCpm = formatGroupedRatio(displayRows, (metrics) => metrics.spend, (metrics) => metrics.impressions, 1000);
-  const totalCpc = formatGroupedRatio(displayRows, (metrics) => metrics.spend, (metrics) => metrics.clicks);
   const totalCostPerResult = formatGroupedRatio(
     displayRows,
     (metrics) => metrics.spend,
     (metrics) => metrics.messages === null && metrics.purchases === null ? null : (metrics.messages ?? 0) + (metrics.purchases ?? 0),
   );
-  const frequency = totalReach !== null && totalReach !== 0 && totalImpressions !== null ? totalImpressions / totalReach : null;
-  const ctr = totalImpressions !== null && totalImpressions !== 0 && totalClicks !== null ? (totalClicks / totalImpressions) * 100 : null;
   const funnelResultCount = totalMessages === null && totalPurchases === null ? null : (totalMessages ?? 0) + (totalPurchases ?? 0);
-  const resultTone = funnelResultCount === 0 && displayRows.some(({ metrics }) => metrics.spend !== null && metrics.spend > 0) ? "bad" : "results";
+  const resultTone = funnelResultCount !== null && funnelResultCount > 0
+    ? "good"
+    : displayRows.some(({ metrics }) => metrics.spend !== null && metrics.spend > 0)
+      ? "bad"
+      : "neutral";
+  const selectedLevelHasPerformance = levelEntities.some(
+    (entity) => rowPerformance(entity, level, data.performance).length > 0,
+  );
 
   async function applyFilters() {
     const nextFilters: MetaHierarchyFilters = {};
     if (businessDraft) nextFilters.business_id = businessDraft;
     if (accountDraft) nextFilters.ad_account_id = accountDraft;
     const nextLevel: HierarchyLevel = accountDraft ? "campaigns" : businessDraft ? "accounts" : "businesses";
-    setEnvironment(environmentDraft);
     setFilters(nextFilters);
     setLevel(nextLevel);
     setSearch(searchDraft.trim());
     setStatusFilter(statusDraft);
-    setNotice("");
-    await loadData(environmentDraft, nextFilters);
+    setResultsFilter(resultsDraft);
+    setHealthFilter(healthDraft);
+    await loadData(environment, nextFilters, extractRunId);
+  }
+
+  function chooseTimeWindow(windowValue: string) {
+    setTimeWindow(windowValue);
+    timeWindowRef.current.value = windowValue;
+    if (windowValue === "Custom") {
+      setCustomOpen((open) => !open);
+      return;
+    }
+    setCustomOpen(false);
+    void loadData(environment, filters, extractRunId);
+  }
+
+  function applyCustomWindow() {
+    if (!customDateStart || !customDateStop || customDateStart > customDateStop) {
+      setError("Choose a valid custom date range.");
+      return;
+    }
+    setError("");
+    timeWindowRef.current = {
+      value: "Custom",
+      dateStart: customDateStart,
+      dateStop: customDateStop,
+    };
+    void loadData(environment, filters, extractRunId);
   }
 
   async function resetFilters() {
@@ -495,10 +742,13 @@ export function MetaHierarchyFeature() {
     setSearch("");
     setStatusDraft("all");
     setStatusFilter("all");
+    setResultsDraft("all");
+    setResultsFilter("all");
+    setHealthDraft("all");
+    setHealthFilter("all");
     setFilters({});
     setLevel("businesses");
-    setNotice("");
-    await loadData(environment, {});
+    await loadData(environment, {}, extractRunId);
   }
 
   async function navigateTo(nextLevel: HierarchyLevel) {
@@ -516,7 +766,7 @@ export function MetaHierarchyFeature() {
     setBusinessDraft(nextFilters.business_id ?? "");
     setAccountDraft(nextFilters.ad_account_id ?? "");
     setLevel(nextLevel);
-    await loadData(environment, nextFilters);
+    await loadData(environment, nextFilters, extractRunId);
   }
 
   async function drillDown(row: MetaRecord) {
@@ -540,31 +790,14 @@ export function MetaHierarchyFeature() {
     setLevel(nextLevel);
     setBusinessDraft(nextFilters.business_id ?? "");
     setAccountDraft(nextFilters.ad_account_id ?? "");
-    await loadData(environment, nextFilters);
-  }
-
-  async function runDemoAction(action: "seed" | "reset") {
-    setBusyAction(action);
-    setError("");
-    setNotice("");
-    try {
-      if (action === "seed") {
-        const result = await metaHierarchyApi.seedDemo();
-        setNotice(`Demo data seeded: ${Object.entries(result.counts).map(([key, count]) => `${key} ${count}`).join(", ")}.`);
-      } else {
-        const result = await metaHierarchyApi.resetDemo();
-        setNotice(`Demo data reset. ${result.deleted_rows} stored rows removed.`);
-      }
-      await loadData(environment, filters);
-    } catch (actionError) {
-      setError(actionError instanceof Error ? actionError.message : "The action failed.");
-    } finally {
-      setBusyAction("");
-    }
+    await loadData(environment, nextFilters, extractRunId);
   }
 
   function showDetails(row: DisplayRow) {
     const performance = rowPerformance(row.entity, level, data.performance);
+    const entityLevel = levelOf(level);
+    const entityIdKey = level === "campaigns" ? "campaign_id"
+      : level === "adsets" ? "adset_id" : level === "ads" ? "ad_id" : "entity_id";
     const extractedActions = {
       messaging_conversations_started: row.metrics.messages,
       purchases: row.metrics.purchases,
@@ -573,11 +806,94 @@ export function MetaHierarchyFeature() {
     };
     setSelectedRecord({
       ...row.entity,
+      _meta_entity_level: entityLevel,
+      _meta_entity_id: row.entity[entityIdKey] ?? null,
       performance_metrics: row.metrics,
       performance_records: performance,
       extracted_actions: extractedActions,
       raw_json: row.entity.raw_json ?? performance.find((item) => item.raw_json !== undefined)?.raw_json ?? null,
     });
+  }
+
+  useEffect(() => {
+    const entityLevel = selectedRecord?._meta_entity_level as MetaEntityLevel | null | undefined;
+    const entityId = selectedRecord?._meta_entity_id;
+    let active = true;
+    const timer = window.setTimeout(() => {
+      if (!selectedRecord || !entityLevel || entityId === null || entityId === undefined) {
+        setDrawerBreakdownRows([]);
+        setDrawerBreakdownError("");
+        setDrawerBreakdownLoading(false);
+        return;
+      }
+      setDrawerBreakdownLoading(true);
+      setDrawerBreakdownError("");
+      metaHierarchyApi.analyticsBreakdowns({
+        environment,
+        breakdown_group: drawerBreakdownGroup,
+        entity_level: entityLevel,
+        entity_id: String(entityId),
+        ad_account_id: typeof selectedRecord.ad_account_id === "string"
+          ? selectedRecord.ad_account_id
+          : undefined,
+        extract_run_id: extractRunId === "latest" ? undefined : extractRunId,
+        time_window: timeWindowRef.current.value,
+        date_start: timeWindowRef.current.value === "Custom"
+          ? timeWindowRef.current.dateStart : undefined,
+        date_stop: timeWindowRef.current.value === "Custom"
+          ? timeWindowRef.current.dateStop : undefined,
+      }).then((rows) => {
+        if (active) setDrawerBreakdownRows(rows);
+      }).catch((loadError: unknown) => {
+        if (active) setDrawerBreakdownError(
+          loadError instanceof Error ? loadError.message : "Entity breakdowns could not be loaded.",
+        );
+      }).finally(() => {
+        if (active) setDrawerBreakdownLoading(false);
+      });
+    }, 0);
+    return () => { active = false; window.clearTimeout(timer); };
+  }, [drawerBreakdownGroup, environment, extractRunId, selectedRecord, timeWindow]);
+
+  async function extractEntityBreakdowns() {
+    if (!selectedRecord) return;
+    const entityLevel = selectedRecord._meta_entity_level as MetaEntityLevel | null | undefined;
+    const entityId = selectedRecord._meta_entity_id;
+    if (!entityLevel || entityId === null || entityId === undefined) return;
+    setWriting(true);
+    setDrawerBreakdownError("");
+    try {
+      const response = await metaHierarchyApi.extractBreakdowns({
+        environment,
+        ad_account_id: typeof selectedRecord.ad_account_id === "string"
+          ? selectedRecord.ad_account_id : undefined,
+        entity_level: entityLevel,
+        entity_id: String(entityId),
+        breakdown_groups: [drawerBreakdownGroup],
+        date_preset: "last_30d",
+      });
+      if (response.extract_run_id) {
+        setExtractRunId(response.extract_run_id);
+        setExtractRuns(await metaHierarchyApi.extractRuns(environment));
+        const url = new URL(window.location.href);
+        url.searchParams.set("extract_run_id", response.extract_run_id);
+        window.history.replaceState(null, "", url);
+        await loadData(environment, filters, response.extract_run_id);
+      }
+      const returned = response.counts.meta_returned ?? 0;
+      const saved = response.counts.breakdowns_saved ?? response.counts.breakdowns ?? 0;
+      const firstError = response.errors?.[0];
+      setActionMessage(
+        response.status === "ok"
+          ? `Breakdown extraction complete: Meta returned ${returned} rows; ${saved} rows were saved to MySQL.`
+          : `Breakdown extraction ${response.status}: Meta returned ${returned} rows; ${saved} rows were saved to MySQL.${firstError ? ` ${firstError.code}: ${firstError.message}` : ""}`,
+      );
+    } catch (extractError) {
+      setDrawerBreakdownError(extractError instanceof Error
+        ? extractError.message : "Entity breakdown extraction failed.");
+    } finally {
+      setWriting(false);
+    }
   }
 
   const businessName = data.businesses.find((row) => row.business_id === filters.business_id)?.name;
@@ -591,6 +907,256 @@ export function MetaHierarchyFeature() {
     { key: "adset_id", name: adsetName, nextLevel: "ads" as const },
   ].filter((item): item is typeof item & { name: string } => typeof item.name === "string");
   const diagnostics = data.diagnostics;
+  const inspectedMetrics = selectedRecord?.performance_metrics as Metrics | undefined;
+  const selectedRun = extractRunId === "all"
+    ? undefined
+    : extractRuns.find((run) => run.id === extractRunId)
+      ?? (extractRunId === "latest" ? extractRuns[0] : undefined);
+  const selectedSnapshotId = selectedRun?.id;
+
+  function nodeTypeFor(currentLevel: HierarchyLevel): MetaCrudNodeType | null {
+    if (currentLevel === "businesses") return "business";
+    if (currentLevel === "accounts") return "ad_account";
+    if (currentLevel === "campaigns") return "campaign";
+    if (currentLevel === "adsets") return "adset";
+    if (currentLevel === "ads") return "ad";
+    return null;
+  }
+
+  function parentFor(currentLevel: HierarchyLevel): string {
+    if (currentLevel === "accounts") return filters.business_id ?? "";
+    if (currentLevel === "campaigns") return filters.ad_account_id ?? "";
+    if (currentLevel === "adsets") return filters.campaign_id ?? "";
+    if (currentLevel === "ads") return filters.adset_id ?? "";
+    return "";
+  }
+
+  function openNodeDialog(mode: NodeDialogState["mode"], record: MetaRecord | null = null) {
+    const nodeType = nodeTypeFor(level);
+    if (!nodeType) return;
+    setNodeDialog({
+      mode,
+      nodeType,
+      record,
+      fields: {
+        name: mode === "edit" && record ? recordName(record) : "",
+        status: mode === "edit" && record
+          ? String(record.status ?? record.account_status ?? "")
+          : null,
+        currency: mode === "edit" && record && typeof record.currency === "string"
+          ? record.currency
+          : undefined,
+        parent_id: mode === "add" && nodeType !== "business" ? parentFor(level) : undefined,
+      },
+    });
+  }
+
+  async function saveNode() {
+    if (!nodeDialog) return;
+    setWriting(true);
+    setError("");
+    try {
+      const { mode, nodeType, record, fields } = nodeDialog;
+      if (mode === "add") {
+        await metaHierarchyApi.createLocalNode(nodeType, {
+          ...fields,
+          environment,
+        });
+      } else {
+        await metaHierarchyApi.updateLocalNode(
+          nodeType,
+          recordId(record ?? {}),
+          environment,
+          fields,
+        );
+      }
+      setNodeDialog(null);
+      setExtractRunId("all");
+      const url = new URL(window.location.href);
+      url.searchParams.set("extract_run_id", "all");
+      window.history.replaceState(null, "", url);
+      await loadData(environment, filters, "all");
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The local record could not be saved.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function duplicateNode(row: MetaRecord) {
+    const nodeType = nodeTypeFor(level);
+    if (!nodeType) return;
+    setWriting(true);
+    setError("");
+    try {
+      await metaHierarchyApi.duplicateLocalNode(
+        nodeType,
+        recordId(row),
+        environment,
+        true,
+      );
+      setExtractRunId("all");
+      const url = new URL(window.location.href);
+      url.searchParams.set("extract_run_id", "all");
+      window.history.replaceState(null, "", url);
+      await loadData(environment, filters, "all");
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The local copy could not be created.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function deleteNode(row: MetaRecord) {
+    const nodeType = nodeTypeFor(level);
+    if (!nodeType || !window.confirm(`Delete ${recordName(row)} and its stored children from this MySQL workspace?`)) return;
+    setWriting(true);
+    setError("");
+    try {
+      await metaHierarchyApi.deleteLocalNode(nodeType, recordIdForLevel(row, level), environment);
+      setExtractRunId("all");
+      const url = new URL(window.location.href);
+      url.searchParams.set("extract_run_id", "all");
+      window.history.replaceState(null, "", url);
+      await loadData(environment, filters, "all");
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The local record could not be deleted.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  function startMetricsEdit(row: DisplayRow) {
+    setMetricsDraft({
+      spend: row.metrics.spend?.toString() ?? "",
+      impressions: row.metrics.impressions?.toString() ?? "",
+      reach: row.metrics.reach?.toString() ?? "",
+      clicks: row.metrics.clicks?.toString() ?? "",
+      ctr: row.metrics.ctr?.toString() ?? "",
+      cpc: row.metrics.cpc?.toString() ?? "",
+      cpm: row.metrics.cpm?.toString() ?? "",
+      messaging_conversations: row.metrics.messages?.toString() ?? "",
+      purchases: row.metrics.purchases?.toString() ?? "",
+      cost_per_result: row.metrics.costPerResult?.toString() ?? "",
+    });
+    setMetricsDialog(row);
+  }
+
+  async function saveMetrics() {
+    if (!metricsDialog || !selectedSnapshotId) return;
+    setWriting(true);
+    setError("");
+    try {
+      const entityLevel = levelOf(level);
+      if (!entityLevel) return;
+      const idKey = level === "campaigns" ? "campaign_id"
+        : level === "adsets" ? "adset_id" : "ad_id";
+      const entityId = String(metricsDialog.entity[idKey] ?? recordId(metricsDialog.entity));
+      await metaHierarchyApi.updateMetrics(entityLevel, entityId, {
+        extract_run_id: selectedSnapshotId,
+        ...Object.fromEntries(
+          Object.entries(metricsDraft).map(([field, value]) => [field, value.trim() || null]),
+        ),
+      });
+      setMetricsDialog(null);
+      await loadData(environment, filters, extractRunId);
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "Metrics could not be saved.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function duplicateSnapshot() {
+    if (!selectedSnapshotId) {
+      setActionMessage("No real snapshot is available to duplicate.");
+      setError("No snapshot exists. Extract data first.");
+      return;
+    }
+    setWriting(true);
+    setError("");
+    try {
+      const result = await metaHierarchyApi.duplicateExtractRun(
+        selectedSnapshotId,
+        duplicateLabel.trim() || undefined,
+      );
+      const runs = await metaHierarchyApi.extractRuns(environment);
+      setExtractRuns(runs);
+      setExtractRunId(result.extract_run_id);
+      setDuplicateLabel("");
+      const url = new URL(window.location.href);
+      url.searchParams.set("extract_run_id", result.extract_run_id);
+      window.history.replaceState(null, "", url);
+      await loadData(environment, filters, result.extract_run_id);
+      setActionMessage(`Snapshot duplicated successfully as "${result.label}".`);
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The snapshot copy could not be created.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function renameSnapshot() {
+    const label = renameInput.current?.value.trim();
+    if (!selectedSnapshotId) {
+      setActionMessage("No real snapshot is available to rename.");
+      setError("Rename disabled: no snapshot exists.");
+      return;
+    }
+    if (!label) {
+      setActionMessage("Enter a snapshot name before renaming.");
+      setError("Snapshot name is required.");
+      return;
+    }
+    setWriting(true);
+    setError("");
+    try {
+      await metaHierarchyApi.renameExtractRun(selectedSnapshotId, label);
+      setExtractRuns(await metaHierarchyApi.extractRuns(environment));
+      setActionMessage(`Snapshot renamed successfully to "${label}".`);
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The snapshot could not be renamed.");
+    } finally {
+      setWriting(false);
+    }
+  }
+
+  async function compareSnapshots() {
+    if (!baseRunId || !targetRunId || baseRunId === targetRunId) {
+      setComparisonError("Choose two different snapshots.");
+      return;
+    }
+    setComparisonError("");
+    try {
+      setComparison(await metaHierarchyApi.compareExtractRuns(baseRunId, targetRunId));
+      setActionMessage("Snapshot comparison completed.");
+    } catch (compareError) {
+      setComparisonError(compareError instanceof Error ? compareError.message : "Snapshots could not be compared.");
+      setComparison(null);
+    }
+  }
+
+  async function deleteSnapshot() {
+    if (!selectedSnapshotId || !selectedRun?.is_local_copy
+      || !window.confirm("Delete this Local Copy snapshot? The original snapshot will remain unchanged.")) return;
+    setWriting(true);
+    setError("");
+    try {
+      await metaHierarchyApi.deleteExtractRun(selectedSnapshotId);
+      const runs = await metaHierarchyApi.extractRuns(environment);
+      setExtractRuns(runs);
+      setExtractRunId("latest");
+      const url = new URL(window.location.href);
+      url.searchParams.delete("extract_run_id");
+      window.history.replaceState(null, "", url);
+      await loadData(environment, filters, "latest");
+      setActionMessage("Local Copy snapshot deleted successfully.");
+    } catch (writeError) {
+      setError(writeError instanceof Error ? writeError.message : "The Local Copy could not be deleted.");
+    } finally {
+      setWriting(false);
+    }
+  }
 
   return (
     <div className={styles.feature}>
@@ -599,13 +1165,69 @@ export function MetaHierarchyFeature() {
       <DataCard title="Smart filters" description="Choose what to review, then apply your filters.">
         <div className={styles.filterBar}>
           <label className={styles.filterField}>
-            <span>Environment</span>
-            <select value={environmentDraft} onChange={(event) => setEnvironmentDraft(event.target.value as MetaEnvironment)}>
-              <option value="demo">Demo</option>
-              <option value="production">Production</option>
-              <option value="sandbox">Sandbox</option>
+            <span>Snapshot / Extract Run</span>
+            <select value={extractRunId} onChange={(event) => {
+              const nextRunId = event.target.value;
+              setExtractRunId(nextRunId);
+              const url = new URL(window.location.href);
+              if (nextRunId === "latest") url.searchParams.delete("extract_run_id");
+              else url.searchParams.set("extract_run_id", nextRunId);
+              window.history.replaceState(null, "", url);
+              void loadData(environment, filters, nextRunId);
+            }}>
+              <option value="latest">Latest</option>
+              <option value="all">All stored / Legacy</option>
+              {extractRuns.map((run) => <option value={run.id} key={run.id}>{run.label}</option>)}
             </select>
           </label>
+          <div className={styles.snapshotActions}>
+              <label className={styles.filterField}>
+                <span>Duplicate name</span>
+                <input value={duplicateLabel} onChange={(event) => setDuplicateLabel(event.target.value)} placeholder="Auto-name copy" />
+              </label>
+              <button className={styles.secondaryButton} type="button" disabled={!selectedSnapshotId || writing} onClick={() => void duplicateSnapshot()}>Duplicate</button>
+              <label className={styles.filterField}>
+                <span>Rename snapshot</span>
+                <input key={selectedRun?.id ?? "none"} ref={renameInput} defaultValue={selectedRun?.label ?? ""} disabled={!selectedSnapshotId || writing} />
+              </label>
+              <button className={styles.secondaryButton} type="button" disabled={!selectedSnapshotId || writing} onClick={() => void renameSnapshot()}>Rename</button>
+              {selectedRun?.is_local_copy && <button className={styles.iconButton} type="button" aria-label="Delete Local Copy snapshot" title="Delete Local Copy snapshot" disabled={writing} onClick={() => void deleteSnapshot()}><Icon name="trash" /></button>}
+              {selectedRun?.is_local_copy && <span className={styles.localCopyBadge}>Local Copy</span>}
+          </div>
+          <button className={styles.secondaryButton} type="button" onClick={() => {
+            setComparison(null);
+            setComparisonError("");
+            setBaseRunId(extractRuns[0]?.id ?? "");
+            setTargetRunId(extractRuns[1]?.id ?? extractRuns[0]?.id ?? "");
+            setCompareOpen(true);
+          }}>Compare Snapshots</button>
+          <label className={styles.filterField}>
+            <span>Target CPR ($)</span>
+            <input type="number" min="0" step="0.01" value={targetCpr} onChange={(event) => setTargetCpr(event.target.value)} placeholder="Optional" />
+          </label>
+          <div className={styles.timeWindowField}>
+              <span>Time Window</span>
+              <div className={styles.timePills} role="group" aria-label="Time window">
+                {["1H", "1D", "7D", "15D", "20D", "25D", "30D", "Custom"].map((item) => (
+                  <button
+                    type="button"
+                    key={item}
+                    className={styles.timePill}
+                    aria-pressed={timeWindow === item}
+                    onClick={() => chooseTimeWindow(item)}
+                  >{item}</button>
+                ))}
+              </div>
+              {timeWindow === "Custom" && customOpen && <div className={styles.customDates}>
+                <label className={styles.filterField}>From
+                  <input type="date" value={customDateStart} onChange={(event) => setCustomDateStart(event.target.value)} />
+                </label>
+                <label className={styles.filterField}>To
+                  <input type="date" value={customDateStop} onChange={(event) => setCustomDateStop(event.target.value)} />
+                </label>
+                <button className={styles.primaryButton} type="button" onClick={applyCustomWindow} disabled={loading}>Apply custom range</button>
+              </div>}
+          </div>
           <label className={styles.filterField}>
             <span>Business</span>
             <select value={businessDraft} onChange={(event) => {
@@ -629,7 +1251,21 @@ export function MetaHierarchyFeature() {
               <option value="all">All</option>
               <option value="active">Active</option>
               <option value="paused">Paused</option>
-              <option value="attention">Waste / Needs Attention</option>
+            </select>
+          </label>
+          <label className={styles.filterField}>
+            <span>Results</span>
+            <select value={resultsDraft} onChange={(event) => setResultsDraft(event.target.value as ResultsFilter)}>
+              <option value="all">All</option>
+              <option value="has_results">Has Results</option>
+              <option value="no_results">No Results</option>
+            </select>
+          </label>
+          <label className={styles.filterField}>
+            <span>Health</span>
+            <select value={healthDraft} onChange={(event) => setHealthDraft(event.target.value as HealthFilter)}>
+              <option value="all">All</option>
+              <option value="warnings">With Warnings</option>
             </select>
           </label>
           <label className={`${styles.filterField} ${styles.searchField}`}>
@@ -637,60 +1273,27 @@ export function MetaHierarchyFeature() {
             <input value={searchDraft} onChange={(event) => setSearchDraft(event.target.value)} placeholder="Search names or IDs" />
           </label>
           <div className={styles.filterActions}>
-            <button className={styles.primaryButton} type="button" disabled={loading || Boolean(busyAction)} onClick={() => void applyFilters()}>Apply</button>
-            <button className={styles.secondaryButton} type="button" disabled={loading || Boolean(busyAction)} onClick={() => void resetFilters()}>Reset Filters</button>
+            <button className={styles.primaryButton} type="button" disabled={loading} onClick={() => void applyFilters()}>Apply</button>
+            <button className={styles.secondaryButton} type="button" disabled={loading} onClick={() => void resetFilters()}>Reset Filters</button>
           </div>
-          {environment === "demo" && (
-            <div className={styles.demoTools} aria-label="Demo tools">
-              <span>Demo tools</span>
-              <button className={styles.secondaryButton} type="button" disabled={loading || Boolean(busyAction)} onClick={() => void runDemoAction("seed")}>
-                {busyAction === "seed" ? "Seeding…" : "Seed"}
-              </button>
-              <button className={styles.secondaryButton} type="button" disabled={loading || Boolean(busyAction)} onClick={() => void runDemoAction("reset")}>
-                {busyAction === "reset" ? "Resetting…" : "Reset"}
-              </button>
-            </div>
-          )}
         </div>
-        {notice && <p className={styles.notice} role="status">{notice}</p>}
         {error && <ErrorMessage>{error}</ErrorMessage>}
+        {actionMessage && <p className={styles.notice} role="status">{actionMessage}</p>}
+        {timeWindow === "1H" && level !== "diagnostics" && !selectedLevelHasPerformance && <p className={styles.notice} role="status">No hourly rows have been extracted for this level in the selected snapshot yet. Extract the Hourly breakdown to use 1H.</p>}
       </DataCard>
 
-      <section className={styles.kpiGrid} aria-label="Performance summary">
-        <article className={`${styles.kpiCard} ${styles.spendCard}`}>
-          <div className={styles.kpiHeading}><span className={styles.kpiIcon}><Icon name="money-bill-wave" /></span><span>Spend</span></div>
-          <strong className={styles.kpiValue}>{totalSpend}</strong>
-          <span className={styles.kpiArabic}>الإنفاق · Amount Spent</span>
-          <small>CPM <b>{totalCpm}</b></small>
-        </article>
-        <article className={`${styles.kpiCard} ${styles.reachCard}`}>
-          <div className={styles.kpiHeading}><span className={styles.kpiIcon}><Icon name="users" /></span><span>Reach</span></div>
-          <strong className={styles.kpiValue}>{formatNumber(totalReach, true)}</strong>
-          <span className={styles.kpiArabic}>الوصول · Unique People</span>
-          <small>Impressions <b>{formatNumber(totalImpressions, true)}</b><i>·</i> Frequency <b>{formatNumber(frequency)}</b></small>
-        </article>
-        <article className={`${styles.kpiCard} ${styles.clicksCard}`}>
-          <div className={styles.kpiHeading}><span className={styles.kpiIcon}><Icon name="arrow-pointer" /></span><span>Clicks</span></div>
-          <strong className={styles.kpiValue}>{formatNumber(totalClicks, true)}</strong>
-          <span className={styles.kpiArabic}>النقرات · Engagement</span>
-          <small>Link clicks <b>{formatNumber(sumValues(displayRows.map(({ metrics }) => metrics.linkClicks)), true)}</b><i>·</i> CTR <b>{formatPercent(ctr)}</b><i>·</i> CPC <b>{totalCpc}</b></small>
-        </article>
-        <article className={`${styles.kpiCard} ${resultTone === "bad" ? styles.badResultsCard : styles.resultsCard}`}>
-          <div className={styles.kpiHeading}><span className={styles.kpiIcon}><Icon name="bullseye" /></span><span>Results</span></div>
-          <strong className={styles.kpiValue}>{formatNumber(funnelResultCount, true)}</strong>
-          <span className={styles.kpiArabic}>النتائج · Outcomes</span>
-          <small>Messages <b>{formatNumber(totalMessages, true)}</b><i>·</i> Purchases <b>{formatNumber(totalPurchases, true)}</b><i>·</i> Cost / result <b>{totalCostPerResult}</b></small>
-        </article>
-      </section>
-
-      <section className={styles.funnel} aria-label="Performance funnel">
-        <div className={`${styles.funnelStep} ${styles.spendStep}`}><strong>Spend</strong><span>{totalSpend}</span></div>
-        <span className={styles.funnelArrow} aria-hidden="true">→</span>
-        <div className={`${styles.funnelStep} ${styles.reachStep}`}><strong>Reach</strong><span>{formatNumber(totalReach, true)} people</span><small>{totalImpressions !== null && totalImpressions !== 0 && totalReach !== null ? formatPercent((totalReach / totalImpressions) * 100) : "—"} of impressions unique</small></div>
-        <span className={styles.funnelArrow} aria-hidden="true">→</span>
-        <div className={`${styles.funnelStep} ${styles.clickStep}`}><strong>Clicks</strong><span>{formatNumber(totalClicks, true)}</span><small>CTR {formatPercent(ctr)}</small></div>
-        <span className={styles.funnelArrow} aria-hidden="true">→</span>
-        <div className={`${styles.funnelStep} ${styles.resultStep}`}><strong>Results</strong><span>{formatNumber(funnelResultCount, true)}</span><small>Cost / result {totalCostPerResult}</small></div>
+      <section className={styles.summaryStrip} aria-label="Performance summary">
+        <span>Spent <strong>{totalSpend}</strong></span>
+        <span className={styles.summaryArrow} aria-hidden="true">→</span>
+        <span>
+          <strong>{formatNumber(funnelResultCount, true)} Results</strong>
+          <small>{formatNumber(totalMessages, true)} Messages / {formatNumber(totalPurchases, true)} Purchases</small>
+        </span>
+        <span className={styles.summaryArrow} aria-hidden="true">→</span>
+        <span>Cost per Result <strong>{totalCostPerResult}</strong></span>
+        <span className={`${styles.verdict} ${styles[`verdict_${resultTone}`]}`}>
+          {resultTone === "good" ? "Results recorded" : resultTone === "bad" ? "Spend, no results" : "No result data"}
+        </span>
       </section>
 
       <section className={styles.diagnosticsStrip}>
@@ -700,13 +1303,14 @@ export function MetaHierarchyFeature() {
         </div>
         {diagnostics?.alerts.slice(0, 2).map((alert, index) => (
           <button type="button" className={styles.diagnosticItem} key={`${alert.type}-${index}`} onClick={() => setSelectedRecord(alert)}>
-            <span>{displayValue(alert.severity)}</span>{displayValue(alert.message)}
+            <span>{displayValue(alert.severity)}</span>{`${displayValue(alert.name)} · ${displayValue(alert.level)} · ${displayValue(alert.id)}: ${displayValue(alert.message)}`}
           </button>
         ))}
         <button type="button" className={styles.diagnosticLink} onClick={() => setLevel("diagnostics")}>View diagnostics <Icon name="arrow-right" /></button>
       </section>
 
       <DataCard title="Your ad hierarchy" description="Follow the levels from business to individual ads. Performance and health are shown on every row." action={<div className={styles.cardActions}>
+        {(level === "businesses" || level === "accounts") && <button className={styles.secondaryButton} type="button" disabled={writing} onClick={() => openNodeDialog("add")}>Add {level === "businesses" ? "Business" : "Ad Account"}</button>}
         <AskAIButton
           scope="meta_ads"
           title="Campaign Analysis"
@@ -762,16 +1366,39 @@ export function MetaHierarchyFeature() {
         </nav>
 
         {breadcrumb.length > 0 && level !== "diagnostics" && (
-          <div className={styles.breadcrumb}>
-            <span>You are viewing:</span>
-            <button type="button" onClick={() => void navigateTo("businesses")}>Businesses</button>
-            {breadcrumb.map(({ key, name, nextLevel }) => (
-              <span className={styles.breadcrumbPart} key={key}>
-                <Icon name="chevron-right" />
-                <button type="button" onClick={() => void navigateTo(nextLevel)}>{name}</button>
+          <div className={styles.breadcrumb} aria-label="Active hierarchy scope">
+            {filters.business_id && (
+              <span className={styles.scopeChip}>Business: {typeof businessName === "string" ? businessName : String(filters.business_id)}
+                <button type="button" aria-label="Clear business filter" onClick={() => void resetFilters()}>×</button>
               </span>
-            ))}
-            <button className={styles.clearPath} type="button" onClick={() => void resetFilters()}>Clear path</button>
+            )}
+            {filters.ad_account_id && (
+              <span className={styles.scopeChip}>Ad Account: {typeof accountName === "string" ? accountName : String(filters.ad_account_id)}
+                <button type="button" aria-label="Clear ad account filter" onClick={() => {
+                  const next = { ...filters }; delete next.ad_account_id; delete next.campaign_id; delete next.adset_id;
+                  setFilters(next); setAccountDraft(""); setLevel("accounts");
+                  void loadData(environment, next, extractRunId);
+                }}>×</button>
+              </span>
+            )}
+            {filters.campaign_id && (
+              <span className={styles.scopeChip}>Campaign: {typeof campaignName === "string" ? campaignName : String(filters.campaign_id)}
+                <button type="button" aria-label="Clear campaign filter" onClick={() => {
+                  const next = { ...filters }; delete next.campaign_id; delete next.adset_id;
+                  setFilters(next); setLevel("campaigns");
+                  void loadData(environment, next, extractRunId);
+                }}>×</button>
+              </span>
+            )}
+            {filters.adset_id && (
+              <span className={styles.scopeChip}>Ad Set: {typeof adsetName === "string" ? adsetName : String(filters.adset_id)}
+                <button type="button" aria-label="Clear ad set filter" onClick={() => {
+                  const next = { ...filters }; delete next.adset_id;
+                  setFilters(next); setLevel("adsets");
+                  void loadData(environment, next, extractRunId);
+                }}>×</button>
+              </span>
+            )}
           </div>
         )}
 
@@ -780,58 +1407,88 @@ export function MetaHierarchyFeature() {
         {!loading && level !== "diagnostics" && displayRows.length > 0 && (
           <div className={styles.tableWrap}>
             <table className={styles.table}>
-              <thead><tr>
-                <th>Entity</th><th>Status</th><th>Spend</th><th>Reach</th><th>Impressions</th>
-                <th>Clicks</th><th>CTR</th><th>CPC</th><th>CPM</th><th>Results<br /><small>Messages / Purchases</small></th><th>Cost / result</th><th>Copy</th>
-              </tr></thead>
-              <tbody>
-                {displayRows.map((row, index) => {
-                  const rawJson = row.entity.raw_json ?? rowPerformance(row.entity, level, data.performance).find((item) => item.raw_json !== undefined)?.raw_json ?? null;
-                  return (
-                    <tr
-                      key={`${recordId(row.entity)}-${index}`}
-                      className={styles[row.health]}
-                      onClick={() => showDetails(row)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter" || event.key === " ") {
-                          event.preventDefault();
-                          showDetails(row);
-                        }
-                      }}
-                      tabIndex={0}
-                      aria-label={`View details for ${recordName(row.entity)}`}
-                    >
-                      <td className={styles.entityCell}>
-                        <span className={styles.healthDot} />
-                        <span><strong>{recordName(row.entity)}</strong><small>{recordId(row.entity)}</small></span>
-                        {level !== "ads" && <button className={styles.drillButton} type="button" title={`Open ${LEVELS[LEVELS.findIndex((item) => item.key === level) + 1]?.label ?? "details"}`} aria-label={`Explore ${recordName(row.entity)}`} onClick={(event) => { event.stopPropagation(); void drillDown(row.entity); }}><Icon name="arrow-right" /></button>}
-                      </td>
-                      <td><span className={`${styles.statusBadge} ${isPaused(row.status) ? styles.statusPaused : ""}`}>{row.status}</span><small className={`${styles.healthLabel} ${styles[`health_${row.health}`]}`}>{row.health === "good" ? "Good" : row.health === "waste" ? "Waste" : row.health === "watch" ? "Watch" : "Neutral"}</small></td>
-                      <td>{formatMetricMoney(row.metrics, "spend")}</td>
-                      <td>{formatNumber(row.metrics.reach, true)}</td>
-                      <td>{formatNumber(row.metrics.impressions, true)}</td>
-                      <td>{formatNumber(row.metrics.clicks, true)}</td>
-                      <td>{formatPercent(row.metrics.ctr)}</td>
-                      <td>{formatMetricMoney(row.metrics, "cpc")}</td>
-                      <td>{formatMetricMoney(row.metrics, "cpm")}</td>
-                      <td>{formatNumber(row.metrics.messages, true)} / {formatNumber(row.metrics.purchases, true)}</td>
-                      <td>{formatMetricMoney(row.metrics, "costPerResult")}</td>
-                      <td><CopyButton value={JSON.stringify({
-                        entity: row.entity,
-                        metrics: row.metrics,
-                        performance_records: rowPerformance(row.entity, level, data.performance),
-                        extracted_actions: {
-                          messaging_conversations_started: row.metrics.messages,
-                          purchases: row.metrics.purchases,
-                          link_clicks: row.metrics.linkClicks,
-                          leads: row.metrics.leads,
-                        },
-                        raw_json: rawJson,
-                      }, null, 2)} stopPropagation /></td>
-                    </tr>
-                  );
-                })}
-              </tbody>
+              {level === "businesses" ? <>
+                <thead><tr><th>Name + Real ID</th><th>Ad Accounts</th><th>Pages</th><th>Total Spend</th><th>Health / Errors</th><th>Actions</th></tr></thead>
+                <tbody>{displayRows.map((row, index) => {
+                  const businessId = String(row.entity.business_id ?? "");
+                  const warnings = diagnostics?.alerts.filter((alert) => (
+                    alert.business_id === businessId
+                    || data.adAccounts.some((account) => account.business_id === businessId
+                      && account.ad_account_id === alert.ad_account_id)
+                  )).length ?? 0;
+                  return <tr key={`${businessId}-${index}`} onClick={() => showDetails(row)}>
+                    <td className={styles.entityCell}><strong>{recordName(row.entity)}</strong><small>{businessId}</small><button className={styles.drillButton} type="button" aria-label={`Explore ${recordName(row.entity)}`} onClick={(event) => { event.stopPropagation(); void drillDown(row.entity); }}><Icon name="arrow-right" /></button></td>
+                    <td>{data.adAccounts.filter((item) => item.business_id === businessId).length}</td>
+                    <td>{data.pages.filter((item) => item.business_id === businessId).length}</td>
+                    <td>{formatMetricMoney(row.metrics, "spend")}</td>
+                    <td><span className={`${styles.healthBadge} ${warnings ? styles.warningBadge : ""}`}>{warnings ? `${warnings} warning${warnings === 1 ? "" : "s"}` : "Healthy"}</span></td>
+                    <td><div className={styles.rowActions} onClick={(event) => event.stopPropagation()}>
+                      <button type="button" onClick={() => openNodeDialog("edit", row.entity)}>Edit</button>
+                      <button type="button" disabled={writing} onClick={() => void duplicateNode(row.entity)}>Duplicate</button>
+                      <button type="button" disabled={writing} onClick={() => void deleteNode(row.entity)}>Delete</button>
+                    </div></td>
+                  </tr>;
+                })}</tbody>
+              </> : level === "accounts" ? <>
+                <thead><tr><th>Name + act_ ID</th><th>Currency</th><th>Status</th><th>Spend</th><th>Campaigns / Ad Sets / Ads</th><th>Errors / Warnings</th><th>Actions</th></tr></thead>
+                <tbody>{displayRows.map((row, index) => {
+                  const accountId = String(row.entity.ad_account_id ?? "");
+                  const warnings = diagnostics?.alerts.filter((alert) => alert.ad_account_id === accountId).length ?? 0;
+                  return <tr key={`${accountId}-${index}`} onClick={() => showDetails(row)}>
+                    <td className={styles.entityCell}><strong>{recordName(row.entity)}</strong><small>{accountId}</small><button className={styles.drillButton} type="button" aria-label={`Explore ${recordName(row.entity)}`} onClick={(event) => { event.stopPropagation(); void drillDown(row.entity); }}><Icon name="arrow-right" /></button></td>
+                    <td>{displayValue(row.entity.currency)}</td>
+                    <td><span className={`${styles.statusBadge} ${isPaused(row.status) ? styles.statusPaused : ""}`}>{row.status}</span></td>
+                    <td>{formatMetricMoney(row.metrics, "spend")}</td>
+                    <td>{data.campaigns.filter((item) => item.ad_account_id === accountId).length} / {data.adsets.filter((item) => item.ad_account_id === accountId).length} / {data.ads.filter((item) => item.ad_account_id === accountId).length}</td>
+                    <td><span className={`${styles.healthBadge} ${warnings ? styles.warningBadge : ""}`}>{warnings ? `${warnings} warning${warnings === 1 ? "" : "s"}` : "None"}</span></td>
+                    <td><div className={styles.rowActions} onClick={(event) => event.stopPropagation()}>
+                      <button type="button" onClick={() => openNodeDialog("edit", row.entity)}>Edit</button>
+                      <button type="button" disabled={writing} onClick={() => void duplicateNode(row.entity)}>Duplicate</button>
+                      <button type="button" disabled={writing} onClick={() => void deleteNode(row.entity)}>Delete</button>
+                    </div></td>
+                  </tr>;
+                })}</tbody>
+              </> : <>
+                <thead><tr>
+                  <th>Name + ID</th><th>Status</th><th>Budget</th><th>Spend</th><th>Reach</th>
+                  <th>Impressions</th><th>Clicks</th><th>CTR</th><th>CPC</th><th>CPM</th>
+                  <th>Results<br /><small>Messages / Purchases</small></th><th>Cost / Result</th>
+                  <th>Verdict</th><th>Actions</th>
+                </tr></thead>
+                <tbody>{displayRows.map((row, index) => {
+                  const idField = level === "campaigns" ? "campaign_id" : level === "adsets" ? "adset_id" : "ad_id";
+                  const localRaw = row.entity.raw_json;
+                  const isLocalEntity = Boolean(localRaw && typeof localRaw === "object" && (localRaw as Record<string, unknown>).local_crud);
+                  const canEditMetrics = Boolean(selectedRun?.is_local_copy || isLocalEntity) && Boolean(selectedSnapshotId);
+                  const budget = row.entity.daily_budget ?? row.entity.lifetime_budget;
+                  const verdictClass = row.verdict === "Scale" ? styles.verdictWinner
+                    : row.verdict === "Stop / Fix" ? styles.verdictStop
+                      : row.verdict === "Watch" ? styles.verdictWatch : styles.verdictNoData;
+                  const decisionRowClass = row.verdict === "Scale" ? styles.decisionScale
+                    : row.verdict === "Stop / Fix" ? styles.decisionStop
+                      : row.verdict === "Watch" ? styles.decisionWatch : "";
+                  return <tr key={`${recordId(row.entity)}-${index}`} className={`${styles[row.health]} ${decisionRowClass}`} onClick={() => showDetails(row)}>
+                    <td className={styles.entityCell}><strong>{recordName(row.entity)}</strong><small>{displayValue(row.entity[idField])}</small>{level !== "ads" && <button className={styles.drillButton} type="button" aria-label={`Explore ${recordName(row.entity)}`} onClick={(event) => { event.stopPropagation(); void drillDown(row.entity); }}><Icon name="arrow-right" /></button>}</td>
+                    <td><span className={`${styles.statusBadge} ${isPaused(row.status) ? styles.statusPaused : ""}`}>{row.status}</span></td>
+                    <td>{budget === null || budget === undefined ? "—" : formatMoney(numericValue(budget), typeof row.entity.currency === "string" ? row.entity.currency : null)}</td>
+                    <td>{formatMetricMoney(row.metrics, "spend")}</td>
+                    <td>{formatNumber(row.metrics.reach, true)}</td>
+                    <td>{formatNumber(row.metrics.impressions, true)}</td>
+                    <td>{formatNumber(row.metrics.clicks, true)}</td>
+                    <td>{formatPercent(row.metrics.ctr)}</td>
+                    <td>{formatMetricMoney(row.metrics, "cpc")}</td>
+                    <td>{formatMetricMoney(row.metrics, "cpm")}</td>
+                    <td>{formatNumber(row.metrics.messages, true)} / {formatNumber(row.metrics.purchases, true)}</td>
+                    <td>{formatMetricMoney(row.metrics, "costPerResult")}</td>
+                    <td><span className={`${styles.verdictBadge} ${verdictClass}`}>{row.verdict}</span></td>
+                    <td><div className={styles.rowActions} onClick={(event) => event.stopPropagation()}>
+                      <button type="button" disabled={!canEditMetrics || writing} title={canEditMetrics ? "Edit local snapshot metrics" : "Duplicate the snapshot before editing real Meta metrics"} onClick={() => startMetricsEdit(row)}>Edit Metrics</button>
+                      <button type="button" disabled={writing} onClick={() => void duplicateNode(row.entity)}>Duplicate</button>
+                      <button type="button" disabled={writing} onClick={() => void deleteNode(row.entity)}>Delete</button>
+                    </div></td>
+                  </tr>;
+                })}</tbody>
+              </>}
             </table>
           </div>
         )}
@@ -849,9 +1506,71 @@ export function MetaHierarchyFeature() {
           if (!open) setSelectedRecord(null);
         }}
       >
-        {selectedRecord && (
-          <dl className={styles.detailFields}>
-            {Object.entries(selectedRecord).map(([field, value]) => {
+        {selectedRecord && <>
+          {inspectedMetrics && <section className={styles.inspectorSection}>
+            <h3>Decision KPIs</h3>
+            <dl className={styles.inspectorKpis}>
+              <div><dt>Spend</dt><dd>{formatMetricMoney(inspectedMetrics, "spend")}</dd></div>
+              <div><dt>Reach</dt><dd>{formatNumber(inspectedMetrics.reach, true)}</dd></div>
+              <div><dt>Impressions</dt><dd>{formatNumber(inspectedMetrics.impressions, true)}</dd></div>
+              <div><dt>Clicks</dt><dd>{formatNumber(inspectedMetrics.clicks, true)}</dd></div>
+              <div><dt>CTR</dt><dd>{formatPercent(inspectedMetrics.ctr)}</dd></div>
+              <div><dt>CPC</dt><dd>{formatMetricMoney(inspectedMetrics, "cpc")}</dd></div>
+              <div><dt>Messages</dt><dd>{formatNumber(inspectedMetrics.messages, true)}</dd></div>
+              <div><dt>Purchases</dt><dd>{formatNumber(inspectedMetrics.purchases, true)}</dd></div>
+              <div><dt>CPR</dt><dd>{formatMetricMoney(inspectedMetrics, "costPerResult")}</dd></div>
+            </dl>
+          </section>}
+          {selectedRecord._meta_entity_level && <>
+            <section className={styles.inspectorSection}>
+              <div className={styles.inspectorHeading}><h3>Entity breakdowns</h3><span>{drawerBreakdownRows.length} segments</span></div>
+              <div className={styles.inspectorTabs} role="tablist" aria-label="Entity breakdown groups">
+                {INSPECTOR_BREAKDOWN_TABS.map((tab) => <button key={tab.value} type="button" role="tab" aria-selected={drawerBreakdownGroup === tab.value} onClick={() => setDrawerBreakdownGroup(tab.value)}>{tab.label}</button>)}
+              </div>
+              {drawerBreakdownError && <ErrorMessage>{drawerBreakdownError}</ErrorMessage>}
+              {drawerBreakdownLoading ? <p className={styles.loading}>Loading stored breakdowns…</p>
+                : drawerBreakdownRows.length === 0 ? <div className={styles.inspectorEmpty}>
+                  <p>No stored {INSPECTOR_BREAKDOWN_TABS.find((tab) => tab.value === drawerBreakdownGroup)?.label} rows for this entity.</p>
+                  <button className={styles.primaryButton} type="button" disabled={writing} onClick={() => void extractEntityBreakdowns()}><Icon name="download" /> Extract Entity Breakdowns</button>
+                </div> : <div className={styles.inspectorBreakdownList}>
+                  {drawerBreakdownRows.slice(0, 20).map((row, index) => <div key={`${row.dimension_key}-${index}`}>
+                    <strong>{row.dimension_key}</strong>
+                    <span>Spend {row.spend === null ? missingValue() : row.spend} · CPR {row.cost_per_result === null ? missingValue() : row.cost_per_result}</span>
+                  </div>)}
+                </div>}
+            </section>
+            <AskAIButton
+              scope="meta_breakdowns"
+              title={`Meta ${String(selectedRecord._meta_entity_level)} · ${recordId(selectedRecord)}`}
+              data={{
+                entity_level: selectedRecord._meta_entity_level,
+                entity_id: selectedRecord._meta_entity_id,
+                metrics: inspectedMetrics ?? null,
+                breakdown_group: drawerBreakdownGroup,
+                breakdowns: drawerBreakdownRows.slice(0, 20).map((row) => ({
+                  dimension_key: row.dimension_key,
+                  spend: row.spend,
+                  reach: row.reach,
+                  impressions: row.impressions,
+                  clicks: row.clicks,
+                  ctr: row.ctr,
+                  cpc: row.cpc,
+                  messages: row.messages,
+                  purchases: row.purchases,
+                  cost_per_result: row.cost_per_result,
+                })),
+              }}
+            />
+          </>}
+          <details className={styles.rawDetails}>
+            <summary>Raw entity details</summary>
+            <dl className={styles.detailFields}>
+            {Object.entries(selectedRecord)
+              .filter(([field]) => ![
+                "_meta_entity_level", "_meta_entity_id", "performance_metrics",
+                "performance_records", "extracted_actions",
+              ].includes(field))
+              .map(([field, value]) => {
               const isJson = field.endsWith("_json") || (typeof value === "object" && value !== null);
               let formatted = displayValue(value);
               if (isJson) {
@@ -861,11 +1580,99 @@ export function MetaHierarchyFeature() {
                   formatted = String(value);
                 }
               }
-              return <div className={styles.detailField} key={field}><dt>{field}</dt><dd><span className={isJson ? styles.jsonValue : undefined}>{formatted}</span>{value !== null && value !== undefined && <CopyButton value={formatted} />}</dd></div>;
+              return <div className={styles.detailField} key={field}><dt>{field}</dt><dd><span title={value === null || value === undefined ? "Not returned by Meta" : undefined} className={isJson ? styles.jsonValue : undefined}>{formatted}</span>{value !== null && value !== undefined && <CopyButton value={formatted} />}</dd></div>;
             })}
-          </dl>
-        )}
+            </dl>
+          </details>
+        </>}
       </DetailDrawer>
+      {compareOpen && <Modal title="Compare snapshots" description="Exact snapshot totals and per-entity changes." onClose={() => setCompareOpen(false)}>
+        <div className={styles.snapshotCompare}>
+          <label className={styles.filterField}>Base
+            <select value={baseRunId} onChange={(event) => setBaseRunId(event.target.value)}>{extractRuns.map((run) => <option value={run.id} key={run.id}>{run.label}</option>)}</select>
+          </label>
+          <label className={styles.filterField}>Target
+            <select value={targetRunId} onChange={(event) => setTargetRunId(event.target.value)}>{extractRuns.map((run) => <option value={run.id} key={run.id}>{run.label}</option>)}</select>
+          </label>
+          <button className={styles.primaryButton} type="button" onClick={() => void compareSnapshots()}>Compare</button>
+          {comparisonError && <ErrorMessage>{comparisonError}</ErrorMessage>}
+          {comparison && <div className={styles.tableWrap}>
+            <table className={styles.table}>
+              <thead><tr><th>Metric</th><th>Base</th><th>Target</th><th>Delta</th></tr></thead>
+              <tbody>{["spend", "reach", "impressions", "clicks", "ctr", "cpc", "cpm", "messages", "purchases", "cost_per_result"].map((metric) => {
+                const delta = comparison.summary.delta[metric];
+                const isMoney = ["spend", "cpc", "cpm", "cost_per_result"].includes(metric);
+                return <tr key={metric}><td>{metric.replaceAll("_", " ")}</td><td>{comparisonCell(comparison.summary.base[metric])}</td><td>{comparisonCell(comparison.summary.target[metric])}</td><td>{comparisonDelta(delta, isMoney)}</td></tr>;
+              })}</tbody>
+            </table>
+            <h3>Per-entity deltas</h3>
+            <table className={styles.table}>
+              <thead><tr><th>Entity</th><th>Spend</th><th>Reach</th><th>Messages</th><th>Purchases</th><th>CPR</th></tr></thead>
+              <tbody>{comparison.entities.map((entity) => <tr key={`${entity.entity_level}-${entity.entity_id}-${entity.ad_account_id}`}>
+                <td>{entity.entity_level} · {entity.entity_id}</td>
+                <td>{comparisonCell(entity.delta.spend)}</td><td>{comparisonCell(entity.delta.reach)}</td><td>{comparisonCell(entity.delta.messages)}</td><td>{comparisonCell(entity.delta.purchases)}</td><td>{comparisonCell(entity.delta.cost_per_result)}</td>
+              </tr>)}</tbody>
+            </table>
+          </div>}
+        </div>
+      </Modal>}
+      {nodeDialog && <Modal
+        title={`${nodeDialog.mode === "add" ? "Add" : "Edit"} ${nodeDialog.nodeType.replace("_", " ")}`}
+        description="Changes are saved to this workspace's local MySQL hierarchy only."
+        onClose={() => setNodeDialog(null)}
+      >
+        <div className={styles.editForm}>
+          <label className={styles.filterField}>Name
+            <input value={nodeDialog.fields.name ?? ""} onChange={(event) => setNodeDialog((current) => current ? {
+              ...current, fields: { ...current.fields, name: event.target.value },
+            } : current)} />
+          </label>
+          {nodeDialog.nodeType !== "business" && <label className={styles.filterField}>Parent ID
+            <input value={nodeDialog.fields.parent_id ?? ""} disabled={nodeDialog.mode === "edit"} onChange={(event) => setNodeDialog((current) => current ? {
+              ...current, fields: { ...current.fields, parent_id: event.target.value },
+            } : current)} />
+          </label>}
+          {nodeDialog.nodeType === "ad_account" && <label className={styles.filterField}>Currency
+            <input value={nodeDialog.fields.currency ?? ""} onChange={(event) => setNodeDialog((current) => current ? {
+              ...current, fields: { ...current.fields, currency: event.target.value },
+            } : current)} />
+          </label>}
+          <label className={styles.filterField}>Status
+            <input value={nodeDialog.fields.status ?? ""} onChange={(event) => setNodeDialog((current) => current ? {
+              ...current, fields: { ...current.fields, status: event.target.value || null },
+            } : current)} />
+          </label>
+          <div className={styles.modalActions}>
+            <button className={styles.secondaryButton} type="button" onClick={() => setNodeDialog(null)}>Cancel</button>
+            <button className={styles.primaryButton} type="button" disabled={writing || !nodeDialog.fields.name?.trim()} onClick={() => void saveNode()}>{writing ? "Saving…" : "Save local record"}</button>
+          </div>
+        </div>
+      </Modal>}
+      {metricsDialog && <Modal
+        title={`Edit Metrics · ${recordName(metricsDialog.entity)}`}
+        description="Values are stored with eight decimal places in this Local Copy; blank rates are recalculated."
+        onClose={() => setMetricsDialog(null)}
+      >
+        <div className={styles.editForm}>
+          {[
+            ["spend", "Spend"], ["impressions", "Impressions"], ["reach", "Reach"],
+            ["clicks", "Clicks"], ["ctr", "CTR"], ["cpc", "CPC"], ["cpm", "CPM"],
+            ["messaging_conversations", "Messages"], ["purchases", "Purchases"],
+            ["cost_per_result", "Cost / Result"],
+          ].map(([field, label]) => <label className={styles.filterField} key={field}>{label}
+            <input
+              type="number"
+              step="any"
+              value={metricsDraft[field] ?? ""}
+              onChange={(event) => setMetricsDraft((current) => ({ ...current, [field]: event.target.value }))}
+            />
+          </label>)}
+          <div className={styles.modalActions}>
+            <button className={styles.secondaryButton} type="button" onClick={() => setMetricsDialog(null)}>Cancel</button>
+            <button className={styles.primaryButton} type="button" disabled={writing} onClick={() => void saveMetrics()}>{writing ? "Saving…" : "Save Metrics"}</button>
+          </div>
+        </div>
+      </Modal>}
     </div>
   );
 }

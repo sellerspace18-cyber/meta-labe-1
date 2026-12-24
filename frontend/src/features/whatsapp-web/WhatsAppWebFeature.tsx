@@ -18,6 +18,8 @@ import {
   listSessions,
   fetchWhatsAppSessionStatus,
   logoutWhatsAppSession,
+  pauseWhatsAppAI,
+  resumeWhatsAppAI,
   sendWhatsAppMedia,
   sendWhatsAppMessage,
   startWhatsAppSession,
@@ -183,6 +185,14 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
           setUnreadSessionIds((current) => new Set(current).add(eventSessionId));
         }
       }
+      if (type === "ai_error" || type === "send_failed") {
+        const reason = typeof data.reason === "string" ? data.reason : "Unknown error";
+        setError(type === "send_failed" ? `Send failed: ${reason}` : `AI error: ${reason}`);
+      }
+      if (type === "ai_handoff" || type === "ai_reply_sent") {
+        const phone = typeof data.phone_number === "string" ? data.phone_number : "";
+        if (phone) setLiveNotice(type === "ai_reply_sent" ? "AI reply sent." : "AI paused for this conversation.");
+      }
       const currentSessionId = activeSessionRef.current;
       const currentPhone = selectedPhoneRef.current;
       const refreshSessionId = eventSessionId || currentSessionId;
@@ -223,9 +233,17 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     const onStatus = (event: Event) => handleEvent(event as MessageEvent<string>, "session_status");
     const onInbound = (event: Event) => handleEvent(event as MessageEvent<string>, "inbound_message");
     const onDraft = (event: Event) => handleEvent(event as MessageEvent<string>, "draft_update");
+    const onAIError = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_error");
+    const onSendFailed = (event: Event) => handleEvent(event as MessageEvent<string>, "send_failed");
+    const onAIHandoff = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_handoff");
+    const onAIReplySent = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_reply_sent");
     source.addEventListener("session_status", onStatus);
     source.addEventListener("inbound_message", onInbound);
     source.addEventListener("draft_update", onDraft);
+    source.addEventListener("ai_error", onAIError);
+    source.addEventListener("send_failed", onSendFailed);
+    source.addEventListener("ai_handoff", onAIHandoff);
+    source.addEventListener("ai_reply_sent", onAIReplySent);
     source.onerror = () => {
       if (active) setError("Live WhatsApp stream disconnected; reconnecting automatically.");
     };
@@ -636,6 +654,18 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     );
   }
 
+  async function setAIStatus(paused: boolean) {
+    if (!activeSessionId) return false;
+    return performConversationAction(
+      () => paused
+        ? pauseWhatsAppAI(activeSessionId, "")
+        : resumeWhatsAppAI(activeSessionId, ""),
+      paused ? "AI auto-reply paused." : "AI auto-reply resumed.",
+      true,
+      paused ? "pause-ai" : "resume-ai",
+    );
+  }
+
   return (
     <>
       <PageHeader
@@ -718,6 +748,8 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
           onDiscardDraft={discardDraft}
           onSendText={sendText}
           onSendMedia={sendMedia}
+          onPauseAI={() => setAIStatus(true)}
+          onResumeAI={() => setAIStatus(false)}
         />
       </div>}
     </>

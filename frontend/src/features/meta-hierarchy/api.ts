@@ -1,8 +1,7 @@
 import { baseRequest } from "@/services/api";
 import type {
-  MetaDemoResetResponse,
-  MetaDemoSeedResponse,
   MetaBreakdownExtractionResponse,
+  MetaBreakdownListResponse,
   MetaBreakdownGroup,
   MetaBreakdownRow,
   MetaCrudNodeType,
@@ -10,6 +9,7 @@ import type {
   MetaEnvironment,
   MetaEntityLevel,
   MetaExtractionResponse,
+  MetaExtractRun,
   MetaHierarchyFilters,
   MetaHierarchySyncResponse,
   MetaLocalNodeDeleteResponse,
@@ -20,6 +20,7 @@ import type {
   MetaRequirementsResponse,
   MetaRecord,
   MetaSummaryRow,
+  MetaSnapshotComparison,
   MetaTreeResponse,
 } from "./types";
 
@@ -55,6 +56,7 @@ export const metaHierarchyApi = {
   extract: (values: {
     environment: MetaEnvironment;
     node_type: MetaNodeType;
+    label?: string;
     target_id?: string;
     provider_id?: number;
     include_children: boolean;
@@ -69,6 +71,7 @@ export const metaHierarchyApi = {
     environment: MetaEnvironment;
     business_id?: string;
     ad_account_id?: string;
+    extract_run_id?: string;
   }) =>
     baseRequest<MetaTreeResponse>(`/api/meta-hierarchy/tree${queryString(values)}`),
   breakdowns: (values: {
@@ -80,8 +83,10 @@ export const metaHierarchyApi = {
     ad_account_id?: string;
     date_start?: string;
     date_stop?: string;
+    time_window?: string;
+    extract_run_id?: string;
   }) =>
-    baseRequest<MetaBreakdownRow[]>(
+    baseRequest<MetaBreakdownListResponse>(
       `/api/meta-hierarchy/breakdowns${queryString(values)}`,
     ),
   analyticsBreakdowns: (values: {
@@ -93,12 +98,15 @@ export const metaHierarchyApi = {
     ad_account_id?: string;
     date_start?: string;
     date_stop?: string;
+    time_window?: string;
+    extract_run_id?: string;
   }) =>
     baseRequest<MetaBreakdownRow[]>(
       `/api/meta-hierarchy/analytics/breakdowns${queryString(values)}`,
     ),
   extractBreakdowns: (values: {
     environment: MetaEnvironment;
+    label?: string;
     ad_account_id?: string;
     entity_id?: string;
     entity_level?: MetaEntityLevel;
@@ -163,6 +171,10 @@ export const metaHierarchyApi = {
     environment: MetaEnvironment,
     filters: MetaHierarchyFilters = {},
     entityLevel: MetaEntityLevel = "campaign",
+    extractRunId?: string,
+    timeWindow?: string,
+    dateStart?: string,
+    dateStop?: string,
   ) =>
     baseRequest<MetaPerformanceRow[]>(
       `/api/meta-hierarchy/analytics/performance${queryString({
@@ -170,16 +182,61 @@ export const metaHierarchyApi = {
         entity_level: entityLevel,
         business_id: filters.business_id,
         ad_account_id: filters.ad_account_id,
+        extract_run_id: extractRunId,
+        time_window: timeWindow,
+        date_start: dateStart,
+        date_stop: dateStop,
       })}`,
     ),
-  diagnostics: (environment: MetaEnvironment) =>
+  diagnostics: (environment: MetaEnvironment, extractRunId?: string) =>
     baseRequest<MetaDiagnosticsResponse>(
-      `/api/meta-hierarchy/analytics/diagnostics${queryString({ environment })}`,
+      `/api/meta-hierarchy/analytics/diagnostics${queryString({ environment, extract_run_id: extractRunId })}`,
     ),
-  seedDemo: () =>
-    baseRequest<MetaDemoSeedResponse>("/api/meta-hierarchy/demo/seed", { method: "POST" }),
-  resetDemo: () =>
-    baseRequest<MetaDemoResetResponse>("/api/meta-hierarchy/demo/reset", { method: "DELETE" }),
+  extractRuns: (environment: MetaEnvironment = "production") =>
+    baseRequest<MetaExtractRun[]>(`/api/meta-hierarchy/extract-runs${queryString({ environment })}`),
+  duplicateExtractRun: (runId: string, label?: string) =>
+    baseRequest<{ extract_run_id: string; is_local_copy: boolean; source_run_id: string; label: string }>(
+      `/api/meta-hierarchy/extract-runs/${encodeURIComponent(runId)}/duplicate`,
+      { method: "POST", body: JSON.stringify(label ? { label } : {}) },
+    ),
+  renameExtractRun: (runId: string, label: string) =>
+    baseRequest<{ id: string; label: string; is_local_copy: boolean }>(
+      `/api/meta-hierarchy/extract-runs/${encodeURIComponent(runId)}`,
+      { method: "PATCH", body: JSON.stringify({ label }) },
+    ),
+  compareExtractRuns: (baseRunId: string, targetRunId: string) =>
+    baseRequest<MetaSnapshotComparison>(
+      `/api/meta-hierarchy/extract-runs/compare${queryString({
+        base_run_id: baseRunId,
+        target_run_id: targetRunId,
+      })}`,
+    ),
+  deleteExtractRun: (runId: string) =>
+    baseRequest<{ deleted: boolean; extract_run_id: string }>(
+      `/api/meta-hierarchy/extract-runs/${encodeURIComponent(runId)}`,
+      { method: "DELETE" },
+    ),
+  updateMetrics: (
+    entityLevel: MetaEntityLevel,
+    entityId: string,
+    values: {
+      extract_run_id: string;
+      spend?: string | null;
+      impressions?: string | null;
+      reach?: string | null;
+      clicks?: string | null;
+      ctr?: string | null;
+      cpc?: string | null;
+      cpm?: string | null;
+      messaging_conversations?: string | null;
+      purchases?: string | null;
+      cost_per_result?: string | null;
+    },
+  ) =>
+    baseRequest<{ storage: "local_mysql"; entity_level: MetaEntityLevel; entity_id: string }>(
+      `/api/meta-hierarchy/metrics/${encodeURIComponent(entityLevel)}/${encodeURIComponent(entityId)}`,
+      { method: "PATCH", body: JSON.stringify(values) },
+    ),
   sync: (environment: MetaEnvironment) =>
     baseRequest<MetaHierarchySyncResponse>("/api/meta-hierarchy/sync", {
       method: "POST",

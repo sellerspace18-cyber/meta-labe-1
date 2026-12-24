@@ -1,7 +1,9 @@
 """Service wrappers and Meta Insights parsing for the hierarchy data layer."""
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
+
+from fastapi import HTTPException, status
 
 from backend.services.auth import assert_workspace_write_access
 from database import meta_hierarchy_repo
@@ -20,6 +22,23 @@ _BREAKDOWN_DIMENSIONS = {
     "device": ("device_platform",),
     "hourly": ("hourly_stats_aggregated_by_advertiser_time_zone",),
 }
+
+
+def _assert_hierarchy_write_access(
+    current_user: dict[str, Any],
+    resource_owner_user_id: int | None,
+) -> None:
+    is_resource_owner = (
+        resource_owner_user_id is not None
+        and int(current_user.get("id") or 0) == int(resource_owner_user_id)
+    )
+    is_workspace_admin = str(current_user.get("username", "")).lower() == "bibich"
+    if not is_resource_owner and not is_workspace_admin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Write access to this workspace is forbidden.",
+        )
+    assert_workspace_write_access(current_user, resource_owner_user_id)
 
 
 def _decimal_metric(value: Any, field: str) -> Decimal | None:
@@ -55,6 +74,28 @@ def _integer_metric(value: Any, field: str) -> int | None:
     return int(parsed)
 
 
+def _breakdown_action_count(
+    actions: Any,
+    aliases: tuple[str, ...],
+    field: str,
+) -> Decimal | None:
+    if actions is None:
+        return None
+    if not isinstance(actions, list):
+        raise ValueError(f"{field} actions must be a list or null.")
+    values: dict[str, Decimal] = {}
+    for action in actions:
+        if not isinstance(action, dict) or action.get("action_type") is None:
+            continue
+        value = _decimal_metric(action.get("value"), field)
+        if value is not None:
+            values.setdefault(str(action["action_type"]), value)
+    return next(
+        (values[action_type] for action_type in aliases if action_type in values),
+        Decimal(0),
+    )
+
+
 def parse_meta_breakdown_row(
     raw_row: dict[str, Any],
     environment: str,
@@ -84,6 +125,25 @@ def parse_meta_breakdown_row(
         "" if dimensions.get(key) is None else str(dimensions[key])
         for key in _BREAKDOWN_DIMENSIONS[breakdown_group]
     )
+    messages = _breakdown_action_count(
+        raw_row.get("actions"),
+        (
+            "onsite_conversion.messaging_conversation_started_7d",
+            "onsite_conversion.messaging_conversation_started",
+            "onsite_conversion.total_messaging_connection",
+        ),
+        "messages",
+    )
+    purchases = _breakdown_action_count(
+        raw_row.get("actions"),
+        ("purchase", "offsite_conversion.fb_pixel_purchase", "omni_purchase"),
+        "purchases",
+    )
+    spend = _decimal_metric(raw_row.get("spend"), "spend")
+    results = sum(
+        (value for value in (messages, purchases) if value is not None),
+        Decimal(0),
+    )
     return {
         "environment": environment,
         "breakdown_group": breakdown_group,
@@ -100,13 +160,23 @@ def parse_meta_breakdown_row(
         ),
         "dimension_key": dimension_key,
         "dimensions_json": dimensions,
-        "spend": _decimal_metric(raw_row.get("spend"), "spend"),
+        "spend": spend,
         "impressions": _integer_metric(raw_row.get("impressions"), "impressions"),
         "reach": _integer_metric(raw_row.get("reach"), "reach"),
         "clicks": _integer_metric(raw_row.get("clicks"), "clicks"),
         "ctr": _decimal_metric(raw_row.get("ctr"), "ctr"),
         "cpc": _decimal_metric(raw_row.get("cpc"), "cpc"),
         "cpm": _decimal_metric(raw_row.get("cpm"), "cpm"),
+        "messages": messages,
+        "purchases": purchases,
+        "cost_per_result": (
+            (spend / results).quantize(
+                Decimal("0.00000001"),
+                rounding=ROUND_HALF_UP,
+            )
+            if spend is not None and results > 0 else None
+        ),
+        "frequency": _decimal_metric(raw_row.get("frequency"), "frequency"),
         "actions_json": raw_row.get("actions"),
         "action_values_json": raw_row.get("action_values"),
         "cost_per_action_json": raw_row.get("cost_per_action_type"),
@@ -349,7 +419,7 @@ def create_local_node(
     parent_id: str | None,
     fields: dict[str, Any],
 ) -> dict[str, Any]:
-    assert_workspace_write_access(current_user, owner_user_id)
+    _assert_hierarchy_write_access(current_user, owner_user_id)
     normalized_fields = dict(fields)
     for field in ("daily_budget", "lifetime_budget"):
         if field in normalized_fields:
@@ -373,17 +443,26 @@ def _assert_local_node_write_access(
     owner_user_id: int,
     current_user: dict[str, Any],
 ) -> None:
+    try:
+        normalized_node_type = meta_hierarchy_repo._normalize_local_node_type(node_type)
+    except ValueError:
+        raise
     record = meta_hierarchy_repo.get_local_node(
-        node_type,
+        normalized_node_type,
         node_id,
         environment,
         owner_user_id,
     )
     if record is None:
+        if meta_hierarchy_repo.node_exists_local(normalized_node_type, node_id, environment):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Write access to this workspace is forbidden.",
+            )
         raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
             "The node was not found in this workspace."
         )
-    assert_workspace_write_access(
+    _assert_hierarchy_write_access(
         current_user,
         record.get("owner_user_id"),
     )
@@ -479,3 +558,134 @@ def delete_local_node(
             "The node was not found in this workspace."
         )
     return deleted
+
+
+def duplicate_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    label: str | None = None,
+) -> dict[str, Any]:
+    run = meta_hierarchy_repo.get_extract_run(extract_run_id, owner_user_id)
+    if run is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    _assert_hierarchy_write_access(current_user, run.get("owner_user_id"))
+    duplicated = (
+        meta_hierarchy_repo.duplicate_extract_run(
+            extract_run_id,
+            owner_user_id,
+            label,
+        )
+        if label is not None
+        else meta_hierarchy_repo.duplicate_extract_run(
+            extract_run_id,
+            owner_user_id,
+        )
+    )
+    if duplicated is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    return duplicated
+
+
+def rename_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    label: str,
+    *,
+    allow_real_snapshot: bool = False,
+) -> dict[str, Any]:
+    run = meta_hierarchy_repo.get_extract_run(extract_run_id, owner_user_id)
+    if run is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    _assert_hierarchy_write_access(current_user, run.get("owner_user_id"))
+    if not run.get("is_local_copy") and not allow_real_snapshot:
+        raise ValueError("Only Local Copy snapshots can be renamed.")
+    normalized_label = label.strip()
+    if not normalized_label:
+        raise ValueError("Snapshot name must not be empty.")
+    updated = meta_hierarchy_repo.rename_extract_run(
+        extract_run_id,
+        owner_user_id,
+        normalized_label,
+    )
+    if updated is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    return updated
+
+
+def delete_extract_run(
+    extract_run_id: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    *,
+    allow_real_snapshot: bool = False,
+) -> bool:
+    run = meta_hierarchy_repo.get_extract_run(extract_run_id, owner_user_id)
+    if run is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    _assert_hierarchy_write_access(current_user, run.get("owner_user_id"))
+    if not run.get("is_local_copy") and not allow_real_snapshot:
+        raise ValueError("Only Local Copy snapshots can be deleted.")
+    deleted = meta_hierarchy_repo.delete_extract_run(
+        extract_run_id,
+        owner_user_id,
+        allow_real_snapshot=allow_real_snapshot,
+    )
+    if deleted is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    if deleted is False:
+        raise ValueError("Only Local Copy snapshots can be deleted.")
+    return True
+
+
+def update_snapshot_metrics(
+    entity_level: str,
+    entity_id: str,
+    owner_user_id: int,
+    current_user: dict[str, Any],
+    extract_run_id: str,
+    metrics: dict[str, Any],
+) -> dict[str, Any]:
+    run = meta_hierarchy_repo.get_extract_run(extract_run_id, owner_user_id)
+    if run is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    _assert_hierarchy_write_access(current_user, run.get("owner_user_id"))
+    if not metrics:
+        raise ValueError("At least one metric must be provided.")
+    normalized: dict[str, Any] = {}
+    integer_fields = {"impressions", "reach", "clicks", "messaging_conversations", "purchases"}
+    for field, value in metrics.items():
+        decimal_value = _decimal_metric(value, field)
+        if field in integer_fields and decimal_value is not None:
+            if decimal_value != decimal_value.to_integral_value():
+                raise ValueError(f"{field} must be a whole number or null.")
+            normalized[field] = int(decimal_value)
+        else:
+            normalized[field] = decimal_value
+    result = meta_hierarchy_repo.update_extract_run_metrics(
+        extract_run_id,
+        owner_user_id,
+        entity_level,
+        entity_id,
+        normalized,
+    )
+    if result is None:
+        raise meta_hierarchy_repo.MetaHierarchyNodeNotFoundError(
+            "The extract run was not found in this workspace."
+        )
+    return result
