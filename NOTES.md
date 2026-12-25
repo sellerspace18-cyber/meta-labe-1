@@ -1,14 +1,15 @@
 # Meta Lab — current state
 
-- Layer flow: `logger/ -> database/ -> providers/ -> backend/ -> frontend/`.
-- `whatsapp_web_bridge/` is a standalone Baileys service; outbound messages and drafts remain human-approved.
-- MySQL uses a configurable connection pool (`MYSQL_POOL_SIZE`, default `10`) and additive WhatsApp query indexes.
-- Authenticated system routes expose health status, service error tracking, resolution, and pruning.
-- Service error messages are sanitized before persistence; `X-Request-ID` correlates API requests.
-- WhatsApp thread/message deletion removes only unreferenced media inside the bridge media directory.
-- `open.bat` manages local service windows; backup and restore scripts use `.env` and `backups/`.
-- `SAFETY_MODE=READ_ONLY` is the default. Keep `NOTES.md` for current state only; future ideas belong in `IDEAS_BACKLOG.md`.
-- Verify with the Python compile/test commands and frontend lint/build commands in `README.md`.
-- Phase D modularizes database schemas, provider repositories, Pydantic schemas, frontend features, and service manifests.
-- Backend modules are declared in `backend/modules_registry.py`; frontend navigation is declared in `frontend/src/config/navigation.ts`.
-- New pages should use the reusable `frontend/src/components/ui/` Design System for consistent layout, disclosure, and copy controls.
+- Architecture: open plug-and-play Noyau, fault-isolated modules, sockets from `backend/services/capability_hub.py`, generic naming.
+- Tenant isolation: `owner_user_id` is resolved through `resolve_workspace_owner_id`; alpha admin `bibich` may access configured workspaces and requires explicit write checks.
+- Layer flow: `logger -> database -> providers -> backend -> frontend`; `whatsapp_web_bridge/` is isolated.
+- Modules: registry = `backend/modules_registry.py`; frontend navigation = `frontend/src/config/navigation.ts`.
+- Deploy-ready: use environment/config values; do not add hardcoded Windows paths, localhost, or `127.0.0.1`.
+- SAFETY_MODE=READ_ONLY default; never open or print `.env`, `frontend/.env.local`, or `accounts.json`.
+- Red-zone files: never edit without explicit permission: `config.py`, `database/crypto.py`, `logger/core.py`, `database/database.py`, `database/schema.py`, `database/init.py`, `backend/services/auth.py`, `backend/routers/auth.py`, `database/users_repo.py`, `backend/services/gateway.py`, `backend/routers/gateway.py`, `database/traffic_repo.py`, `backend/services/sync_service.py`, `providers/meta/client.py`, `frontend/src/services/api.ts`, `backend/services/whatsapp_events.py`.
+- Verified: Meta Connect/OAuth; local hierarchy CRUD/snapshots/breakdowns; AI Chat + DeepSeek + `AskAIButton`; WhatsApp 4-view tinted UI, Bulk Send, admin phone commands, media+caption, Download, Quick Replies.
+- WhatsApp auto-reply: MySQL-only settings; no handoff auto-pause or `WA_AUTO_ANALYZE` gate remains in runtime flow.
+- Data: `0 = 0` and `"0E-8"` renders `0`; `NULL = —`; DECIMAL(20,8); never sum `reach`.
+- Pending: live Auto-Reply end-to-end; reconcile `meta_extracted_nodes` with normalized `meta_*` tables; COD low-budget break-even/stop-loss guard; optional WhatsApp Cloud templates.
+- Duplicate paths to preserve until usage/rollback review: `snapshot_*`, `ads_snapshot_items`, `ad_accounts_info`, and normalized Meta tables plus `meta_extracted_nodes`.
+- Validation baseline: architecture, WhatsApp, hierarchy, tree CRUD, breakdown, and sync/analytics tests pass. Run requested frontend lint/build plus `git diff --check`.

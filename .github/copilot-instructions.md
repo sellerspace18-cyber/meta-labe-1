@@ -54,6 +54,34 @@ AI agents must NOT modify any of the following files without explicit user permi
 - `frontend/src/services/api.ts`
 - `backend/services/whatsapp_events.py`
 
+## Current Architecture
+- Open plug-and-play Noyau: `backend/services/capability_hub.py` is the credential/runtime socket source.
+- `owner_user_id` isolation is mandatory; alpha-admin `bibich` may switch approved workspaces but write access must be explicitly checked.
+- Keep modules fault-isolated; preserve layer dependencies.
+- No hardcoded Windows paths or runtime localhost/127.0.0.1; use configuration/environment values.
+- Generic names only; no legacy branding or obsolete route re-registration.
+
+## Verified State
+- Meta Connect/OAuth.
+- Meta hierarchy local CRUD, snapshots, breakdowns, and sync.
+- AI Chat, DeepSeek, and `AskAIButton`.
+- WhatsApp Web 4-view tinted layout, Bulk Send, admin phone commands, media+caption, Download, Quick Replies.
+- WhatsApp auto-reply settings are MySQL-only. No handoff auto-pause or `WA_AUTO_ANALYZE` runtime gate.
+
+## Data Rules
+- `0 = 0`; render `"0E-8"` as `0`, never `—`.
+- `NULL = —`.
+- Use `DECIMAL(20,8)`.
+- Never sum `reach`.
+- Preserve active legacy snapshot paths until separately verified: `snapshot_*`, `ads_snapshot_items`, `ad_accounts_info`.
+- `meta_extracted_nodes` and normalized `meta_*` tables currently share the hierarchy data path; do not delete or merge without migration/rollback review.
+
+## Known Pending
+- Verify live WhatsApp auto-reply end-to-end.
+- Reconcile hierarchy raw nodes vs normalized tables.
+- Add low-budget COD break-even and stop-loss guard.
+- WhatsApp Cloud API templates are optional/later.
+
 ## Adding a New Service Module
 
 1. Add the router and declare it in `backend/modules_registry.py` with a unique key and explicit `requires_auth`.
