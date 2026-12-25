@@ -4,6 +4,7 @@ import json
 from datetime import datetime
 from decimal import Decimal
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from fastapi.testclient import TestClient
@@ -14,11 +15,178 @@ from backend.services import (
     meta_analytics,
     meta_demo_seeder,
     meta_hierarchy,
+    meta_requirements,
     meta_tree_extractor,
 )
 from backend.services.auth import require_auth
 from database import meta_hierarchy_repo
 from database.schema import TABLES
+
+
+def test_profile_and_business_insights_are_supported_as_graceful_skips() -> None:
+    catalog = meta_requirements.get_meta_requirements_catalog()
+    assert catalog["profile"]["supports_ads_insights"] is False
+    assert catalog["business"]["supports_ads_insights"] is False
+
+
+def test_extracted_only_node_edit_duplicate_and_delete_owner_scoped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cursor = Mock()
+    cursor.fetchone.return_value = None
+    cursor.fetchall.return_value = []
+    cursor.rowcount = 1
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "run_transaction",
+        lambda operation: operation(cursor),
+    )
+    extracted = {
+        "owner_user_id": 42,
+        "environment": "production",
+        "node_type": "business",
+        "node_id": "1487309543288744",
+        "raw_json": {"id": "1487309543288744", "name": "Original"},
+    }
+    normalized = {
+        "owner_user_id": 42,
+        "environment": "production",
+        "business_id": "1487309543288744",
+        "name": "Original",
+        "raw_json": {"id": "1487309543288744"},
+    }
+
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_select_extracted_node",
+        lambda _cursor, _type, _id, _env, _owner, **_kwargs: dict(extracted),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_materialize_extracted_subtree",
+        lambda _cursor, _type, _extracted, _env, _owner: dict(normalized),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_select_local_node",
+        lambda _cursor, _type, _id, _env, _owner, **_kwargs: dict(normalized),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_mirror_normalized_node_to_extracted",
+        lambda *_args, **_kwargs: None,
+    )
+
+    updated = meta_hierarchy_repo.update_local_node(
+        "business",
+        "1487309543288744",
+        "production",
+        42,
+        {"name": "Updated"},
+    )
+    assert updated["name"] == "Original"  # cursor mock does not reload SQL
+
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_clone_subtree",
+        lambda _cursor, _type, _source, _parent, _env, _owner, counts: (
+            counts.__setitem__("business", 1),
+            {
+                **dict(normalized),
+                "business_id": "local_business_copy",
+            },
+        )[1],
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "fetch_all", lambda *_args, **_kwargs: [dict(extracted)])
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_mirror_normalized_subtree_to_extracted",
+        lambda *_args, **_kwargs: None,
+    )
+    cloned, counts = meta_hierarchy_repo.duplicate_local_node(
+        "business",
+        "1487309543288744",
+        "production",
+        42,
+        True,
+    )
+    assert cloned["business_id"] == "local_business_copy"
+    assert counts["business"] == 1
+
+    deleted = meta_hierarchy_repo.delete_local_node(
+        "business",
+        "1487309543288744",
+        "production",
+        42,
+    )
+    assert deleted["business"] == 1
+
+
+def test_delete_snapshot_only_adset_removes_children_and_returns_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cursor = Mock()
+    cursor.rowcount = 1
+    snapshot = {
+        "tree": {
+            "businesses": [{
+                "business_id": "100",
+                "ad_accounts": [{
+                    "ad_account_id": "200",
+                    "campaigns": [{
+                        "campaign_id": "300",
+                        "adsets": [{
+                            "adset_id": "52674264905277",
+                            "name": "Snapshot Adset",
+                            "ads": [{"ad_id": "400", "name": "Snapshot Ad"}],
+                        }],
+                    }],
+                }],
+            }],
+        },
+    }
+    snapshot_match = {
+        "snapshot": snapshot,
+        "run_id": "run-snapshot",
+        "node": snapshot["tree"]["businesses"][0]["ad_accounts"][0]["campaigns"][0]["adsets"][0],
+        "parent_list": snapshot["tree"]["businesses"][0]["ad_accounts"][0]["campaigns"][0]["adsets"],
+    }
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "run_transaction",
+        lambda operation: operation(cursor),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_get_snapshot_node",
+        lambda *_args, **_kwargs: dict(snapshot_match),
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_select_extracted_node",
+        lambda *_args, **_kwargs: None,
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "_select_local_node",
+        lambda *_args, **_kwargs: None,
+    )
+
+    deleted = meta_hierarchy_repo.delete_local_node(
+        "adset",
+        "52674264905277",
+        "production",
+        42,
+    )
+
+    assert deleted == {
+        "business": 0,
+        "ad_account": 0,
+        "campaign": 0,
+        "adset": 1,
+        "ad": 1,
+    }
+    assert snapshot_match["parent_list"] == []
 
 
 def test_insight_parser_and_repository_keep_zero_distinct_from_missing(

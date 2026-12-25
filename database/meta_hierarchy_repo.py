@@ -1,6 +1,7 @@
 """Persistence operations for the isolated Meta hierarchy data layer."""
 
 import json
+import copy
 from contextvars import ContextVar, Token
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -221,6 +222,33 @@ def _select_local_node(
             (owner_user_id, _validate_environment(environment), node_id),
         )
         row = cursor.fetchone()
+    if row is None:
+        extracted = _select_extracted_node(
+            cursor,
+            normalized_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=lock,
+        )
+        if extracted is not None:
+            local = _extracted_local_row(normalized_type, extracted)
+            external_id = str(local[str(spec["id_field"])])
+            cursor.execute(
+                f"SELECT * FROM `{spec['table']}` "
+                f"WHERE `owner_user_id` = %s AND `environment` = %s "
+                f"AND `{spec['id_field']}` = %s",
+                (owner_user_id, _validate_environment(environment), external_id),
+            )
+            if cursor.fetchone() is None:
+                _insert_local_row(cursor, normalized_type, local)
+            cursor.execute(
+                f"SELECT * FROM `{spec['table']}` "
+                f"WHERE `owner_user_id` = %s AND `environment` = %s "
+                f"AND `{spec['id_field']}` = %s{suffix}",
+                (owner_user_id, _validate_environment(environment), external_id),
+            )
+            row = cursor.fetchone()
     if row is None:
         return None
     decoded = _decode_rows([dict(row)])
@@ -592,6 +620,20 @@ def get_local_node(
         external_id = str(local[str(_local_spec(normalized_type)["id_field"])])
         if external_id == str(node_id) or str(extracted.get("id") or "") == str(node_id):
             return local
+    snapshot_match = _get_snapshot_node(
+        owner_user_id,
+        environment,
+        normalized_type,
+        node_id,
+    )
+    if snapshot_match is not None:
+        return {
+            "owner_user_id": owner_user_id,
+            "environment": environment,
+            str(spec["id_field"]): node_id,
+            "name": snapshot_match.get("name"),
+            "status": snapshot_match.get("status"),
+        }
     return None
 
 
@@ -621,6 +663,15 @@ def node_exists_local(
         if str(local.get(spec["id_field"]) or "") == str(node_id):
             return True
         if str(extracted.get("id") or "") == str(node_id):
+            return True
+    for run in fetch_all("meta_extract_runs", {"environment": environment}):
+        snapshot = run.get("snapshot_json")
+        if isinstance(snapshot, str):
+            try:
+                snapshot = json.loads(snapshot)
+            except (TypeError, ValueError):
+                continue
+        if isinstance(snapshot, dict) and _snapshot_contains_node(snapshot, node_type, node_id):
             return True
     return False
 
@@ -679,6 +730,30 @@ def update_local_node(
 ) -> dict[str, Any] | None:
     node_type = _normalize_local_node_type(node_type)
     def operation(cursor: Any) -> dict[str, Any] | None:
+        snapshot_match = _get_snapshot_node(
+            owner_user_id,
+            environment,
+            node_type,
+            node_id,
+            lock=True,
+            cursor=cursor,
+        )
+        extracted = _select_extracted_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        if extracted is not None:
+            _materialize_extracted_subtree(
+                cursor,
+                node_type,
+                extracted,
+                environment,
+                owner_user_id,
+            )
         current = _select_local_node(
             cursor,
             node_type,
@@ -688,24 +763,26 @@ def update_local_node(
             lock=True,
         )
         if current is None:
-            extracted = _select_extracted_node(
-                cursor,
-                node_type,
-                node_id,
-                environment,
-                owner_user_id,
-                lock=True,
-            )
-            if extracted is not None:
-                current = _materialize_extracted_subtree(
-                    cursor,
-                    node_type,
-                    extracted,
-                    environment,
+            if snapshot_match is None:
+                return None
+            changes = _normalize_local_fields(node_type, fields)
+            if not changes:
+                raise ValueError("At least one editable field is required.")
+            snapshot_match["node"].update({
+                field: value
+                for field, value in changes.items()
+                if field != "synced_at"
+            })
+            cursor.execute(
+                "UPDATE `meta_extract_runs` SET `snapshot_json` = %s "
+                "WHERE `id` = %s AND `owner_user_id` = %s",
+                (
+                    json.dumps(snapshot_match["snapshot"], separators=(",", ":"), default=str),
+                    snapshot_match["run_id"],
                     owner_user_id,
-                )
-        if current is None:
-            return None
+                ),
+            )
+            return snapshot_match["node"]
         changes = _normalize_local_fields(node_type, fields)
         if not changes:
             raise ValueError("At least one editable field is required.")
@@ -902,6 +979,30 @@ def duplicate_local_node(
 ) -> tuple[dict[str, Any] | None, dict[str, int]]:
     node_type = _normalize_local_node_type(node_type)
     def operation(cursor: Any) -> tuple[dict[str, Any] | None, dict[str, int]]:
+        snapshot_match = _get_snapshot_node(
+            owner_user_id,
+            environment,
+            node_type,
+            node_id,
+            lock=True,
+            cursor=cursor,
+        )
+        extracted = _select_extracted_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        if extracted is not None:
+            _materialize_extracted_subtree(
+                cursor,
+                node_type,
+                extracted,
+                environment,
+                owner_user_id,
+            )
         source = _select_local_node(
             cursor,
             node_type,
@@ -912,24 +1013,33 @@ def duplicate_local_node(
         )
         counts = {key: 0 for key in LOCAL_NODE_SPECS}
         if source is None:
-            extracted = _select_extracted_node(
-                cursor,
-                node_type,
-                node_id,
-                environment,
-                owner_user_id,
-                lock=True,
-            )
-            if extracted is not None:
-                source = _materialize_extracted_subtree(
-                    cursor,
-                    node_type,
-                    extracted,
-                    environment,
+            if snapshot_match is None:
+                return None, counts
+            source_node = snapshot_match["node"]
+            cloned_node = copy.deepcopy(source_node)
+            id_field = str(_local_spec(node_type)["id_field"])
+            old_id = str(cloned_node.get(id_field) or cloned_node.get("id") or node_id)
+            new_id = f"local_{old_id}_{str(uuid4())[:8]}"
+            cloned_node[id_field] = new_id
+            cloned_node["id"] = new_id
+            cloned_node["name"] = f"{cloned_node.get('name') or node_type} (Copy)"
+            if "status" in _LOCAL_NODE_FIELDS[node_type]:
+                cloned_node["status"] = "PAUSED"
+            parent_list = snapshot_match["parent_list"]
+            parent_list.append(cloned_node)
+            counts[node_type] = 1
+            if include_children:
+                _duplicate_snapshot_children(cloned_node, node_type, counts)
+            cursor.execute(
+                "UPDATE `meta_extract_runs` SET `snapshot_json` = %s "
+                "WHERE `id` = %s AND `owner_user_id` = %s",
+                (
+                    json.dumps(snapshot_match["snapshot"], separators=(",", ":"), default=str),
+                    snapshot_match["run_id"],
                     owner_user_id,
-                )
-        if source is None:
-            return None, counts
+                ),
+            )
+            return cloned_node, counts
         parent_type = _local_spec(node_type)["parent_type"]
         parent = None
         if parent_type is not None:
@@ -1005,6 +1115,30 @@ def delete_local_node(
     node_type = _normalize_local_node_type(node_type)
 
     def operation(cursor: Any) -> dict[str, int] | None:
+        snapshot_match = _get_snapshot_node(
+            owner_user_id,
+            environment,
+            node_type,
+            node_id,
+            lock=True,
+            cursor=cursor,
+        )
+        extracted_root = _select_extracted_node(
+            cursor,
+            node_type,
+            node_id,
+            environment,
+            owner_user_id,
+            lock=True,
+        )
+        if extracted_root is not None:
+            _materialize_extracted_subtree(
+                cursor,
+                node_type,
+                extracted_root,
+                environment,
+                owner_user_id,
+            )
         root = _select_local_node(
             cursor,
             node_type,
@@ -1013,26 +1147,27 @@ def delete_local_node(
             owner_user_id,
             lock=True,
         )
-        extracted_root = None
-        if root is None:
-            extracted_root = _select_extracted_node(
-                cursor,
-                node_type,
-                node_id,
-                environment,
-                owner_user_id,
-                lock=True,
-            )
-            if extracted_root is not None:
-                root = _materialize_extracted_subtree(
-                    cursor,
-                    node_type,
-                    extracted_root,
-                    environment,
+        if root is None and extracted_root is None:
+            if snapshot_match is None:
+                return None
+            counts = {key: 0 for key in LOCAL_NODE_SPECS}
+            counts[node_type] = 1
+            _count_snapshot_subtree(snapshot_match["node"], node_type, counts)
+            parent_list = snapshot_match["parent_list"]
+            parent_list[:] = [
+                item for item in parent_list
+                if item is not snapshot_match["node"]
+            ]
+            cursor.execute(
+                "UPDATE `meta_extract_runs` SET `snapshot_json` = %s "
+                "WHERE `id` = %s AND `owner_user_id` = %s",
+                (
+                    json.dumps(snapshot_match["snapshot"], separators=(",", ":"), default=str),
+                    snapshot_match["run_id"],
                     owner_user_id,
-                )
-        if root is None:
-            return None
+                ),
+            )
+            return counts
         selected: dict[str, list[dict[str, Any]]] = {
             key: [] for key in LOCAL_NODE_SPECS
         }
@@ -1078,7 +1213,8 @@ def delete_local_node(
             ):
                 collect(_LOCAL_CHILDREN[current_type][0], child)
 
-        collect(node_type, root)
+        if root is not None:
+            collect(node_type, root)
         counts = {key: 0 for key in LOCAL_NODE_SPECS}
         for current_type in _LOCAL_DELETE_ORDER:
             rows = selected[current_type]
@@ -1098,18 +1234,40 @@ def delete_local_node(
             )
             counts[current_type] = int(cursor.rowcount)
         for current_type in _LOCAL_DELETE_ORDER:
-            rows = selected[current_type]
+            rows = selected_extracted[current_type]
             if not rows:
                 continue
-            spec = _local_spec(current_type)
-            ids = [str(row[str(spec["id_field"])]) for row in rows]
+            ids: set[str] = set()
+            for row in rows:
+                decoded = _decode_extracted_row(dict(row))
+                ids.add(str(row.get("node_id") or "").strip())
+                ids.add(str(row.get("id") or "").strip())
+                ids.add(_extracted_id(
+                    current_type,
+                    decoded["raw_json"],
+                    decoded,
+                ))
+            ids.discard("")
             placeholders = ", ".join(["%s"] * len(ids))
             cursor.execute(
                 "DELETE FROM `meta_extracted_nodes` "
                 "WHERE `owner_user_id` = %s AND `environment` = %s "
                 "AND `node_type` = %s AND `node_id` IN (" + placeholders + ")",
-                (owner_user_id, _validate_environment(environment), current_type, *ids),
+                (owner_user_id, _validate_environment(environment), current_type, *sorted(ids)),
             )
+        for current_type in LOCAL_NODE_SPECS:
+            logical_ids: set[str] = set()
+            for row in selected_extracted[current_type]:
+                decoded = _decode_extracted_row(dict(row))
+                logical_ids.add(_extracted_id(
+                    current_type,
+                    decoded["raw_json"],
+                    decoded,
+                ))
+            for row in selected[current_type]:
+                spec = _local_spec(current_type)
+                logical_ids.add(str(row[str(spec["id_field"])]))
+            counts[current_type] = len(logical_ids)
         return counts
 
     return run_transaction(operation)
@@ -1708,6 +1866,31 @@ def _decimal_or_none(value: Any) -> Decimal | None:
     return parsed if parsed.is_finite() else None
 
 
+def _snapshot_contains_node(
+    snapshot: dict[str, Any],
+    node_type: str,
+    node_id: str,
+) -> bool:
+    spec = _local_spec(node_type)
+    id_field = str(spec["id_field"])
+    tree = snapshot.get("tree")
+
+    def visit(items: Any) -> bool:
+        if not isinstance(items, list):
+            return False
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get(id_field) or item.get("id") or "") == str(node_id):
+                return True
+            for child_key in ("ad_accounts", "campaigns", "adsets", "ads"):
+                if visit(item.get(child_key)):
+                    return True
+        return False
+
+    return visit(tree.get("businesses", []) if isinstance(tree, dict) else [])
+
+
 def _snapshot_entity(
     tree: Any,
     entity_level: str,
@@ -1736,6 +1919,117 @@ def _snapshot_entity(
         return None
 
     return visit(tree.get("businesses", []) if isinstance(tree, dict) else [])
+
+
+def _get_snapshot_node(
+    owner_user_id: int,
+    environment: str,
+    node_type: str,
+    node_id: str,
+    *,
+    lock: bool = False,
+    cursor: Any | None = None,
+) -> dict[str, Any] | None:
+    node_type = _normalize_local_node_type(node_type)
+    spec = _local_spec(node_type)
+    id_field = str(spec["id_field"])
+    suffix = " FOR UPDATE" if lock else ""
+    if cursor is not None:
+        cursor.execute(
+            """
+            SELECT `id`, `snapshot_json`
+            FROM `meta_extract_runs`
+            WHERE `owner_user_id` = %s AND `environment` = %s
+              AND `snapshot_json` IS NOT NULL
+            ORDER BY `started_at` DESC
+            LIMIT 1
+            """ + suffix,
+            (owner_user_id, _validate_environment(environment)),
+        )
+        run = cursor.fetchone()
+    else:
+        runs = list_extract_runs(owner_user_id, environment)
+        run = runs[0] if runs else None
+    if run is None:
+        return None
+    snapshot = run.get("snapshot_json")
+    if isinstance(snapshot, str):
+        snapshot = json.loads(snapshot)
+    if not isinstance(snapshot, dict):
+        return None
+    tree = snapshot.get("tree")
+
+    def visit(items: Any, parent_list: list[dict[str, Any]] | None = None) -> dict[str, Any] | None:
+        if not isinstance(items, list):
+            return None
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            if str(item.get(id_field) or item.get("id") or "") == str(node_id):
+                return {
+                    "snapshot": snapshot,
+                    "run_id": str(run["id"]),
+                    "node": item,
+                    "parent_list": parent_list if parent_list is not None else items,
+                }
+            for child_key in ("ad_accounts", "campaigns", "adsets", "ads"):
+                found = visit(item.get(child_key), item.get(child_key) if isinstance(item.get(child_key), list) else None)
+                if found is not None:
+                    return found
+        return None
+
+    return visit(tree.get("businesses", []) if isinstance(tree, dict) else [])
+
+
+def _count_snapshot_subtree(node: dict[str, Any], node_type: str, counts: dict[str, int]) -> None:
+    if node_type not in _LOCAL_CHILDREN:
+        return
+    child_type, _ = _LOCAL_CHILDREN[node_type]
+    child_key = {
+        "ad_account": "ad_accounts",
+        "campaign": "campaigns",
+        "adset": "adsets",
+        "ad": "ads",
+    }[child_type]
+    children = node.get(child_key)
+    if isinstance(children, list):
+        counts[child_type] += len(children)
+        for child in children:
+            if isinstance(child, dict):
+                _count_snapshot_subtree(child, child_type, counts)
+
+
+def _duplicate_snapshot_children(source: dict[str, Any], node_type: str, counts: dict[str, int]) -> None:
+    if node_type not in _LOCAL_CHILDREN:
+        return
+    child_type, _ = _LOCAL_CHILDREN[node_type]
+    child_key = {
+        "ad_account": "ad_accounts",
+        "campaign": "campaigns",
+        "adset": "adsets",
+        "ad": "ads",
+    }[child_type]
+    children = source.get(child_key)
+    if not isinstance(children, list):
+        return
+    duplicates: list[dict[str, Any]] = []
+    child_spec = _local_spec(child_type)
+    child_id_field = str(child_spec["id_field"])
+    for child in children:
+        if not isinstance(child, dict):
+            continue
+        cloned = copy.deepcopy(child)
+        old_id = str(cloned.get(child_id_field) or cloned.get("id") or "")
+        new_id = f"local_{old_id}_{str(uuid4())[:8]}"
+        cloned[child_id_field] = new_id
+        cloned["id"] = new_id
+        cloned["name"] = f"{cloned.get('name') or child_type} (Copy)"
+        if "status" in _LOCAL_NODE_FIELDS[child_type]:
+            cloned["status"] = "PAUSED"
+        counts[child_type] += 1
+        _duplicate_snapshot_children(cloned, child_type, counts)
+        duplicates.append(cloned)
+    source[child_key] = duplicates
 
 
 def _decode_rows(

@@ -51,6 +51,44 @@ function resultCount(row: MetaBreakdownRow): number | null {
   return messages === null && purchases === null ? null : (messages ?? 0) + (purchases ?? 0);
 }
 
+function aggregateHourlyRows(rows: MetaBreakdownRow[]): MetaBreakdownRow[] {
+  const groups = new Map<string, MetaBreakdownRow>();
+  for (const row of rows) {
+    const dimension = safeDimension(row);
+    const rangeMatch = dimension.match(/(?:\b\d{1,2}:\d{2}(?:–|-)\d{1,2}:\d{2}\b)/);
+    const hourMatch = dimension.match(/\b\d{1,2}:\d{2}\b/);
+    const key = rangeMatch?.[0] ?? hourMatch?.[0] ?? dimension;
+    const current = groups.get(key);
+    if (!current) {
+      groups.set(key, { ...row, dimension_key: key, reach: null });
+      continue;
+    }
+    for (const field of ["spend", "impressions", "clicks", "messages", "purchases"] as const) {
+      const left = metricNumber(current[field]);
+      const right = metricNumber(row[field]);
+      (current as unknown as Record<string, unknown>)[field] =
+        left === null && right === null ? null : (left ?? 0) + (right ?? 0);
+    }
+  }
+  return Array.from(groups.values()).map((row) => {
+    const spend = metricNumber(row.spend);
+    const impressions = metricNumber(row.impressions);
+    const clicks = metricNumber(row.clicks);
+    const messages = metricNumber(row.messages);
+    const purchases = metricNumber(row.purchases);
+    return {
+      ...row,
+      ctr: impressions ? String((clicks ?? 0) / impressions * 100) : null,
+      cpc: clicks ? String((spend ?? 0) / clicks) : null,
+      cost_per_result:
+        ((messages ?? 0) + (purchases ?? 0)) > 0 && spend !== null
+          ? String(spend / ((messages ?? 0) + (purchases ?? 0)))
+          : null,
+      reach: null,
+    };
+  });
+}
+
 function decisionFor(row: MetaBreakdownRow, target: number | null): "Scale" | "Watch" | "Stop / Fix" {
   const spend = metricNumber(row.spend) ?? 0;
   const results = resultCount(row);
@@ -224,6 +262,8 @@ export function MetaBreakdownsFeature() {
   const [extractOpen, setExtractOpen] = useState(false);
   const [selectedGroups, setSelectedGroups] = useState<MetaBreakdownGroup[]>(EXTRACTION_GROUPS);
   const [datePreset, setDatePreset] = useState("last_30d");
+  const [extractionSince, setExtractionSince] = useState("");
+  const [extractionUntil, setExtractionUntil] = useState("");
   const [extraction, setExtraction] = useState<MetaBreakdownExtractionResponse | null>(null);
   const [extracting, setExtracting] = useState(false);
   const [extractError, setExtractError] = useState("");
@@ -239,6 +279,7 @@ export function MetaBreakdownsFeature() {
   const [comparison, setComparison] = useState<Awaited<ReturnType<typeof metaHierarchyApi.compareExtractRuns>> | null>(null);
   const [comparisonError, setComparisonError] = useState("");
   const [extractLabel, setExtractLabel] = useState("");
+  const [extractionProviderId, setExtractionProviderId] = useState<number | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -324,6 +365,11 @@ export function MetaBreakdownsFeature() {
     ? undefined
     : extractRuns.find((run) => run.id === extractRunId)
       ?? (extractRunId === "latest" ? extractRuns[0] : undefined);
+  const extractionProviderIds = Array.from(new Set(
+    extractRuns
+      .map((run) => run.provider_id)
+      .filter((providerId): providerId is number => typeof providerId === "number"),
+  ));
 
   const duplicateSnapshot = async () => {
     if (!selectedRun) {
@@ -427,11 +473,15 @@ export function MetaBreakdownsFeature() {
       const result = await metaHierarchyApi.extractBreakdowns({
         environment,
         label: extractLabel.trim() || undefined,
+        extract_run_id: selectedRun?.id,
         ad_account_id: selected?.accountId,
         entity_id: selected?.id,
         entity_level: selected?.level,
         breakdown_groups: selectedGroups,
+        provider_id: extractionProviderId ?? selectedRun?.provider_id ?? undefined,
         date_preset: datePreset,
+        since: datePreset === "custom" ? extractionSince || undefined : undefined,
+        until: datePreset === "custom" ? extractionUntil || undefined : undefined,
       });
       setExtraction(result);
       setExtractLabel("");
@@ -463,7 +513,8 @@ export function MetaBreakdownsFeature() {
   const targetValue = targetCpr.trim() && Number.isFinite(Number(targetCpr)) && Number(targetCpr) >= 0
     ? Number(targetCpr)
     : null;
-  const decisionRows = rows.map((row) => {
+  const displayRows = group === "hourly" ? aggregateHourlyRows(rows) : rows;
+  const decisionRows = displayRows.map((row) => {
     const results = resultCount(row);
     const spend = metricNumber(row.spend);
     const cpr = metricNumber(row.cost_per_result)
@@ -573,7 +624,13 @@ export function MetaBreakdownsFeature() {
             <input type="date" value={dateStop} onChange={(event) => setDateStop(event.target.value)} />
           </label>
         </div>}
-        <button className={styles.primaryButton} type="button" onClick={() => { setExtractError(""); setExtractOpen(true); }}><Icon name="download" /> Extract Breakdowns</button>
+        <button className={styles.primaryButton} type="button" onClick={() => {
+          setExtractError("");
+          setExtractionProviderId(selectedRun?.provider_id ?? null);
+          setExtractionSince(dateStart || "");
+          setExtractionUntil(dateStop || "");
+          setExtractOpen(true);
+        }}><Icon name="download" /> Extract Breakdowns</button>
       </div>
       {treeError && <p className={styles.error} role="alert">{treeError}</p>}
       {actionMessage && <p className={styles.notice} role="status">{actionMessage}</p>}
@@ -732,8 +789,39 @@ export function MetaBreakdownsFeature() {
             <input value={extractLabel} onChange={(event) => setExtractLabel(event.target.value)} placeholder="Auto-name from entity and time window" />
           </label>
           <label className={styles.field}>Date preset
-            <select value={datePreset} onChange={(event) => setDatePreset(event.target.value)}><option value="last_7d">Last 7 days</option><option value="last_14d">Last 14 days</option><option value="last_30d">Last 30 days</option><option value="this_month">This month</option><option value="maximum">Maximum</option></select>
+            <select value={datePreset} onChange={(event) => setDatePreset(event.target.value)}>
+              <option value="last_7d">Last 7 days</option>
+              <option value="last_14d">Last 14 days</option>
+              <option value="last_30d">Last 30 days</option>
+              <option value="this_month">This month</option>
+              <option value="maximum">Maximum</option>
+              <option value="custom">Custom range</option>
+            </select>
           </label>
+          {datePreset === "custom" && (
+            <>
+              <label className={styles.field}>From
+                <input type="date" value={extractionSince} max={extractionUntil || undefined} onChange={(event) => setExtractionSince(event.target.value)} />
+              </label>
+              <label className={styles.field}>To
+                <input type="date" value={extractionUntil} min={extractionSince || undefined} onChange={(event) => setExtractionUntil(event.target.value)} />
+              </label>
+            </>
+          )}
+          {extractionProviderIds.length > 1 && (
+            <label className={styles.field}>Meta provider
+              <select
+                value={extractionProviderId ?? ""}
+                onChange={(event) => setExtractionProviderId(
+                  event.target.value ? Number(event.target.value) : null,
+                )}
+              >
+                {extractionProviderIds.map((providerId) => (
+                  <option value={providerId} key={providerId}>Provider {providerId}</option>
+                ))}
+              </select>
+            </label>
+          )}
           {extractError && <p className={styles.error} role="alert">{extractError}</p>}
           {extraction && (
             <p className={styles.notice} role="status">
@@ -750,7 +838,7 @@ export function MetaBreakdownsFeature() {
           </div>}
           <div className={styles.viewControls}>
             <button className={styles.button} type="button" onClick={() => setExtractOpen(false)}>Cancel</button>
-            <button className={styles.primaryButton} type="button" onClick={() => void runExtraction()} disabled={extracting || selectedGroups.length === 0}><Icon name="download" />{extracting ? "Extracting…" : "Confirm & Extract"}</button>
+            <button className={styles.primaryButton} type="button" onClick={() => void runExtraction()} disabled={extracting || selectedGroups.length === 0 || (datePreset === "custom" && (!extractionSince || !extractionUntil || extractionSince > extractionUntil))}><Icon name="download" />{extracting ? "Extracting…" : "Confirm & Extract"}</button>
           </div>
         </div>
       </Modal>}

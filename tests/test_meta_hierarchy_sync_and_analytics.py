@@ -503,6 +503,8 @@ def test_sync_routes_graph_calls_through_gateway_and_stores_raw_rows(
         "adsets": 1,
         "ads": 1,
         "insights": 4,
+        "insights_meta_returned": 4,
+        "insights_saved": 4,
     }
     account = stored["meta_ad_accounts"][0]
     assert account["amount_spent"] == 12.34

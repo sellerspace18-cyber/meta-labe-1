@@ -155,6 +155,39 @@ def test_publish_and_reply_endpoints_return_non_secret_results(
     assert reply.json() == {"comment_id": "comment-one", "replied": True}
 
 
+def test_meta_pages_fallbacks_from_accounts_field_error(monkeypatch) -> None:
+    def fake_get_all(endpoint, _token, **_kwargs):
+        if endpoint == "me/accounts":
+            raise MetaAPIError(
+                "(#100) Tried accessing nonexisting field (accounts)",
+                code=100,
+            )
+        if endpoint == "business-one/owned_pages":
+            return [{
+                "id": "page-owned",
+                "name": "Owned Page",
+                "access_token": "synthetic-owned-token",
+            }]
+        return []
+
+    monkeypatch.setattr(meta_pages, "_get_all", fake_get_all)
+    monkeypatch.setattr(
+        meta_pages,
+        "_get",
+        lambda endpoint, _token, **_kwargs: {
+            "id": endpoint,
+            "name": "Direct Page",
+        },
+    )
+
+    fetched = meta_pages.fetch_pages(
+        "synthetic-business-token",
+        business_ids=["business-one"],
+    )
+
+    assert [page["page_id"] for page in fetched["pages"]] == ["page-owned"]
+
+
 def test_meta_pages_fetches_multiple_pages_and_preserves_omitted_fields(
     monkeypatch,
 ) -> None:

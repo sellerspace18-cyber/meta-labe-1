@@ -4,6 +4,11 @@ from copy import deepcopy
 from typing import Any
 
 from backend.services.error_tracker import sanitize_error_message
+from backend.services.capability_hub import (
+    CapabilityHubError,
+    list_active_for_capability,
+    resolve_provider_runtime,
+)
 from database.providers_repo import (
     get_provider,
     get_provider_runtime_config,
@@ -334,6 +339,27 @@ def _active_token_exists(
         if spec["required_token_type"] == "page"
         else _USER_TOKEN_KEYS
     )
+    if owner_user_id is not None and provider_id is None:
+        capability = "meta_pages" if spec["required_token_type"] == "page" else "meta_ads_read"
+        candidates = list_active_for_capability(owner_user_id, capability)
+        candidate = next((item for item in candidates if item["ready"]), None)
+        if candidate is None:
+            return False, None
+        resolved_id = int(candidate["provider_id"])
+        try:
+            runtime = resolve_provider_runtime(
+                owner_user_id,
+                capability,
+                resolved_id,
+            )
+        except CapabilityHubError:
+            return False, resolved_id
+        values = runtime.get("decrypted_vars") or {}
+        exists = any(
+            str(values.get(key) or "").strip()
+            for key in token_keys
+        )
+        return exists, resolved_id
     if provider_id is None:
         registry = (
             get_provider_runtime_config(provider_slug)

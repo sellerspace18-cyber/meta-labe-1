@@ -276,6 +276,14 @@ def test_throttle_headers_are_json_parsed_and_missing_headers_are_safe(
     ) == []
     assert params_seen[0]["breakdowns"] == "publisher_platform,platform_position"
     assert params_seen[0]["level"] == "campaign"
+    assert client.fetch_insights_breakdown(
+        "act_10",
+        "placement",
+        level="campaign",
+        time_range={"since": "2026-12-01", "until": "2026-12-10"},
+    ) == []
+    assert params_seen[1]["time_range"] == '{"since":"2026-12-01","until":"2026-12-10"}'
+    assert "date_preset" not in params_seen[1]
     assert client.throttle_usage == {
         "X-Business-Use-Case-Usage": {"123": {"call_count": 4}},
         "X-FB-Ads-Insights-Throttle": {"acc_id_util_pct": 12},
@@ -301,6 +309,89 @@ def test_throttle_headers_are_json_parsed_and_missing_headers_are_safe(
         "X-Business-Use-Case-Usage": None,
         "X-FB-Ads-Insights-Throttle": None,
     }
+
+
+def test_extract_breakdowns_resolves_active_meta_ads_read_provider_when_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    credential_calls: list[tuple[int | None, str, int | None]] = []
+
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_ad_accounts",
+        lambda *_args, **_kwargs: [{
+            "ad_account_id": "act_10",
+            "business_id": "business-1",
+            "currency": "USD",
+        }],
+    )
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "list_campaigns",
+        lambda *_args, **_kwargs: [{
+            "campaign_id": "campaign-1",
+            "ad_account_id": "act_10",
+            "business_id": "business-1",
+        }],
+    )
+    monkeypatch.setattr(meta_hierarchy_repo, "list_adsets", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(meta_hierarchy_repo, "list_ads", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        meta_hierarchy_sync,
+        "check_extraction_readiness",
+        lambda *_args, **_kwargs: {"ready": True, "issues": []},
+    )
+
+    def resolve_credentials(
+        provider_id: int | None,
+        environment: str,
+        owner_user_id: int | None = None,
+    ) -> dict[str, Any]:
+        credential_calls.append((provider_id, environment, owner_user_id))
+        return {
+            "provider_id": 22,
+            "access_token": "active-token",
+            "api_version": "v26.0",
+            "app_id": "",
+            "owner_user_id": owner_user_id,
+        }
+
+    class FakeClient:
+        throttle_usage: dict[str, Any] = {}
+
+        def fetch_insights_breakdown(
+            self,
+            _entity_id: str,
+            _group: str,
+            _date_preset: str,
+            *,
+            level: str,
+        ) -> list[dict[str, Any]]:
+            assert level == "campaign"
+            return []
+
+    monkeypatch.setattr(meta_hierarchy_sync, "_resolve_credentials", resolve_credentials)
+    monkeypatch.setattr(meta_hierarchy_sync, "_graph_client", lambda _credentials: FakeClient())
+    monkeypatch.setattr(
+        meta_hierarchy_repo,
+        "upsert_insight_breakdown",
+        lambda _rows: 0,
+    )
+
+    result = meta_hierarchy_sync.extract_meta_breakdowns(
+        ad_account_id="act_10",
+        entity_id="campaign-1",
+        entity_level="campaign",
+        breakdown_groups=["demographics"],
+        provider_id=None,
+        owner_user_id=1,
+    )
+
+    assert credential_calls == [
+        (None, "production", 1),
+        (22, "production", 1),
+    ]
+    assert result["status"] == "ok"
 
 
 def test_sync_isolates_breakdown_group_failures_and_records_them(

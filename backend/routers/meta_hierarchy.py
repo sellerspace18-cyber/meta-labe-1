@@ -1172,10 +1172,31 @@ def extract_breakdowns(
     )
     if not label:
         raise HTTPException(status_code=422, detail="Snapshot name must not be empty.")
+    selected_provider_id = request.provider_id
+    if selected_provider_id is None and request.extract_run_id:
+        selected_run = meta_hierarchy_repo.get_extract_run(
+            request.extract_run_id,
+            workspace_owner_id,
+        )
+        if selected_run:
+            selected_provider_id = (
+                int(selected_run["provider_id"])
+                if selected_run.get("provider_id") is not None
+                else None
+            )
+    if selected_provider_id is None:
+        latest_runs = meta_hierarchy_repo.list_extract_runs(
+            workspace_owner_id,
+            request.environment,
+        )
+        for latest_run in latest_runs:
+            if latest_run.get("provider_id") is not None:
+                selected_provider_id = int(latest_run["provider_id"])
+                break
     extract_run_id = meta_hierarchy_repo.create_extract_run(
         workspace_owner_id,
         request.environment,
-        request.provider_id,
+        selected_provider_id,
         "breakdowns",
         target_id,
         label=label,
@@ -1188,8 +1209,10 @@ def extract_breakdowns(
             entity_id=request.entity_id,
             entity_level=request.entity_level,
             breakdown_groups=request.breakdown_groups,
-            provider_id=request.provider_id,
+            provider_id=selected_provider_id,
             date_preset=request.date_preset,
+            since=request.since.isoformat() if request.since else None,
+            until=request.until.isoformat() if request.until else None,
             owner_user_id=workspace_owner_id,
         )
     except Exception:

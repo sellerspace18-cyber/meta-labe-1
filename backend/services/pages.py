@@ -25,6 +25,7 @@ from database.pages_repo import (
 )
 from database.providers_repo import get_provider_runtime_config
 from database.repo import get_system_state
+from database import meta_hierarchy_repo
 from providers.meta.client import MetaAPIError, MetaProviderError
 from providers.meta.pages import (
     fetch_pages,
@@ -74,6 +75,20 @@ def _variables_map(registry: dict[str, Any]) -> dict[str, Any]:
     return variables
 
 
+def _credential_id_values(*values: Any) -> list[str]:
+    result: list[str] = []
+    for value in values:
+        if isinstance(value, (list, tuple, set)):
+            candidates = value
+        else:
+            candidates = str(value or "").replace(",", " ").split()
+        for candidate in candidates:
+            text = str(candidate).strip()
+            if text:
+                result.append(text)
+    return list(dict.fromkeys(result))
+
+
 def _ensure_pages_allowed(*, write: bool = False) -> None:
     config.reload_config()
     if (
@@ -113,6 +128,10 @@ def _resolve_pages_credentials(
             "api_version": str(variables.get("META_API_VERSION") or "v26.0"),
             "app_id": str(variables.get("META_APP_ID") or ""),
             "owner_user_id": owner_user_id,
+            "business_ids": _credential_id_values(
+                variables.get("META_BUSINESS_IDS"),
+                variables.get("META_BUSINESS_ID"),
+            ),
         }
 
     for provider_key in ("meta-pages", "META"):
@@ -140,6 +159,10 @@ def _resolve_pages_credentials(
                 "api_version": str(variables.get("META_API_VERSION") or "v21.0"),
                 "app_id": str(variables.get("META_APP_ID") or ""),
                 "owner_user_id": owner_user_id,
+                "business_ids": _credential_id_values(
+                    variables.get("META_BUSINESS_IDS"),
+                    variables.get("META_BUSINESS_ID"),
+                ),
             }
     raise MetaAPIError(
         "An enabled Meta provider in MySQL must contain an active Pages access token."
@@ -150,6 +173,28 @@ def sync_pages(owner_user_id: int | None = None) -> dict[str, Any]:
     _ensure_pages_allowed()
     try:
         credentials = _resolve_pages_credentials(owner_user_id)
+        fallback_page_ids = [
+            str(row.get("page_id") or "").strip()
+            for row in meta_hierarchy_repo.list_pages(
+                "production",
+                owner_user_id=owner_user_id,
+            )
+            if str(row.get("page_id") or "").strip()
+        ]
+        fallback_page_ids.extend(
+            str(row.get("page_id") or "").strip()
+            for row in list_page_rows(owner_user_id)
+            if str(row.get("page_id") or "").strip()
+        )
+        business_ids = [
+            str(value).strip()
+            for value in (
+                credentials.get("business_ids")
+                or credentials.get("META_BUSINESS_IDS")
+                or []
+            )
+            if str(value).strip()
+        ]
         fetched = execute_external_call(
             "meta_pages",
             "fetch_pages",
@@ -158,6 +203,8 @@ def sync_pages(owner_user_id: int | None = None) -> dict[str, Any]:
                 api_version=credentials["api_version"],
                 app_id=credentials["app_id"],
                 before_request=_ensure_pages_allowed,
+                business_ids=business_ids,
+                fallback_page_ids=list(dict.fromkeys(fallback_page_ids)),
             ),
         )
     except MetaProviderError as error:
@@ -180,7 +227,10 @@ def sync_pages(owner_user_id: int | None = None) -> dict[str, Any]:
         "posts_synced": posts_saved,
         "comments_synced": comments_saved,
         "insights_synced": insights_saved,
+        "meta_insights_returned": len(fetched.get("insights", [])),
+        "meta_insights_saved": insights_saved,
         "message": "Meta Pages, posts, comments, and insights synchronized.",
+        "errors": fetched.get("errors", []),
     }
 
 

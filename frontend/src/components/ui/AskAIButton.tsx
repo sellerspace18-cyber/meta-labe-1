@@ -122,11 +122,21 @@ export function AskAIButton({
       });
       setAnalysis(result);
     } catch (requestError) {
-      setAnalysisError(
-        isProviderUnavailable(requestError)
-          ? "No active AI chat provider is available for this workspace."
-          : "AI analysis is temporarily unavailable. Your page data and other features are unaffected.",
-      );
+      if (isProviderUnavailable(requestError)) {
+        setAnalysisError(
+          requestError instanceof ApiError
+            ? requestError.message
+            : "No active AI chat provider is available for this workspace.",
+        );
+      } else if (requestError instanceof ApiError) {
+        setAnalysisError(requestError.message);
+      } else {
+        setAnalysisError(
+          requestError instanceof Error
+            ? requestError.message
+            : "AI analysis is temporarily unavailable.",
+        );
+      }
     } finally {
       setAnalysisLoading(false);
     }

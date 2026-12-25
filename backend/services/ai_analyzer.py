@@ -84,6 +84,36 @@ def _sanitize_data(
 
 
 def _compact_data(value: Any) -> str:
+    if isinstance(value, dict) and isinstance(value.get("rows"), list):
+        rows = value["rows"]
+        if len(rows) > 24:
+            numeric_totals: dict[str, float] = {}
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                for key in ("spend", "reach", "impressions", "clicks", "messages", "purchases"):
+                    if key in row:
+                        try:
+                            numeric_totals[key] = numeric_totals.get(key, 0.0) + float(row[key])
+                        except (TypeError, ValueError):
+                            pass
+            value = {
+                **value,
+                "rows": rows[:24],
+                "summary": {
+                    "row_count": len(rows),
+                    "totals": numeric_totals,
+                    "note": "Reach is shown for context only and must never be summed.",
+                },
+                "truncated": True,
+            }
+    elif isinstance(value, list) and len(value) > 24:
+        value = {
+            "rows": value[:24],
+            "row_count": len(value),
+            "truncated": True,
+            "note": "Top 24 rows shown; reach must never be summed.",
+        }
     safe_data = _sanitize_data(value, {"nodes": 600, "chars": _MAX_DATA_CHARS})
     serialized = json.dumps(safe_data, ensure_ascii=True, separators=(",", ":"), default=str)
     if len(serialized) <= _MAX_DATA_CHARS:

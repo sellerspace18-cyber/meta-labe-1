@@ -519,6 +519,41 @@ def test_ai_analysis_returns_structured_capability_unavailable_error(monkeypatch
     }
 
 
+def test_ai_breakdown_analysis_summarizes_84_rows(monkeypatch) -> None:
+    runtime = {
+        "provider_id": 41,
+        "slug": "deepseek-team",
+        "name": "DeepSeek",
+        "preset": "deepseek",
+        "decrypted_vars": {"DEEPSEEK_API_KEY": "synthetic-provider-key"},
+    }
+    send = Mock(return_value='{"summary":"Hourly performance is stable.","whats_good":[],"whats_bad":[],"suggestions":[]}')
+    monkeypatch.setattr(ai_analyzer, "resolve_provider_runtime", Mock(return_value=runtime))
+    monkeypatch.setattr(ai_analyzer, "_send_runtime_chat", send)
+    monkeypatch.setattr(
+        ai_analyzer,
+        "execute_external_call",
+        lambda _provider, _operation, action: action(),
+    )
+
+    rows = [{"dimension_key": f"{hour}:00", "spend": "0", "reach": 0} for hour in range(84)]
+    response = TestClient(app).post(
+        "/api/ai-agent/analyze",
+        json={
+            "scope": "meta_breakdowns",
+            "title": "Hourly Breakdown",
+            "data": {"rows": rows},
+            "provider_id": 41,
+        },
+    )
+
+    assert response.status_code == 200
+    prompt = send.call_args.args[1]
+    assert "truncated" in prompt
+    assert "84" in prompt
+    assert "never be summed" in prompt
+
+
 def test_ai_analysis_preserves_plain_text_provider_response(monkeypatch) -> None:
     runtime = {
         "provider_id": 41,

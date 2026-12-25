@@ -538,13 +538,14 @@ class MetaHierarchyGraphClient:
             node_id = f"act_{node_id}"
         params: dict[str, Any] = {
             "breakdowns": ",".join(dimensions),
-            "date_preset": date_preset,
             "time_increment": time_increment,
         }
-        if level is not None:
-            params["level"] = level
         if time_range is not None:
             params["time_range"] = json.dumps(time_range, separators=(",", ":"))
+        else:
+            params["date_preset"] = date_preset
+        if level is not None:
+            params["level"] = level
         return self._get_all(
             f"{node_id}/insights",
             fields=_INSIGHT_FIELDS,

@@ -123,7 +123,10 @@ class PageSyncResponse(BaseModel):
     posts_synced: int
     comments_synced: int
     insights_synced: int
+    meta_insights_returned: int = 0
+    meta_insights_saved: int = 0
     message: str
+    errors: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PageMessageRequest(BaseModel):

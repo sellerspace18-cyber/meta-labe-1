@@ -3,7 +3,13 @@
 from collections.abc import Callable
 from typing import Any
 
-from providers.meta.client import meta_get, meta_get_all, meta_post
+from providers.meta.client import (
+    MetaAPIError,
+    MetaProviderError,
+    meta_get,
+    meta_get_all,
+    meta_post,
+)
 
 
 _PAGE_DISCOVERY_FIELDS = (
@@ -217,20 +223,74 @@ def fetch_pages(
     api_version: str = "v21.0",
     app_id: str = "",
     before_request: Callable[[], None] | None = None,
+    business_ids: list[str] | None = None,
+    fallback_page_ids: list[str] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     """Discover Pages and fetch each available Facebook and Instagram edge."""
-    discovered = _get_all(
-        "me/accounts",
-        access_token,
-        params={"fields": _PAGE_DISCOVERY_FIELDS},
-        before_request=before_request,
-        api_version=api_version,
-        app_id=app_id,
-    )
+    discovery_error: MetaProviderError | None = None
+    try:
+        discovered = _get_all(
+            "me/accounts",
+            access_token,
+            params={"fields": _PAGE_DISCOVERY_FIELDS},
+            before_request=before_request,
+            api_version=api_version,
+            app_id=app_id,
+        )
+    except MetaProviderError as error:
+        discovery_error = error
+        discovered = []
+        message = str(error).lower()
+        if "nonexisting field" not in message and "accounts" not in message:
+            raise
+
+    if discovery_error is not None:
+        for business_id in dict.fromkeys(str(value).strip() for value in (business_ids or []) if str(value).strip()):
+            for edge in ("owned_pages", "client_pages"):
+                try:
+                    discovered.extend(_get_all(
+                        f"{business_id}/{edge}",
+                        access_token,
+                        params={"fields": _PAGE_DISCOVERY_FIELDS},
+                        before_request=before_request,
+                        api_version=api_version,
+                        app_id=app_id,
+                    ))
+                except MetaProviderError:
+                    continue
+
+        seen_ids = {str(row.get("id") or "").strip() for row in discovered}
+        for page_id in dict.fromkeys(
+            str(value).strip()
+            for value in (fallback_page_ids or [])
+            if str(value).strip()
+        ):
+            if page_id in seen_ids:
+                continue
+            try:
+                direct = _get(
+                    page_id,
+                    access_token,
+                    params={"fields": "id,name,category,access_token"},
+                    before_request=before_request,
+                    api_version=api_version,
+                    app_id=app_id,
+                )
+            except MetaProviderError:
+                continue
+            if direct.get("id"):
+                discovered.append(direct)
+
+        if not discovered:
+            raise MetaAPIError(
+                "Meta Page discovery failed: the token cannot access Page assets. "
+                "Reconnect with pages_show_list and pages_read_engagement permissions."
+            ) from discovery_error
     pages: list[dict[str, Any]] = []
     posts: list[dict[str, Any]] = []
     comments: list[dict[str, Any]] = []
     insights: list[dict[str, Any]] = []
+    errors: list[dict[str, Any]] = []
 
     for discovery in discovered:
         raw_page_id = discovery.get("id")
@@ -308,19 +368,27 @@ def fetch_pages(
                 app_id=app_id,
             ))
 
-        insights.extend({
-            **item,
-            "page_id": page_id,
-        } for item in _collect_insights(
-            page_id,
-            request_token,
-            platform="FACEBOOK",
-            metrics=_FACEBOOK_INSIGHT_METRICS,
-            period="day",
-            before_request=before_request,
-            api_version=api_version,
-            app_id=app_id,
-        ))
+        try:
+            insights.extend({
+                **item,
+                "page_id": page_id,
+            } for item in _collect_insights(
+                page_id,
+                request_token,
+                platform="FACEBOOK",
+                metrics=_FACEBOOK_INSIGHT_METRICS,
+                period="day",
+                before_request=before_request,
+                api_version=api_version,
+                app_id=app_id,
+            ))
+        except MetaProviderError as error:
+            errors.append({
+                "step": "fetch_page_insights",
+                "entity_level": "page",
+                "entity_id": page_id,
+                "message": str(error),
+            })
 
         if ig_account_id:
             ig_id = str(ig_account_id)
@@ -366,38 +434,38 @@ def fetch_pages(
                     )
                     if comment:
                         comments.append(comment)
-            insights.extend({
-                **item,
-                "page_id": page_id,
-            } for item in _collect_insights(
-                ig_id,
-                request_token,
-                platform="INSTAGRAM",
-                metrics=_INSTAGRAM_DAILY_METRICS,
-                period="day",
-                before_request=before_request,
-                api_version=api_version,
-                app_id=app_id,
-            ))
-            insights.extend({
-                **item,
-                "page_id": page_id,
-            } for item in _collect_insights(
-                ig_id,
-                request_token,
-                platform="INSTAGRAM",
-                metrics="follower_count",
-                period="lifetime",
-                before_request=before_request,
-                api_version=api_version,
-                app_id=app_id,
-            ))
+            for metrics, period in (
+                (_INSTAGRAM_DAILY_METRICS, "day"),
+                ("follower_count", "lifetime"),
+            ):
+                try:
+                    insights.extend({
+                        **item,
+                        "page_id": page_id,
+                    } for item in _collect_insights(
+                        ig_id,
+                        request_token,
+                        platform="INSTAGRAM",
+                        metrics=metrics,
+                        period=period,
+                        before_request=before_request,
+                        api_version=api_version,
+                        app_id=app_id,
+                    ))
+                except MetaProviderError as error:
+                    errors.append({
+                        "step": "fetch_instagram_insights",
+                        "entity_level": "page",
+                        "entity_id": ig_id,
+                        "message": str(error),
+                    })
 
     return {
         "pages": pages,
         "posts": posts,
         "comments": comments,
         "insights": insights,
+        "errors": errors,
     }
 
 

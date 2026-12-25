@@ -332,6 +332,12 @@
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
   gap: 10px;
+}
+
+.segmentGrid {
+  position: relative;
+  isolation: isolate;
+  z-index: 0;
   margin-bottom: 16px;
 }
 
@@ -444,6 +450,8 @@
 .segmentCard {
   width: 100%;
   cursor: pointer;
+  position: relative;
+  z-index: 1;
 }
 
 .segmentCard dl {

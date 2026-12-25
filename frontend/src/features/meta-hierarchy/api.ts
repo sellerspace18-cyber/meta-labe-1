@@ -107,12 +107,15 @@ export const metaHierarchyApi = {
   extractBreakdowns: (values: {
     environment: MetaEnvironment;
     label?: string;
+    extract_run_id?: string;
     ad_account_id?: string;
     entity_id?: string;
     entity_level?: MetaEntityLevel;
     breakdown_groups: MetaBreakdownGroup[];
     provider_id?: number;
     date_preset: string;
+    since?: string;
+    until?: string;
   }) =>
     baseRequest<MetaBreakdownExtractionResponse>(
       "/api/meta-hierarchy/extract-breakdowns",

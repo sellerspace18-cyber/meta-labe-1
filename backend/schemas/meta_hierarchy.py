@@ -73,6 +73,7 @@ class MetaHierarchySyncResponse(BaseModel):
 class MetaBreakdownExtractRequest(BaseModel):
     environment: MetaEnvironment = "production"
     label: str | None = Field(default=None, min_length=1, max_length=255)
+    extract_run_id: str | None = Field(default=None, min_length=1, max_length=36)
     ad_account_id: str | None = Field(default=None, min_length=1, max_length=128)
     entity_id: str | None = Field(default=None, min_length=1, max_length=128)
     entity_level: MetaEntityLevel | None = None
@@ -83,6 +84,8 @@ class MetaBreakdownExtractRequest(BaseModel):
     )
     provider_id: int | None = Field(default=None, ge=1)
     date_preset: str = Field(default="last_30d", min_length=1, max_length=32)
+    since: date | None = None
+    until: date | None = None
 
 
 class MetaBreakdownExtractionResponse(BaseModel):

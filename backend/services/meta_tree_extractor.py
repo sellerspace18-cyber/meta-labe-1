@@ -42,6 +42,7 @@ _TOKEN_KEYS = {
 _COUNT_KEYS = (
     "profiles", "businesses", "ad_accounts", "pages", "campaigns",
     "adsets", "ads", "creatives", "insights",
+    "insights_meta_returned", "insights_saved",
 )
 
 
@@ -1196,6 +1197,7 @@ def extract_meta_node(
             )
         else:
             stored_insights: list[dict[str, Any]] = []
+            counts["insights_meta_returned"] += len(insight_rows)
             for insight in insight_rows:
                 try:
                     parsed = meta_hierarchy.parse_meta_insight_row(
@@ -1224,6 +1226,7 @@ def extract_meta_node(
                     meta_hierarchy_repo.upsert_insights(stored_insights)
                     if stored_insights else 0
                 )
+                counts["insights_saved"] += counts["insights"]
             except Exception as error:
                 _record_step_error(
                     result["errors"],

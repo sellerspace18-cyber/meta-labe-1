@@ -163,9 +163,13 @@ def _sync_business(
         "adsets": 0,
         "ads": 0,
         "insights": 0,
+        "insights_meta_returned": 0,
+        "insights_saved": 0,
     }
     if breakdown_groups:
         counts["breakdowns"] = 0
+        counts["breakdowns_meta_returned"] = 0
+        counts["breakdowns_saved"] = 0
     failures: list[str] = []
 
     def record_failure(operation: str, error: Exception) -> None:
@@ -312,6 +316,7 @@ def _sync_business(
             )
             if insight_rows is None:
                 continue
+            counts["insights_meta_returned"] += len(insight_rows)
             stored: list[dict[str, Any]] = []
             attempted_unknown_ads: set[str] = set()
             for raw in insight_rows:
@@ -367,6 +372,7 @@ def _sync_business(
                 )
                 if upserted is not None:
                     counts["insights"] += upserted
+                    counts["insights_saved"] += upserted
 
         for breakdown_group in breakdown_groups:
             try:
@@ -377,6 +383,7 @@ def _sync_business(
                         date_preset,
                         level=level,
                     )
+                    counts["breakdowns_meta_returned"] += len(raw_rows)
                     parsed_rows = [
                         meta_hierarchy.parse_meta_breakdown_row(
                             raw,
@@ -393,9 +400,9 @@ def _sync_business(
                         for item in parsed_rows:
                             item["owner_user_id"] = owner_user_id
                     if parsed_rows:
-                        counts["breakdowns"] += (
-                            meta_hierarchy_repo.upsert_insight_breakdown(parsed_rows)
-                        )
+                        saved = meta_hierarchy_repo.upsert_insight_breakdown(parsed_rows)
+                        counts["breakdowns"] += saved
+                        counts["breakdowns_saved"] += saved
             except Exception as error:
                 record_failure(
                     f"breakdown_{breakdown_group}:{account_id}",
@@ -573,6 +580,8 @@ def extract_meta_breakdowns(
     breakdown_groups: list[str] | None = None,
     provider_id: int | None = None,
     date_preset: str = "last_30d",
+    since: str | None = None,
+    until: str | None = None,
     owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     groups = tuple(dict.fromkeys(breakdown_groups or _BREAKDOWN_GROUPS))
@@ -588,6 +597,16 @@ def extract_meta_breakdowns(
         raise ValueError("Unsupported Meta environment.")
     if not date_preset.strip():
         raise ValueError("date_preset must not be empty")
+    if provider_id is None and owner_user_id is not None:
+        try:
+            resolved_credentials = _resolve_credentials(
+                None,
+                environment,
+                owner_user_id,
+            )
+            provider_id = resolved_credentials["provider_id"]
+        except Exception:
+            provider_id = None
 
     account_rows = (
         meta_hierarchy_repo.list_ad_accounts(environment)
@@ -783,12 +802,21 @@ def extract_meta_breakdowns(
     errors: list[dict[str, Any]] = []
     for group in groups:
         try:
-            rows = client.fetch_insights_breakdown(
-                selected_entity_id,
-                group,
-                date_preset,
-                level=selected_level,
-            )
+            if since and until:
+                rows = client.fetch_insights_breakdown(
+                    selected_entity_id,
+                    group,
+                    date_preset,
+                    level=selected_level,
+                    time_range={"since": since, "until": until},
+                )
+            else:
+                rows = client.fetch_insights_breakdown(
+                    selected_entity_id,
+                    group,
+                    date_preset,
+                    level=selected_level,
+                )
             meta_returned += len(rows)
             parsed = [
                 meta_hierarchy.parse_meta_breakdown_row(
