@@ -1,8 +1,11 @@
 """Conversation storage and approved sending for the WhatsApp Web bridge."""
 
 import base64
+import json
 import re
 import threading
+import random
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -32,10 +35,19 @@ from database.whatsapp_web_repo import (
     update_reply_draft,
     upsert_customer_profile,
     upsert_session,
-    set_ai_handoff,
-    is_ai_paused,
-    set_session_ai_handoff,
-    is_session_ai_paused,
+    update_session_settings,
+    set_session_auto_reply_enabled,
+    set_customer_ai_paused,
+    is_customer_ai_paused,
+    set_auto_reply_trace,
+    get_auto_reply_trace as get_persisted_auto_reply_trace,
+    list_quick_replies,
+    create_quick_reply,
+    update_quick_reply,
+    delete_quick_reply,
+    create_bulk_job,
+    get_bulk_job,
+    update_bulk_job,
 )
 from backend.services.ai_agent import AIAgentProviderError, _send_runtime_chat
 from backend.services.capability_hub import CapabilityHubError, resolve_provider_runtime
@@ -66,9 +78,69 @@ class WhatsAppSendRateLimitError(RuntimeError):
     """Raised when a session has reached its hourly outbound send limit."""
 
 
-_AI_DEBOUNCE_SECONDS = 4.0
 _AI_DEBOUNCE_TIMERS: dict[tuple[int, str, str], threading.Timer] = {}
 _AI_DEBOUNCE_MESSAGES: dict[tuple[int, str, str], list[str]] = {}
+
+
+def normalize_whatsapp_phone(value: str) -> str:
+    """Normalize Moroccan and international identifiers to digits-only WhatsApp JIDs."""
+    cleaned = str(value or "").strip()
+    cleaned = cleaned.split("@", 1)[0].split(":", 1)[-1].strip()
+    digits = re.sub(r"\D", "", cleaned)
+    if digits.startswith("2120") and len(digits) >= 13:
+        digits = "212" + digits[4:]
+    elif digits.startswith("212") and len(digits) >= 13:
+        digits = "212" + digits[3:].lstrip("0")
+    elif digits.startswith("0") and len(digits) == 10:
+        digits = "212" + digits[1:]
+    return digits
+
+
+def _set_auto_reply_trace(
+    owner_user_id: int,
+    session_id: str,
+    *,
+    incoming_timestamp: str | None = None,
+    phone_number: str | None = None,
+    step: str,
+    status: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    timestamp = None
+    if incoming_timestamp:
+        timestamp = datetime.fromisoformat(incoming_timestamp)
+    try:
+        return set_auto_reply_trace(
+            owner_user_id,
+            session_id,
+            phone_number=phone_number,
+            incoming_timestamp=timestamp,
+            step=step,
+            status=status,
+            reason=reason,
+        )
+    except Exception as error:
+        log_error(
+            ErrorCode.DB_QUERY_ERR,
+            "backend.services.whatsapp_web",
+            f"Auto-reply trace persistence failed: {error}",
+        )
+        return {
+            "incoming_timestamp": incoming_timestamp,
+            "step": step,
+            "status": status,
+            "reason": reason,
+            "updated_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat(),
+            "steps": [],
+        }
+
+
+def get_auto_reply_trace(
+    owner_user_id: int,
+    session_id: str,
+) -> dict[str, Any]:
+    _assert_session_owner(session_id, owner_user_id)
+    return get_persisted_auto_reply_trace(owner_user_id, session_id)
 
 
 def pause_ai_for_conversation(
@@ -77,9 +149,9 @@ def pause_ai_for_conversation(
     phone_number: str,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
-    phone_number = str(phone_number).strip().lstrip("+")
+    phone_number = normalize_whatsapp_phone(phone_number)
     _assert_session_owner(session_id, owner_user_id)
-    return set_ai_handoff(owner_user_id, session_id, phone_number, True)
+    return set_customer_ai_paused(owner_user_id, session_id, phone_number, True) or {}
 
 
 def resume_ai_for_conversation(
@@ -88,9 +160,9 @@ def resume_ai_for_conversation(
     phone_number: str,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
-    phone_number = str(phone_number).strip().lstrip("+")
+    phone_number = normalize_whatsapp_phone(phone_number)
     _assert_session_owner(session_id, owner_user_id)
-    return set_ai_handoff(owner_user_id, session_id, phone_number, False)
+    return set_customer_ai_paused(owner_user_id, session_id, phone_number, False) or {}
 
 
 def ai_is_paused(
@@ -100,19 +172,39 @@ def ai_is_paused(
 ) -> bool:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    return is_session_ai_paused(owner_user_id, session_id)
+    session = get_session(session_id, owner_user_id)
+    if session is not None and bool(session.get("auto_reply_enabled", True)) is False:
+        return True
+    phone_number = str(phone_number).strip().lstrip("+")
+    return bool(phone_number) and is_customer_ai_paused(owner_user_id, session_id, phone_number)
 
 
 def pause_ai_for_session(owner_user_id: int, session_id: str) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    return set_session_ai_handoff(owner_user_id, session_id, True)
+    session = set_session_auto_reply_enabled(owner_user_id, session_id, False)
+    return {
+        **(session or {}),
+        "owner_user_id": owner_user_id,
+        "session_id": session_id,
+        "auto_reply_enabled": False,
+        "ai_paused": True,
+        "paused": True,
+    }
 
 
 def resume_ai_for_session(owner_user_id: int, session_id: str) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    return set_session_ai_handoff(owner_user_id, session_id, False)
+    session = set_session_auto_reply_enabled(owner_user_id, session_id, True)
+    return {
+        **(session or {}),
+        "owner_user_id": owner_user_id,
+        "session_id": session_id,
+        "auto_reply_enabled": True,
+        "ai_paused": False,
+        "paused": False,
+    }
 
 
 def _publish_ai_status(
@@ -181,11 +273,19 @@ def _flush_ai_auto_reply(
     combined = " ".join(_AI_DEBOUNCE_MESSAGES.pop(key, [])).strip()
     _AI_DEBOUNCE_TIMERS.pop(key, None)
     if not combined:
+        _set_auto_reply_trace(owner_user_id, session_id, step="gate_check", status="error", reason="Empty message")
         return {"sent": False, "reason": "Empty message"}
     if ai_is_paused(owner_user_id, session_id, phone_number):
+        _set_auto_reply_trace(owner_user_id, session_id, step="gate_check", status="skipped", reason="AI paused")
         return {"sent": False, "reason": "AI paused"}
+    session_record = get_session(session_id, owner_user_id)
+    if session_record is not None and session_record.get("auto_reply_enabled") is False:
+        _set_auto_reply_trace(owner_user_id, session_id, step="gate_check", status="skipped", reason="Session auto-reply is OFF")
+        return {"sent": False, "reason": "Session auto-reply is OFF"}
     send_started = False
     try:
+        _set_auto_reply_trace(owner_user_id, session_id, step="gate_check", status="passed")
+        _set_auto_reply_trace(owner_user_id, session_id, step="ai_call", status="generating")
         runtime = resolve_provider_runtime(owner_user_id, "ai_chat")
         variables = runtime["decrypted_vars"]
         model = str(
@@ -219,13 +319,17 @@ def _flush_ai_auto_reply(
                 runtime,
                 prompt,
                 model,
-                system_prompt="Reply to the WhatsApp customer only. Never claim unavailable facts.",
+                system_prompt=str(
+                    (session_record or {}).get("ai_system_prompt")
+                    or "Reply to the WhatsApp customer only. Never claim unavailable facts."
+                ).strip(),
             ),
         )
         reply = str(reply).strip()
         if not reply:
             raise AIAgentProviderError("The AI provider returned an empty reply.")
         send_started = True
+        _set_auto_reply_trace(owner_user_id, session_id, step="4_outbound_send", status="sending")
         _ensure_session_send_allowed(session_id, owner_user_id)
         result = execute_external_call(
             "whatsapp_web",
@@ -263,9 +367,21 @@ def _flush_ai_auto_reply(
             "phone_number": phone_number,
             "message_id": message.get("id"),
         })
+        _set_auto_reply_trace(owner_user_id, session_id, step="ai_call", status="received")
+        _set_auto_reply_trace(owner_user_id, session_id, step="sent", status="sent")
+        _set_auto_reply_trace(owner_user_id, session_id, step="4_outbound_send", status="sent")
         return {"sent": True, "reply": reply}
     except (CapabilityHubError, AIAgentProviderError, WhatsAppSendRateLimitError, LookupError, ValueError, Exception) as error:
         reason = str(error).strip() or "Unknown AI or send error"
+        _set_auto_reply_trace(
+            owner_user_id,
+            session_id,
+            incoming_timestamp=message_timestamp.isoformat() if "message_timestamp" in locals() else None,
+            phone_number=phone_number,
+            step="sent" if send_started else "ai_call",
+            status="error",
+            reason=reason,
+        )
         event_type = (
             "send_failed"
             if send_started or isinstance(
@@ -273,6 +389,13 @@ def _flush_ai_auto_reply(
                 (LookupError, WhatsAppSendRateLimitError),
             )
             else "ai_error"
+        )
+        _set_auto_reply_trace(
+            owner_user_id,
+            session_id,
+            step="error",
+            status="failed",
+            reason=reason,
         )
         log_error(
             ErrorCode.INTERNAL_ERR,
@@ -287,6 +410,36 @@ def _flush_ai_auto_reply(
             reason,
         )
         return {"sent": False, "reason": reason}
+
+
+def _run_scheduled_ai_auto_reply(
+    owner_user_id: int,
+    session_id: str,
+    phone_number: str,
+) -> None:
+    try:
+        _flush_ai_auto_reply(owner_user_id, session_id, phone_number)
+    except Exception as error:
+        reason = str(error).strip() or "Scheduled AI reply failed unexpectedly"
+        _set_auto_reply_trace(
+            owner_user_id,
+            session_id,
+            step="error",
+            status="failed",
+            reason=reason,
+        )
+        log_error(
+            ErrorCode.INTERNAL_ERR,
+            "backend.services.whatsapp_web",
+            f"Scheduled AI reply failed: {reason}",
+        )
+        _publish_ai_status(
+            "ai_error",
+            owner_user_id,
+            session_id,
+            phone_number,
+            reason,
+        )
 
 
 def _schedule_ai_auto_reply(
@@ -305,9 +458,18 @@ def _schedule_ai_auto_reply(
     existing = _AI_DEBOUNCE_TIMERS.get(key)
     if existing is not None:
         existing.cancel()
+    session_record = get_session(session_id, owner_user_id)
+    try:
+        debounce_seconds = int((session_record or {}).get("debounce_seconds", 2))
+    except (TypeError, ValueError):
+        debounce_seconds = 2
+    debounce_seconds = max(0, min(debounce_seconds, 10))
+    if debounce_seconds == 0:
+        _run_scheduled_ai_auto_reply(owner_user_id, session_id, phone_number)
+        return
     timer = threading.Timer(
-        _AI_DEBOUNCE_SECONDS,
-        _flush_ai_auto_reply,
+        float(debounce_seconds),
+        _run_scheduled_ai_auto_reply,
         args=(owner_user_id, session_id, phone_number),
     )
     timer.daemon = True
@@ -435,51 +597,59 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
     if event_type != "inbound_message":
         raise ValueError("WhatsApp Web webhook event type is invalid.")
 
+    session_record = get_session(session_id)
+    owner_user_id = (
+        int(session_record["owner_user_id"])
+        if session_record and session_record.get("owner_user_id") is not None
+        else None
+    )
     if payload.get("from_me") is True:
-        session_record = get_session(session_id)
-        owner_user_id = (
-            int(session_record["owner_user_id"])
-            if session_record and session_record.get("owner_user_id") is not None
-            else None
-        )
         if owner_user_id is None:
             return {"received": True, "inserted": False, "ignored": "fromMe"}
-        own_number = str(
-            session_record.get("phone_number") or ""
-        ).strip().lstrip("+").split("@")[0].split(":")[0]
-        conversation_number = str(
-            payload.get("conversation_id") or ""
-        ).strip().split("@")[0].split(":")[0].lstrip("+")
-        payload_number = str(
-            payload.get("phone_number") or ""
-        ).strip().split("@")[0].split(":")[0].lstrip("+")
+        own_number = normalize_whatsapp_phone(str(session_record.get("phone_number") or ""))
+        conversation_number = normalize_whatsapp_phone(str(payload.get("conversation_id") or ""))
+        payload_number = normalize_whatsapp_phone(str(payload.get("phone_number") or ""))
+        admin_number = normalize_whatsapp_phone(str(session_record.get("admin_phone") or ""))
+        admin_number = admin_number or own_number
         is_own_self_message = bool(
             own_number
-            and own_number == conversation_number
-            and own_number == payload_number
+            and (
+                own_number == conversation_number
+                or own_number == payload_number
+                or admin_number == conversation_number
+                or admin_number == payload_number
+            )
         )
         if not is_own_self_message:
             return {"received": True, "inserted": False, "ignored": "fromMe external"}
         command = str(payload.get("text") or "").strip().lower()
-        if command not in {"pause", "resume", "on"}:
+        if command not in {"pause", "resume", "on", "status"}:
             return {"received": True, "inserted": False, "ignored": "fromMe"}
-        paused = command == "pause"
-        if paused:
+        if command == "pause":
             pause_ai_for_session(owner_user_id, session_id)
-        else:
+            paused = True
+            confirmation = "Auto-reply paused."
+        elif command in {"resume", "on"}:
             resume_ai_for_session(owner_user_id, session_id)
-        publish_event("ai_handoff", {
-            "owner_user_id": owner_user_id,
-            "session_id": session_id,
-            "phone_number": own_number,
-            "ai_paused": paused,
-            "source": "self-message",
-        })
+            paused = False
+            confirmation = "Auto-reply resumed."
+        else:
+            paused = not bool((get_session(session_id, owner_user_id) or {}).get("auto_reply_enabled", True))
+            confirmation = f"Auto-reply {'OFF' if paused else 'ON'} - {session_record.get('display_name') or session_id}"
+        try:
+            execute_external_call(
+                "whatsapp_web",
+                "send_admin_command_confirmation",
+                lambda: send_bridge_message(session_id, admin_number or own_number, confirmation),
+                account_or_session=session_id,
+            )
+        except Exception as error:
+            log_error(ErrorCode.META_API_ERR, "backend.services.whatsapp_web", f"Admin command confirmation send failed: {error}")
         return {
             "received": True,
             "inserted": False,
             "ai_paused": paused,
-            "ignored": "self-message command",
+            "ignored": "admin-self-message command",
         }
     phone_number = str(payload.get("phone_number") or "").strip()
     conversation_id = str(payload.get("conversation_id") or "").strip()
@@ -488,6 +658,41 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         or conversation_id == "status@broadcast"
     ):
         return {"received": True, "inserted": False, "ignored": "unsupported conversation"}
+    normalized_sender = normalize_whatsapp_phone(phone_number)
+    normalized_conversation = normalize_whatsapp_phone(conversation_id)
+    if owner_user_id is not None:
+        admin_number = normalize_whatsapp_phone(str(session_record.get("admin_phone") or ""))
+        own_number = normalize_whatsapp_phone(str(session_record.get("phone_number") or ""))
+        command = str(payload.get("text") or "").strip().lower()
+        is_admin_sender = bool(admin_number) and normalized_sender == admin_number
+        is_self_chat = bool(own_number) and (
+            normalized_sender == own_number
+            or normalized_conversation == own_number
+        )
+        if command in {"pause", "resume", "on", "status"} and (is_admin_sender or is_self_chat):
+            if command == "pause":
+                pause_ai_for_session(owner_user_id, session_id)
+                paused = True
+                confirmation = "Auto-reply paused."
+            elif command in {"resume", "on"}:
+                resume_ai_for_session(owner_user_id, session_id)
+                paused = False
+                confirmation = "Auto-reply resumed."
+            else:
+                paused = not bool((get_session(session_id, owner_user_id) or {}).get("auto_reply_enabled", True))
+                confirmation = f"Auto-reply {'OFF' if paused else 'ON'} - {session_record.get('display_name') or session_id}"
+            try:
+                execute_external_call(
+                    "whatsapp_web",
+                    "send_admin_command_confirmation",
+                    lambda: send_bridge_message(session_id, normalized_sender or normalized_conversation, confirmation),
+                    account_or_session=session_id,
+                )
+            except Exception as error:
+                log_error(ErrorCode.META_API_ERR, "backend.services.whatsapp_web", f"Admin command confirmation send failed: {error}")
+            return {"received": True, "inserted": False, "ai_paused": paused, "ignored": "admin command"}
+        if command in {"pause", "resume", "on", "status"}:
+            return {"received": True, "inserted": False, "ignored": "control command from non-admin"}
     text = str(payload.get("text") or "").strip() or _interactive_reply_text(payload)
     message_type = str(payload.get("message_type") or "text").strip().lower()
     if message_type not in {"text", "image", "video", "audio", "document"}:
@@ -500,11 +705,26 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         or not conversation_id
     ):
         raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
-    phone_number = phone_number.lstrip("+")
-    owner_user_id = None
+    phone_number = normalize_whatsapp_phone(phone_number)
+    if not phone_number:
+        raise ValueError("WhatsApp Web inbound message is missing valid conversation data.")
+    session_record = get_session(session_id)
+    owner_user_id = (
+        int(session_record["owner_user_id"])
+        if session_record and session_record.get("owner_user_id") is not None
+        else None
+    )
     record_inbound_traffic("whatsapp_web", "inbound_message", session_id)
 
     message_timestamp = _timestamp(payload.get("timestamp"))
+    if owner_user_id is not None:
+        _set_auto_reply_trace(
+            owner_user_id,
+            session_id,
+            incoming_timestamp=message_timestamp.isoformat(),
+            step="received",
+            status="received",
+        )
     extracted_fields = {
         "extracted_product": payload.get("extracted_product"),
         "extracted_intent": payload.get("extracted_intent"),
@@ -528,13 +748,6 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         "message_timestamp": message_timestamp,
     })
     if inserted:
-        if config.WA_AUTO_ANALYZE:
-            session_record = get_session(session_id)
-            owner_user_id = (
-                int(session_record["owner_user_id"])
-                if session_record and session_record.get("owner_user_id") is not None
-                else None
-            )
         profile_fields = {
             "last_channel_type": "whatsapp_web",
             "last_session_id": session_id,
@@ -564,31 +777,33 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
         if (
             owner_user_id is not None
             and not ai_is_paused(owner_user_id, session_id, phone_number)
-            and config.WA_AUTO_ANALYZE
         ):
+            _set_auto_reply_trace(
+                owner_user_id,
+                session_id,
+                incoming_timestamp=message_timestamp.isoformat(),
+                step="gate_check",
+                status="passed",
+            )
             _schedule_ai_auto_reply(
                 owner_user_id,
                 session_id,
                 phone_number,
                 text,
             )
-        if config.WA_AUTO_ANALYZE:
-            try:
-                draft = analyze_inbound_message(
-                    phone_number,
-                    session_id,
-                    int(message["id"]),
-                    channel_type="whatsapp_web",
-                )
-                if draft is not None:
-                    publish_event("draft_update", {
-                        "session_id": session_id,
-                        "phone_number": phone_number,
-                        "message_id": message.get("id"),
-                        "draft_id": draft.get("id"),
-                    })
-            except Exception:
-                pass
+        elif owner_user_id is not None:
+            reason = "AI paused for session/thread"
+            session_record = get_session(session_id, owner_user_id)
+            if session_record is not None and session_record.get("auto_reply_enabled") is False:
+                reason = "Session auto-reply is OFF"
+            _set_auto_reply_trace(
+                owner_user_id,
+                session_id,
+                incoming_timestamp=message_timestamp.isoformat(),
+                step="gate_check",
+                status="skipped",
+                reason=reason,
+            )
     return {"received": True, "inserted": inserted, "message_id": message.get("id")}
 
 
@@ -650,6 +865,7 @@ def list_sessions_with_bridge(
     return [
         {
             **session,
+            "auto_reply_enabled": bool(session.get("auto_reply_enabled", True)),
             "ai_paused": ai_is_paused(
                 owner_user_id,
                 str(session["session_id"]),
@@ -691,7 +907,13 @@ def session_status(
         last_error=result.get("last_error"),
         owner_user_id=owner_user_id,
     )
-    return result
+    session = get_session(session_id, owner_user_id)
+    return {
+        **result,
+        **(session or {}),
+        "auto_reply_enabled": bool((session or {}).get("auto_reply_enabled", True)),
+        "ai_paused": ai_is_paused(owner_user_id, session_id, "") if owner_user_id is not None else False,
+    }
 
 
 def logout_session(
@@ -715,17 +937,40 @@ def rename_session(
     session_id: str,
     display_name: str | None,
     owner_user_id: int | None = None,
+    admin_phone: str | None = None,
+    auto_reply_enabled: bool | None = None,
+    ai_system_prompt: str | None = None,
+    debounce_seconds: int | None = None,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
     cleaned_name = display_name.strip() if display_name else None
     if cleaned_name is not None and len(cleaned_name) > 100:
         raise ValueError("Display name must be 100 characters or fewer.")
-    session = (
-        update_session_display_name(session_id, cleaned_name)
-        if owner_user_id is None
-        else update_session_display_name(session_id, cleaned_name, owner_user_id)
-    )
+    cleaned_admin = normalize_whatsapp_phone(admin_phone) if admin_phone else None
+    if admin_phone and not cleaned_admin:
+        raise ValueError("Admin phone must contain a valid international or local number.")
+    if (
+        cleaned_admin is None
+        and auto_reply_enabled is None
+        and ai_system_prompt is None
+        and debounce_seconds is None
+    ):
+        session = (
+            update_session_display_name(session_id, cleaned_name)
+            if owner_user_id is None
+            else update_session_display_name(session_id, cleaned_name, owner_user_id)
+        )
+    else:
+        session = update_session_settings(
+            session_id,
+            display_name=cleaned_name,
+            admin_phone=cleaned_admin,
+            auto_reply_enabled=auto_reply_enabled,
+            ai_system_prompt=ai_system_prompt,
+            debounce_seconds=debounce_seconds,
+            owner_user_id=owner_user_id,
+        )
     if session is None:
         raise LookupError("WhatsApp session was not found.")
     publish_event("session_status", session)
@@ -780,13 +1025,12 @@ def customers(
         limit=limit,
         owner_user_id=owner_user_id,
     )
-    ai_paused = (
-        ai_is_paused(owner_user_id, session_id, "")
-        if session_id is not None and owner_user_id is not None
-        else False
-    )
     return [
-        {**profile, "ai_paused": ai_paused}
+        {
+            **profile,
+            "ai_paused": bool(profile.get("ai_paused", False))
+            or bool(ai_is_paused(owner_user_id, session_id, str(profile.get("phone_number") or ""))),
+        }
         for profile in profiles
     ]
 
@@ -914,16 +1158,161 @@ def _cleanup_orphan_media(filenames: list[str]) -> None:
             )
 
 
+def list_saved_replies(owner_user_id: int) -> list[dict[str, Any]]:
+    return list_quick_replies(owner_user_id)
+
+
+def save_quick_reply(owner_user_id: int, title: str, body: str) -> dict[str, Any]:
+    cleaned_title = str(title or "").strip()
+    cleaned_body = str(body or "").strip()
+    if not cleaned_title or not cleaned_body:
+        raise ValueError("Quick-reply title and body are required.")
+    if len(cleaned_title) > 100 or len(cleaned_body) > 2000:
+        raise ValueError("Quick-reply title or body is too long.")
+    return create_quick_reply(owner_user_id, cleaned_title, cleaned_body)
+
+
+def update_saved_reply(
+    owner_user_id: int,
+    reply_id: int,
+    title: str,
+    body: str,
+) -> dict[str, Any]:
+    cleaned_title = str(title or "").strip()
+    cleaned_body = str(body or "").strip()
+    if not cleaned_title or not cleaned_body:
+        raise ValueError("Quick-reply title and body are required.")
+    if len(cleaned_title) > 100 or len(cleaned_body) > 2000:
+        raise ValueError("Quick-reply title or body is too long.")
+    updated = update_quick_reply(owner_user_id, reply_id, cleaned_title, cleaned_body)
+    if updated is None:
+        raise LookupError("Quick reply was not found.")
+    return updated
+
+
+def remove_quick_reply(owner_user_id: int, reply_id: int) -> dict[str, bool]:
+    return {"deleted": delete_quick_reply(owner_user_id, reply_id)}
+
+
+def ai_socket_status(owner_user_id: int) -> dict[str, Any]:
+    try:
+        runtime = resolve_provider_runtime(owner_user_id, "ai_chat")
+        return {
+            "configured": True,
+            "connected": True,
+            "provider": runtime.get("name") or runtime.get("preset") or "AI",
+            "preset": runtime.get("preset"),
+            "slug": runtime.get("slug"),
+        }
+    except CapabilityHubError as error:
+        return {
+            "configured": False,
+            "connected": False,
+            "provider": None,
+            "preset": None,
+            "slug": None,
+            "reason": str(error),
+        }
+
+
+def normalize_bulk_phone_list(values: list[str]) -> list[str]:
+    normalized: list[str] = []
+    seen: set[str] = set()
+    for raw in values:
+        phone = normalize_whatsapp_phone(str(raw or ""))
+        if phone and phone not in seen:
+            seen.add(phone)
+            normalized.append(phone)
+    return normalized
+
+
+def create_bulk_send(
+    owner_user_id: int,
+    session_id: str,
+    recipients: list[str],
+    text: str | None,
+    delay_min: int = 12,
+    delay_max: int = 25,
+) -> dict[str, Any]:
+    _assert_session_owner(session_id, owner_user_id)
+    delay_min = max(5, int(delay_min))
+    delay_max = max(delay_min, int(delay_max))
+    phones = normalize_bulk_phone_list(recipients)
+    if not phones:
+        raise ValueError("At least one valid phone number is required.")
+    cleaned_text = str(text or "").strip()
+    if not cleaned_text:
+        raise ValueError("Bulk message text is required.")
+    recipient_rows = [{"phone_number": phone, "name": "", "status": "Pending", "reason": None} for phone in phones]
+    job_id = uuid.uuid4().hex
+    job = create_bulk_job(
+        job_id,
+        owner_user_id,
+        session_id,
+        cleaned_text,
+        None,
+        None,
+        delay_min,
+        delay_max,
+        recipient_rows,
+    )
+    update_bulk_job(job_id, owner_user_id, status="RUNNING")
+
+    def worker() -> None:
+        job_state = get_bulk_job(job_id, owner_user_id)
+        if not job_state:
+            return
+        rows = job_state.get("recipients") or []
+        for index, row in enumerate(rows):
+            latest = get_bulk_job(job_id, owner_user_id)
+            if latest and (latest.get("cancel_requested") or latest.get("status") == "CANCELLED"):
+                break
+            phone = str(row.get("phone_number") or "")
+            personalized = cleaned_text.replace("{name}", str(row.get("name") or "").strip())
+            try:
+                send_message({
+                    "session_id": session_id,
+                    "phone_number": phone,
+                    "text": personalized,
+                }, owner_user_id)
+                row["status"] = "Sent"
+                row["reason"] = None
+            except Exception as error:
+                row["status"] = "Failed"
+                row["reason"] = str(error).strip() or "Bulk send failed"
+            update_bulk_job(job_id, owner_user_id, recipients=rows)
+            if index < len(rows) - 1:
+                threading.Event().wait(random.randint(delay_min, delay_max))
+        latest = get_bulk_job(job_id, owner_user_id)
+        if latest and latest.get("cancel_requested"):
+            update_bulk_job(job_id, owner_user_id, status="CANCELLED")
+        else:
+            update_bulk_job(job_id, owner_user_id, status="COMPLETED")
+
+    threading.Thread(target=worker, daemon=True, name=f"wa-bulk-{job_id[:8]}").start()
+    return get_bulk_job(job_id, owner_user_id) or {}
+
+
+def get_bulk_send(owner_user_id: int, job_id: str) -> dict[str, Any] | None:
+    return get_bulk_job(job_id, owner_user_id)
+
+
+def cancel_bulk_send(owner_user_id: int, job_id: str) -> dict[str, Any]:
+    job = get_bulk_job(job_id, owner_user_id)
+    if job is None:
+        raise LookupError("Bulk send job was not found.")
+    return update_bulk_job(job_id, owner_user_id, status="CANCELLED", cancel_requested=True) or job
+
+
 def send_message(
     values: dict[str, Any],
     owner_user_id: int | None = None,
 ) -> dict[str, Any]:
     session_id = _validate_session_id(str(values["session_id"]))
     _assert_session_owner(session_id, owner_user_id)
-    phone_number = str(values["phone_number"]).strip()
+    phone_number = normalize_whatsapp_phone(str(values["phone_number"]))
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
-    phone_number = phone_number.lstrip("+")
     text = str(values["text"]).strip()
     _ensure_session_send_allowed(session_id, owner_user_id)
     result = execute_external_call(
@@ -970,10 +1359,9 @@ def send_media_message(
 ) -> dict[str, Any]:
     session_id = _validate_session_id(session_id)
     _assert_session_owner(session_id, owner_user_id)
-    phone_number = str(phone_number).strip()
+    phone_number = normalize_whatsapp_phone(phone_number)
     if not _PHONE_NUMBER_PATTERN.fullmatch(phone_number):
         raise ValueError("Phone number must contain 7 to 15 digits.")
-    phone_number = phone_number.lstrip("+")
     if media_type not in {"image", "video", "audio", "document"}:
         raise ValueError("Media type must be image, video, audio, or document.")
     mime_matches = (

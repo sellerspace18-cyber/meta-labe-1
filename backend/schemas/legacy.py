@@ -231,6 +231,7 @@ class WhatsAppWebCustomerUpdate(BaseModel):
     last_tone: str | None = Field(default=None, max_length=64)
     anomaly_flag: bool | None = None
     anomaly_reason: str | None = Field(default=None, max_length=2000)
+    ai_paused: bool | None = None
 
     @model_validator(mode="after")
     def update_must_include_a_field(self) -> "WhatsAppWebCustomerUpdate":
@@ -245,6 +246,27 @@ class WhatsAppWebSessionUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     display_name: str | None = Field(default=None, max_length=100)
+    admin_phone: str | None = Field(default=None, max_length=32)
+    auto_reply_enabled: bool | None = None
+    ai_system_prompt: str | None = Field(default=None, max_length=10000)
+    debounce_seconds: int | None = Field(default=None, ge=0, le=10)
+
+
+class WhatsAppWebQuickReplyCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    title: str = Field(min_length=1, max_length=100)
+    body: str = Field(min_length=1, max_length=2000)
+
+
+class WhatsAppWebBulkSendCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    session_id: str = Field(min_length=2, max_length=40)
+    recipients: list[str] = Field(default_factory=list, max_length=1000)
+    text: str = Field(min_length=1, max_length=2000)
+    delay_min: int = Field(default=12, ge=5, le=3600)
+    delay_max: int = Field(default=25, ge=5, le=3600)
 
 
 class WhatsAppWebDraftApproveRequest(BaseModel):

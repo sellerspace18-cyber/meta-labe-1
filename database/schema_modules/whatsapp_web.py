@@ -4,28 +4,6 @@ from typing import Any
 
 
 TABLES: dict[str, dict[str, Any]] = {
-    "wa_ai_handoff": {
-        "create_sql": """
-            CREATE TABLE IF NOT EXISTS wa_ai_handoff (
-                owner_user_id INT NOT NULL,
-                session_id VARCHAR(64) NOT NULL,
-                phone_number VARCHAR(32) NOT NULL,
-                paused BOOLEAN NOT NULL DEFAULT TRUE,
-                paused_at DATETIME NULL,
-                resumed_at DATETIME NULL,
-                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
-                    ON UPDATE CURRENT_TIMESTAMP,
-                PRIMARY KEY (owner_user_id, session_id, phone_number),
-                INDEX idx_wa_ai_handoff_session_phone (session_id, phone_number)
-            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-        """,
-        "columns": (
-            "owner_user_id", "session_id", "phone_number", "paused",
-            "paused_at", "resumed_at", "updated_at",
-        ),
-        "primary_key": ("owner_user_id", "session_id", "phone_number"),
-        "tenant_owned": True,
-    },
     "wa_messages": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_messages (
@@ -91,6 +69,7 @@ TABLES: dict[str, dict[str, Any]] = {
             CREATE TABLE IF NOT EXISTS wa_customer_profiles (
                 session_id VARCHAR(64) NOT NULL,
                 phone_number VARCHAR(32) NOT NULL,
+                ai_paused BOOLEAN NOT NULL DEFAULT FALSE,
                 extracted_name VARCHAR(255) NULL,
                 last_channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
                 last_session_id VARCHAR(64) NULL,
@@ -109,12 +88,18 @@ TABLES: dict[str, dict[str, Any]] = {
             ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
         """,
         "columns": (
-            "session_id", "phone_number", "extracted_name", "last_channel_type",
+            "session_id", "phone_number", "ai_paused", "extracted_name", "last_channel_type",
             "last_session_id", "last_product", "last_intent", "last_tone",
             "anomaly_flag", "anomaly_reason", "total_messages",
             "last_message_at", "created_at", "updated_at",
         ),
         "primary_key": ("session_id", "phone_number"),
+        "add_columns": {
+            "ai_paused": (
+                "ALTER TABLE wa_customer_profiles ADD COLUMN "
+                "ai_paused BOOLEAN NOT NULL DEFAULT FALSE"
+            ),
+        },
     },
     "wa_reply_drafts": {
         "create_sql": """
@@ -190,6 +175,32 @@ TABLES: dict[str, dict[str, Any]] = {
         ),
         "primary_key": ("id",),
     },
+    "wa_auto_reply_traces": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_auto_reply_traces (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                owner_user_id INT NOT NULL,
+                session_id VARCHAR(64) NOT NULL,
+                phone_number VARCHAR(32) NULL,
+                incoming_timestamp DATETIME NULL,
+                step VARCHAR(32) NOT NULL,
+                status VARCHAR(32) NOT NULL,
+                reason TEXT NULL,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_auto_reply_traces_owner_session
+                    (owner_user_id, session_id, updated_at),
+                INDEX idx_wa_auto_reply_traces_phone
+                    (owner_user_id, session_id, phone_number)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "owner_user_id", "session_id", "phone_number",
+            "incoming_timestamp", "step", "status", "reason", "updated_at",
+        ),
+        "primary_key": ("id",),
+        "tenant_owned": True,
+    },
     "wa_web_sessions": {
         "create_sql": """
             CREATE TABLE IF NOT EXISTS wa_web_sessions (
@@ -198,6 +209,10 @@ TABLES: dict[str, dict[str, Any]] = {
                 status VARCHAR(32) NOT NULL,
                 phone_number VARCHAR(32) NULL,
                 display_name VARCHAR(100) NULL,
+                admin_phone VARCHAR(32) NULL,
+                auto_reply_enabled BOOLEAN NOT NULL DEFAULT TRUE,
+                ai_system_prompt TEXT NULL,
+                debounce_seconds INT NOT NULL DEFAULT 2,
                 last_error TEXT NULL,
                 updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
                     ON UPDATE CURRENT_TIMESTAMP,
@@ -206,13 +221,28 @@ TABLES: dict[str, dict[str, Any]] = {
         """,
         "columns": (
             "session_id", "owner_user_id", "status", "phone_number", "display_name",
-            "last_error", "updated_at",
+            "admin_phone", "auto_reply_enabled", "ai_system_prompt",
+            "debounce_seconds", "last_error", "updated_at",
         ),
         "primary_key": ("session_id",),
         "tenant_owned": True,
         "add_columns": {
             "owner_user_id": (
                 "ALTER TABLE wa_web_sessions ADD COLUMN owner_user_id INT NULL"
+            ),
+            "admin_phone": (
+                "ALTER TABLE wa_web_sessions ADD COLUMN admin_phone VARCHAR(32) NULL"
+            ),
+            "auto_reply_enabled": (
+                "ALTER TABLE wa_web_sessions ADD COLUMN "
+                "auto_reply_enabled BOOLEAN NOT NULL DEFAULT TRUE"
+            ),
+            "ai_system_prompt": (
+                "ALTER TABLE wa_web_sessions ADD COLUMN ai_system_prompt TEXT NULL"
+            ),
+            "debounce_seconds": (
+                "ALTER TABLE wa_web_sessions ADD COLUMN "
+                "debounce_seconds INT NOT NULL DEFAULT 2"
             ),
         },
         "add_indexes": {
@@ -221,6 +251,51 @@ TABLES: dict[str, dict[str, Any]] = {
                 "idx_wa_web_sessions_owner (owner_user_id)"
             ),
         },
+    },
+    "wa_quick_replies": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_quick_replies (
+                id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT PRIMARY KEY,
+                owner_user_id INT NOT NULL,
+                title VARCHAR(100) NOT NULL,
+                body TEXT NOT NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_quick_replies_owner (owner_user_id, updated_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": ("id", "owner_user_id", "title", "body", "created_at", "updated_at"),
+        "primary_key": ("id",),
+        "tenant_owned": True,
+    },
+    "wa_bulk_jobs": {
+        "create_sql": """
+            CREATE TABLE IF NOT EXISTS wa_bulk_jobs (
+                id VARCHAR(64) NOT NULL PRIMARY KEY,
+                owner_user_id INT NOT NULL,
+                session_id VARCHAR(64) NOT NULL,
+                status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+                text TEXT NULL,
+                media_filename VARCHAR(255) NULL,
+                media_mime VARCHAR(128) NULL,
+                delay_min INT NOT NULL DEFAULT 12,
+                delay_max INT NOT NULL DEFAULT 25,
+                cancel_requested BOOLEAN NOT NULL DEFAULT FALSE,
+                recipients JSON NULL,
+                created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+                    ON UPDATE CURRENT_TIMESTAMP,
+                INDEX idx_wa_bulk_jobs_owner_session (owner_user_id, session_id, created_at)
+            ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        """,
+        "columns": (
+            "id", "owner_user_id", "session_id", "status", "text",
+            "media_filename", "media_mime", "delay_min", "delay_max",
+            "cancel_requested", "recipients", "created_at", "updated_at",
+        ),
+        "primary_key": ("id",),
+        "tenant_owned": True,
     },
     "messaging_channels": {
         "create_sql": """

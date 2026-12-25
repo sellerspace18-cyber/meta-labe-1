@@ -15,6 +15,8 @@ from backend.schemas import (
     WhatsAppWebSendRequest,
     WhatsAppWebSessionUpdate,
     WhatsAppWebWebhookRequest,
+    WhatsAppWebQuickReplyCreate,
+    WhatsAppWebBulkSendCreate,
 )
 from backend.services import whatsapp_web as whatsapp_web_service
 from backend.services.whatsapp_events import subscribe, unsubscribe
@@ -118,6 +120,24 @@ def get_session_status(
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
 
+@router.get("/sessions/{session_id}/auto-reply-trace")
+def get_auto_reply_trace(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.get_auto_reply_trace(workspace_owner_id, session_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+
+
+@router.get("/ai/socket-status")
+def get_ai_socket_status(
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    return whatsapp_web_service.ai_socket_status(workspace_owner_id)
+
+
 @router.post("/sessions/{session_id}/logout")
 def logout_session(
     session_id: str,
@@ -142,6 +162,10 @@ def update_session(
             session_id,
             request.display_name,
             workspace_owner_id,
+            request.admin_phone,
+            request.auto_reply_enabled,
+            request.ai_system_prompt,
+            request.debounce_seconds,
         )
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
@@ -245,20 +269,52 @@ def delete_customer(
     return {"deleted": True}
 
 
+@router.post("/customers/ai/pause")
+def pause_customer_ai_missing_phone(
+    session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    raise HTTPException(status_code=400, detail="A customer phone number is required.")
+
+
+@router.post("/customers/ai/resume")
+def resume_customer_ai_missing_phone(
+    session_id: str = Query(..., min_length=2, max_length=40),
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    raise HTTPException(status_code=400, detail="A customer phone number is required.")
+
+
 @router.post("/customers/{phone_number}/ai/pause")
 def pause_customer_ai(
     phone_number: str,
     session_id: str = Query(..., min_length=2, max_length=40),
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
+    normalized_phone = phone_number.strip().lstrip("+")
+    if ":" in normalized_phone:
+        prefix, normalized_phone = normalized_phone.split(":", 1)
+        if prefix != session_id:
+            raise HTTPException(status_code=400, detail="The customer identifier does not belong to this session.")
+        normalized_phone = normalized_phone.strip()
+    if not normalized_phone:
+        raise HTTPException(status_code=400, detail="A customer phone number is required.")
     try:
-        result = whatsapp_web_service.pause_ai_for_session(
+        whatsapp_web_service.customer_thread(
+            session_id,
+            normalized_phone,
+            workspace_owner_id,
+        )
+        result = whatsapp_web_service.pause_ai_for_conversation(
             workspace_owner_id,
             session_id,
+            normalized_phone,
         )
-        return {"ai_paused": True, "handoff": result}
+        return {"ai_paused": True, "customer": result}
     except LookupError:
-        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+        raise HTTPException(status_code=404, detail="Customer or WhatsApp session was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
 
 
 @router.post("/customers/{phone_number}/ai/resume")
@@ -267,12 +323,50 @@ def resume_customer_ai(
     session_id: str = Query(..., min_length=2, max_length=40),
     workspace_owner_id: int = Depends(_workspace_owner_id),
 ) -> dict[str, Any]:
+    normalized_phone = phone_number.strip().lstrip("+")
+    if ":" in normalized_phone:
+        prefix, normalized_phone = normalized_phone.split(":", 1)
+        if prefix != session_id:
+            raise HTTPException(status_code=400, detail="The customer identifier does not belong to this session.")
+        normalized_phone = normalized_phone.strip()
+    if not normalized_phone:
+        raise HTTPException(status_code=400, detail="A customer phone number is required.")
     try:
-        result = whatsapp_web_service.resume_ai_for_session(
+        whatsapp_web_service.customer_thread(
+            session_id,
+            normalized_phone,
+            workspace_owner_id,
+        )
+        result = whatsapp_web_service.resume_ai_for_conversation(
             workspace_owner_id,
             session_id,
+            normalized_phone,
         )
-        return {"ai_paused": False, "handoff": result}
+        return {"ai_paused": False, "customer": result}
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Customer or WhatsApp session was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from None
+
+
+@router.post("/sessions/{session_id}/ai/pause")
+def pause_session_ai(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.pause_ai_for_session(workspace_owner_id, session_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+
+
+@router.post("/sessions/{session_id}/ai/resume")
+def resume_session_ai(
+    session_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.resume_ai_for_session(workspace_owner_id, session_id)
     except LookupError:
         raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
 
@@ -357,6 +451,98 @@ def discard_draft(
         raise HTTPException(status_code=404, detail="Reply draft was not found.") from None
     except ValueError as error:
         raise HTTPException(status_code=409, detail=str(error)) from None
+
+
+@router.get("/quick-replies")
+def list_quick_replies(workspace_owner_id: int = Depends(_workspace_owner_id)) -> list[dict[str, Any]]:
+    return whatsapp_web_service.list_saved_replies(workspace_owner_id)
+
+
+@router.post("/quick-replies")
+def create_quick_reply(
+    request: WhatsAppWebQuickReplyCreate,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.save_quick_reply(
+            workspace_owner_id,
+            request.title,
+            request.body,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.patch("/quick-replies/{reply_id}")
+def update_quick_reply(
+    reply_id: int,
+    request: WhatsAppWebQuickReplyCreate,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.update_saved_reply(
+            workspace_owner_id,
+            reply_id,
+            request.title,
+            request.body,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Quick reply was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.delete("/quick-replies/{reply_id}")
+def delete_quick_reply(
+    reply_id: int,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, bool]:
+    result = whatsapp_web_service.remove_quick_reply(workspace_owner_id, reply_id)
+    if not result["deleted"]:
+        raise HTTPException(status_code=404, detail="Quick reply was not found.")
+    return result
+
+
+@router.post("/bulk-send")
+def create_bulk_send(
+    request: WhatsAppWebBulkSendCreate,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.create_bulk_send(
+            workspace_owner_id,
+            request.session_id,
+            request.recipients,
+            request.text,
+            request.delay_min,
+            request.delay_max,
+        )
+    except LookupError:
+        raise HTTPException(status_code=404, detail="WhatsApp session was not found.") from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+@router.get("/bulk-send/{job_id}")
+def get_bulk_send(
+    job_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    job = whatsapp_web_service.get_bulk_send(workspace_owner_id, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Bulk send job was not found.")
+    return job
+
+
+@router.post("/bulk-send/{job_id}/cancel")
+def cancel_bulk_send(
+    job_id: str,
+    workspace_owner_id: int = Depends(_workspace_owner_id),
+) -> dict[str, Any]:
+    try:
+        return whatsapp_web_service.cancel_bulk_send(workspace_owner_id, job_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Bulk send job was not found.") from None
 
 
 @router.post("/messages/send")

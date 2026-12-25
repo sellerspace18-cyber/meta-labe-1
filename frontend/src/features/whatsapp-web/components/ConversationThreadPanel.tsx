@@ -1,10 +1,14 @@
 "use client";
 
 import Image from "next/image";
-import { useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 
 import { AskAIButton, CollapsibleSection, CopyButton, DetailDrawer, EmptyState, Icon, Panel } from "@/components/ui";
-import { whatsappMediaUrl } from "../api";
+import {
+  fetchWhatsAppQuickReplies,
+  whatsappMediaUrl,
+  type WhatsAppQuickReply,
+} from "../api";
 import styles from "../WhatsAppWebFeature.module.css";
 import type {
   WhatsAppCustomer,
@@ -128,6 +132,7 @@ export function ConversationThreadPanel({
   const [deleteThreadConfirmation, setDeleteThreadConfirmation] = useState(false);
   const [deleteMessageConfirmation, setDeleteMessageConfirmation] = useState<number | string | null>(null);
   const [localError, setLocalError] = useState("");
+  const [quickReplies, setQuickReplies] = useState<WhatsAppQuickReply[]>([]);
   const mediaFileInput = useRef<HTMLInputElement>(null);
   const messages = thread?.messages ?? [];
   const drafts = thread?.drafts ?? [];
@@ -139,6 +144,13 @@ export function ConversationThreadPanel({
     ? draftEdit.text
     : pendingDraft?.original_draft ?? "";
   const busy = Boolean(working) || mediaSending;
+  const aiControlDisabled = busy || !sessionId.trim() || !customer;
+
+  useEffect(() => {
+    void fetchWhatsAppQuickReplies()
+      .then(setQuickReplies)
+      .catch((error) => setLocalError(error instanceof Error ? error.message : "Quick replies could not be loaded."));
+  }, []);
 
   function startEditingProfile() {
     if (!customer) return;
@@ -275,26 +287,33 @@ export function ConversationThreadPanel({
               </div>
             </div>
             <div className={styles.headerActions}>
+              {!customer && (
+                <span className={styles.anomalyBadge} title="Select a customer/thread to control AI">
+                  Select a customer/thread
+                </span>
+              )}
               {customer.ai_paused ? (
                 <>
-                  <span className={styles.anomalyBadge}>AI PAUSED</span>
+                  <span className={styles.anomalyBadge}>AI: OFF</span>
                   <button
                     className="button button-secondary"
                     type="button"
-                    disabled={busy}
+                    disabled={aiControlDisabled}
+                    title={aiControlDisabled ? "Select a customer/thread to control AI" : undefined}
                     onClick={() => void onResumeAI()}
                   >
-                    Resume Auto-Reply
+                    Resume AI
                   </button>
                 </>
               ) : (
                 <button
                   className="button button-secondary"
                   type="button"
-                  disabled={busy}
+                  disabled={aiControlDisabled}
+                  title={aiControlDisabled ? "Select a customer/thread to control AI" : undefined}
                   onClick={() => void onPauseAI()}
                 >
-                  AI Active · Pause Auto-Reply
+                  AI: ON · Pause AI
                 </button>
               )}
               <button className="button button-secondary" type="button" disabled={busy || loading} onClick={startEditingProfile}>
@@ -554,10 +573,34 @@ export function ConversationThreadPanel({
               <section className={styles.replyBox}>
                 <h3>Manual reply</h3>
                 <details className="record-details"><summary><Icon name="circle-info" /> Session details</summary>{sessionId} <CopyButton value={sessionId} /></details>
+                {quickReplies.length > 0 && (
+                  <div className={styles.replyActions}>
+                    {quickReplies.map((reply) => (
+                      <button
+                        key={reply.id}
+                        className="button button-secondary"
+                        type="button"
+                        onClick={() => setReplyText(reply.body)}
+                        title={reply.body}
+                      >
+                        {reply.title}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <form onSubmit={(event) => void sendText(event)}>
                   <label className={`field ${styles.field}`}>
                     <span>Message</span>
-                    <textarea value={replyText} onChange={(event) => setReplyText(event.target.value)} />
+                    <textarea
+                      value={replyText}
+                      onChange={(event) => setReplyText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "/" && !replyText && quickReplies[0]) {
+                          event.preventDefault();
+                          setReplyText(quickReplies[0].body);
+                        }
+                      }}
+                    />
                   </label>
                   <label className={`field ${styles.field}`}>
                     <span>Image, video, audio, or document</span>

@@ -81,7 +81,6 @@ def test_inbound_interactive_reply_text_is_stored(monkeypatch) -> None:
     stored: list[dict] = []
     monkeypatch.setattr(whatsapp_web_router.config, "reload_config", lambda: None)
     monkeypatch.setattr(whatsapp_web_router.config, "WA_BRIDGE_SECRET", "")
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
     monkeypatch.setattr(
         whatsapp_web_service,
         "insert_message",
@@ -115,7 +114,6 @@ def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypat
         return []
 
     monkeypatch.setattr(whatsapp_web_repo, "run_query", run_query)
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
     monkeypatch.setattr(
         whatsapp_web_service,
         "insert_message",
@@ -139,7 +137,13 @@ def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypat
         "anomaly_reason": "unusual request",
     })
 
-    insert_sql, insert_params = statements[0]
+    profile_statements = [
+        (sql, params)
+        for sql, params in statements
+        if "INSERT INTO wa_customer_profiles" in sql
+    ]
+    assert profile_statements
+    insert_sql, insert_params = profile_statements[0]
     assert response["inserted"] is True
     assert "`last_product`" in insert_sql
     assert "`last_intent`" in insert_sql
@@ -588,7 +592,6 @@ def test_session_mutation_rejects_other_workspace_and_foreign_session(monkeypatc
 
 def test_inbound_storage_skips_automatic_analysis_by_default(monkeypatch) -> None:
     analyzed: list[tuple] = []
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
     monkeypatch.setattr(
         whatsapp_web_service,
         "insert_message",
@@ -797,7 +800,6 @@ def test_deepseek_failure_does_not_drop_inbound(monkeypatch) -> None:
     monkeypatch.setattr(whatsapp_web_router.config, "reload_config", lambda: None)
     monkeypatch.setattr(whatsapp_web_router.config, "WA_BRIDGE_SECRET", "")
     monkeypatch.setattr(whatsapp_web_service.config, "reload_config", lambda: None)
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", True)
     monkeypatch.setattr(
         whatsapp_web_service,
         "insert_message",
@@ -855,7 +857,6 @@ def test_media_webhook_stores_media_metadata_and_publishes(monkeypatch) -> None:
         "insert_message",
         lambda message: (saved.append(dict(message)) or {"id": 51, **message}, True),
     )
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
     monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(whatsapp_web_service, "analyze_inbound_message", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(
@@ -1089,7 +1090,6 @@ def test_media_download_headers_and_traversal_and_cross_owner(monkeypatch) -> No
 
 def test_auto_reply_filters_from_me_groups_status_and_duplicates(monkeypatch) -> None:
     stored: list[dict] = []
-    monkeypatch.setattr(whatsapp_web_service.config, "WA_AUTO_ANALYZE", False)
     monkeypatch.setattr(
         whatsapp_web_service,
         "insert_message",
@@ -1124,7 +1124,11 @@ def test_auto_reply_filters_from_me_groups_status_and_duplicates(monkeypatch) ->
 
 def test_auto_reply_debounce_combines_rapid_messages(monkeypatch) -> None:
     flushed: list[tuple] = []
-    monkeypatch.setattr(whatsapp_web_service, "_AI_DEBOUNCE_SECONDS", 0.01)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda *_args, **_kwargs: {"debounce_seconds": 1},
+    )
 
     def flush(owner_user_id: int, session_id: str, phone_number: str) -> dict:
         key = (owner_user_id, session_id, phone_number)
@@ -1137,16 +1141,16 @@ def test_auto_reply_debounce_combines_rapid_messages(monkeypatch) -> None:
     whatsapp_web_service._schedule_ai_auto_reply(1, "primary", "15551234567", "Second")
 
     import time
-    time.sleep(0.05)
+    time.sleep(1.1)
 
     assert flushed == [(1, "primary", "15551234567", "First Second")]
 
 
-def test_ai_handoff_pause_and_resume_per_conversation(monkeypatch) -> None:
+def test_explicit_customer_pause_and_resume(monkeypatch) -> None:
     states: list[tuple[int, str, str, bool]] = []
     monkeypatch.setattr(
         whatsapp_web_service,
-        "set_ai_handoff",
+        "set_customer_ai_paused",
         lambda owner, session, phone, paused: states.append((owner, session, phone, paused))
         or {"paused": paused},
     )
@@ -1279,23 +1283,70 @@ def test_manual_outbound_reply_does_not_auto_pause(monkeypatch) -> None:
     assert result["status"] == "sent"
 
 
-def test_session_ai_handoff_persists_owner_and_session(monkeypatch) -> None:
+def test_customer_ai_routes_accept_composite_identifier(monkeypatch) -> None:
+    calls: list[tuple[int, str, str]] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "customer_thread",
+        lambda session_id, phone, owner: {"customer": {"session_id": session_id, "phone_number": phone}},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "pause_ai_for_conversation",
+        lambda owner, session, phone: calls.append((owner, session, phone)) or {"paused": True},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "resume_ai_for_conversation",
+        lambda owner, session, phone: calls.append((owner, session, phone)) or {"paused": False},
+    )
+
+    paused = whatsapp_web_router.pause_customer_ai(
+        "primary:15551234567",
+        "primary",
+        7,
+    )
+    resumed = whatsapp_web_router.resume_customer_ai(
+        "+15551234567",
+        "primary",
+        7,
+    )
+
+    assert paused["ai_paused"] is True
+    assert resumed["ai_paused"] is False
+    assert calls == [
+        (7, "primary", "15551234567"),
+        (7, "primary", "15551234567"),
+    ]
+
+    with pytest.raises(HTTPException) as mismatch:
+        whatsapp_web_router.pause_customer_ai("other:15551234567", "primary", 7)
+    assert mismatch.value.status_code == 400
+    assert "does not belong" in mismatch.value.detail
+
+    with pytest.raises(HTTPException) as missing:
+        whatsapp_web_router.resume_customer_ai("", "primary", 7)
+    assert missing.value.status_code == 400
+    assert "phone number is required" in missing.value.detail
+
+
+def test_session_auto_reply_persists_owner_and_session(monkeypatch) -> None:
     states: list[tuple[int, str, bool]] = []
     monkeypatch.setattr(
         whatsapp_web_service,
-        "set_session_ai_handoff",
-        lambda owner, session, paused: states.append((owner, session, paused))
-        or {"paused": paused},
+        "set_session_auto_reply_enabled",
+        lambda owner, session, enabled: states.append((owner, session, enabled))
+        or {"auto_reply_enabled": enabled},
     )
     monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
 
-    assert whatsapp_web_service.pause_ai_for_session(7, "session_a")["paused"] is True
-    assert whatsapp_web_service.resume_ai_for_session(7, "session_a")["paused"] is False
-    assert whatsapp_web_service.pause_ai_for_session(8, "session_a")["paused"] is True
+    assert whatsapp_web_service.pause_ai_for_session(7, "session_a")["auto_reply_enabled"] is False
+    assert whatsapp_web_service.resume_ai_for_session(7, "session_a")["auto_reply_enabled"] is True
+    assert whatsapp_web_service.pause_ai_for_session(8, "session_a")["auto_reply_enabled"] is False
     assert states == [
-        (7, "session_a", True),
         (7, "session_a", False),
-        (8, "session_a", True),
+        (7, "session_a", True),
+        (8, "session_a", False),
     ]
 
 
@@ -1312,8 +1363,8 @@ def test_self_message_commands_toggle_ai_without_ai(monkeypatch) -> None:
     states: list[bool] = []
     monkeypatch.setattr(
         whatsapp_web_service,
-        "set_session_ai_handoff",
-        lambda owner, session, paused: states.append(paused) or {"paused": paused},
+        "set_session_auto_reply_enabled",
+        lambda owner, session, enabled: states.append(not enabled) or {"auto_reply_enabled": enabled},
     )
     monkeypatch.setattr(
         whatsapp_web_service,
@@ -1346,7 +1397,7 @@ def test_external_client_pause_message_does_not_pause_ai(monkeypatch) -> None:
     )
     monkeypatch.setattr(
         whatsapp_web_service,
-        "set_session_ai_handoff",
+        "set_session_auto_reply_enabled",
         lambda *_args: (_ for _ in ()).throw(AssertionError("External client must not control AI")),
     )
 
@@ -1359,3 +1410,336 @@ def test_external_client_pause_message_does_not_pause_ai(monkeypatch) -> None:
         "from_me": True,
     })
     assert result["ignored"] == "fromMe external"
+
+
+def test_phone_normalization_moroccan_formats() -> None:
+    assert whatsapp_web_service.normalize_whatsapp_phone("2120709807943") == "212709807943"
+    assert whatsapp_web_service.normalize_whatsapp_phone("+212 07 0980 7943") == "212709807943"
+    assert whatsapp_web_service.normalize_whatsapp_phone("0709807943") == "212709807943"
+
+
+def test_admin_phone_pause_resume_status_commands(monkeypatch) -> None:
+    states: list[bool] = []
+    session_row = {
+        "session_id": "primary",
+        "owner_user_id": 1,
+        "phone_number": "15551234567",
+        "admin_phone": "212709807943",
+        "display_name": "Main",
+        "auto_reply_enabled": True,
+    }
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner=None: dict(session_row),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_session_auto_reply_enabled",
+        lambda owner, session, enabled: (
+            states.append(enabled)
+            or session_row.update(auto_reply_enabled=enabled)
+            or {"auto_reply_enabled": enabled}
+        ),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "execute_external_call",
+        lambda *_args, **_kwargs: {"status": "sent"},
+    )
+    assert whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "conversation_id": "212709807943@s.whatsapp.net",
+        "phone_number": "+212 07 0980 7943",
+        "text": "pause",
+        "from_me": False,
+    })["ai_paused"] is True
+    assert whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "conversation_id": "212709807943@s.whatsapp.net",
+        "phone_number": "212709807943",
+        "text": "status",
+        "from_me": False,
+    })["ai_paused"] is True
+    assert states == [False]
+
+
+def test_auto_reply_trace_reports_success_and_send_failure(monkeypatch) -> None:
+    monkeypatch.setattr(whatsapp_web_service, "ai_is_paused", lambda *_args: False)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "resolve_provider_runtime",
+        lambda *_args, **_kwargs: {
+            "provider_id": 1,
+            "preset": "deepseek",
+            "slug": "deepseek",
+            "decrypted_vars": {"AI_MODEL_NAME": "deepseek-chat"},
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_send_runtime_chat",
+        lambda *_args, **_kwargs: "Hello from AI",
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_grounded_ai_prompt",
+        lambda *_args, **_kwargs: "prompt",
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_ensure_session_send_allowed",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "execute_external_call",
+        lambda *_args, **_kwargs: {"message_id": "sent-1"},
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 99, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    persisted_trace: dict = {}
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_auto_reply_trace",
+        lambda *_args, **kwargs: persisted_trace.update(kwargs) or dict(persisted_trace),
+    )
+    whatsapp_web_service._AI_DEBOUNCE_MESSAGES[(1, "primary", "15551234567")] = ["Hello"]
+    sent = whatsapp_web_service._flush_ai_auto_reply(1, "primary", "15551234567")
+    trace = persisted_trace
+    assert sent["sent"] is True
+    assert trace["step"] == "4_outbound_send"
+    assert trace["status"] == "sent"
+
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "execute_external_call",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(RuntimeError("bridge unavailable")),
+    )
+    whatsapp_web_service._AI_DEBOUNCE_MESSAGES[(1, "primary", "15551234567")] = ["Hello again"]
+    failed = whatsapp_web_service._flush_ai_auto_reply(1, "primary", "15551234567")
+    trace = persisted_trace
+    assert failed["sent"] is False
+    assert trace["status"] == "failed"
+    assert "bridge unavailable" in trace["reason"]
+
+
+def test_bulk_normalization_dedup_and_cancel(monkeypatch) -> None:
+    assert whatsapp_web_service.normalize_bulk_phone_list([
+        "2120709807943",
+        "+212 07 0980 7943",
+        "0709807943",
+        "15551234567",
+    ]) == ["212709807943", "15551234567"]
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "create_bulk_job",
+        lambda job_id, owner, session, text, media, mime, dmin, dmax, recipients: {
+            "id": job_id,
+            "status": "PENDING",
+            "recipients": recipients,
+        },
+    )
+    monkeypatch.setattr(whatsapp_web_service, "update_bulk_job", lambda *args, **kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "get_bulk_job", lambda job_id, owner: {
+        "id": job_id,
+        "status": "CANCELLED",
+        "recipients": [],
+        "cancel_requested": True,
+    })
+    job = whatsapp_web_service.create_bulk_send(
+        1,
+        "primary",
+        ["2120709807943", "2120709807943"],
+        "Hello",
+    )
+    assert job["status"] == "CANCELLED"
+
+
+def test_non_admin_inbound_triggers_ai_reply_and_records_full_trace(monkeypatch) -> None:
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner=None: {
+            "session_id": session_id,
+            "owner_user_id": 1,
+            "phone_number": "212600000000",
+            "admin_phone": "212611111111",
+            "auto_reply_enabled": True,
+        },
+    )
+    monkeypatch.setattr(whatsapp_web_service, "insert_message", lambda message: ({"id": 101, **message}, True))
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(whatsapp_web_service, "ai_is_paused", lambda *_args: False)
+    monkeypatch.setattr(whatsapp_web_service, "analyze_inbound_message", lambda *_args, **_kwargs: None)
+    scheduled: list[tuple] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_schedule_ai_auto_reply",
+        lambda owner, session, phone, text: scheduled.append((owner, session, phone, text)),
+    )
+
+    result = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "message_id": "normal-client-1",
+        "conversation_id": "212700000000@s.whatsapp.net",
+        "phone_number": "212700000000",
+        "text": "How much is delivery?",
+        "timestamp": 1765843200,
+    })
+
+    assert result["inserted"] is True
+    assert scheduled == [(1, "primary", "212700000000", "How much is delivery?")]
+    trace = whatsapp_web_service.get_auto_reply_trace(1, "primary")
+    assert trace["step"] == "gate_check"
+    assert any(item["step"] == "received" for item in trace["steps"])
+    assert any(item["step"] == "gate_check" for item in trace["steps"])
+
+
+def test_quick_reply_crud_uses_owner_scoped_repository(monkeypatch) -> None:
+    rows = [
+        {"id": 7, "owner_user_id": 1, "title": "Welcome", "body": "Hello"},
+    ]
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "create_quick_reply",
+        lambda owner, title, body: rows.append({
+            "id": 8,
+            "owner_user_id": owner,
+            "title": title,
+            "body": body,
+        }) or rows[-1],
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "update_quick_reply",
+        lambda owner, reply_id, title, body: next((
+            row.update(title=title, body=body) or row
+            for row in rows
+            if row["owner_user_id"] == owner and row["id"] == reply_id
+        ), None),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "delete_quick_reply",
+        lambda owner, reply_id: next((rows.pop(index) for index, row in enumerate(rows)
+                                       if row["owner_user_id"] == owner and row["id"] == reply_id), None) is not None,
+    )
+    monkeypatch.setattr(whatsapp_web_service, "list_quick_replies", lambda owner: [row for row in rows if row["owner_user_id"] == owner])
+
+    created = whatsapp_web_service.save_quick_reply(1, "New", "Response")
+    updated = whatsapp_web_service.update_saved_reply(1, created["id"], "Edited", "Edited response")
+    assert updated["title"] == "Edited"
+    assert whatsapp_web_service.remove_quick_reply(1, created["id"]) == {"deleted": True}
+    assert all(row["owner_user_id"] == 1 for row in whatsapp_web_service.list_saved_replies(1))
+
+
+def test_session_and_admin_auto_reply_state_stay_synchronized(monkeypatch) -> None:
+    monkeypatch.setattr(whatsapp_web_service, "_assert_session_owner", lambda *_args, **_kwargs: None)
+    states: list[tuple[int, str, bool]] = []
+    session_rows: dict[tuple[int, str], dict] = {(1, "primary"): {
+        "owner_user_id": 1,
+        "session_id": "primary",
+        "auto_reply_enabled": True,
+    }}
+
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "set_session_auto_reply_enabled",
+        lambda owner, session, enabled: (
+            states.append((owner, session, enabled))
+            or session_rows[(owner, session)].update(
+                auto_reply_enabled=enabled,
+                ai_paused=not enabled,
+            )
+            or dict(session_rows[(owner, session)])
+        ),
+    )
+
+    paused = whatsapp_web_service.pause_ai_for_session(1, "primary")
+    assert paused["auto_reply_enabled"] is False
+    assert session_rows[(1, "primary")]["ai_paused"] is True
+    resumed = whatsapp_web_service.resume_ai_for_session(1, "primary")
+    assert resumed["auto_reply_enabled"] is True
+    assert states == [(1, "primary", False), (1, "primary", True)]
+
+
+def test_unknown_customer_inbound_runs_ai_and_sends_reply_without_auto_analyze_setting(monkeypatch) -> None:
+    sent: list[tuple[str, str, str]] = []
+    ai_calls: list[str] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "get_session",
+        lambda session_id, owner=None: {
+            "session_id": session_id,
+            "owner_user_id": 1,
+            "phone_number": "15550000000",
+            "auto_reply_enabled": True,
+            "debounce_seconds": 0,
+            "ai_system_prompt": "Custom MySQL instructions",
+        },
+    )
+    monkeypatch.setattr(whatsapp_web_service, "ai_is_paused", lambda *_args: False)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 321, **message}, True),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "upsert_customer_profile", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "resolve_provider_runtime",
+        lambda *_args, **_kwargs: {
+            "provider_id": 9,
+            "preset": "deepseek",
+            "slug": "deepseek",
+            "decrypted_vars": {"AI_MODEL_NAME": "deepseek-chat"},
+        },
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "_grounded_ai_prompt",
+        lambda *_args, **_kwargs: "customer prompt",
+    )
+
+    def send_runtime_chat(_runtime, _prompt, _model, *, system_prompt=None):
+        ai_calls.append(system_prompt or "")
+        return "Generated reply"
+
+    monkeypatch.setattr(whatsapp_web_service, "_send_runtime_chat", send_runtime_chat)
+    monkeypatch.setattr(whatsapp_web_service, "_ensure_session_send_allowed", lambda *_args: None)
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "execute_external_call",
+        lambda _slug, _operation, callback, **_kwargs: callback(),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "send_bridge_message",
+        lambda session_id, phone, text: sent.append((session_id, phone, text))
+        or {"message_id": "reply-321"},
+    )
+    monkeypatch.setattr(whatsapp_web_service, "set_auto_reply_trace", lambda *_args, **kwargs: dict(kwargs))
+    monkeypatch.setattr(whatsapp_web_service, "publish_event", lambda *_args, **_kwargs: None)
+
+    response = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "message_id": "unknown-1",
+        "conversation_id": "19998887777@s.whatsapp.net",
+        "phone_number": "19998887777",
+        "text": "Hello",
+        "timestamp": 1765843200,
+    })
+
+    assert response["inserted"] is True
+    assert ai_calls == ["Custom MySQL instructions"]
+    assert sent == [("primary", "19998887777", "Generated reply")]

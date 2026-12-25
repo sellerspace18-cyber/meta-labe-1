@@ -37,6 +37,21 @@ export function fetchWhatsAppSessionStatus(sessionId: string): Promise<WhatsAppS
   );
 }
 
+export interface WhatsAppAutoReplyTrace {
+  incoming_timestamp: string | null;
+  step: string;
+  status: string;
+  reason: string | null;
+  updated_at: string | null;
+  steps?: Array<{ step: string; status: string; reason: string | null; updated_at: string }>;
+}
+
+export function fetchWhatsAppAutoReplyTrace(sessionId: string): Promise<WhatsAppAutoReplyTrace> {
+  return baseRequest<WhatsAppAutoReplyTrace>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}/auto-reply-trace`,
+  );
+}
+
 export function logoutWhatsAppSession(payload: WhatsAppSessionRequest): Promise<WhatsAppSession> {
   return baseRequest<WhatsAppSession>(
     `/api/whatsapp-web/sessions/${encodeURIComponent(payload.session_id)}/logout`,
@@ -47,12 +62,22 @@ export function logoutWhatsAppSession(payload: WhatsAppSessionRequest): Promise<
 export function updateWhatsAppSession(
   sessionId: string,
   displayName: string | null,
+  adminPhone?: string | null,
+  settings?: {
+    auto_reply_enabled?: boolean;
+    ai_system_prompt?: string | null;
+    debounce_seconds?: number;
+  },
 ): Promise<WhatsAppSession> {
   return baseRequest<WhatsAppSession>(
     `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}`,
     {
       method: "PATCH",
-      body: JSON.stringify({ display_name: displayName }),
+      body: JSON.stringify({
+        display_name: displayName,
+        ...(adminPhone !== undefined ? { admin_phone: adminPhone } : {}),
+        ...(settings ?? {}),
+      }),
     },
   );
 }
@@ -241,6 +266,112 @@ export function resumeWhatsAppAI(
 ): Promise<WhatsAppActionResponse> {
   return baseRequest<WhatsAppActionResponse>(
     `/api/whatsapp-web/customers/${encodeURIComponent(phoneNumber)}/ai/resume?session_id=${encodeURIComponent(sessionId)}`,
+    { method: "POST" },
+  );
+}
+
+export function pauseWhatsAppSessionAI(sessionId: string): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}/ai/pause`,
+    { method: "POST" },
+  );
+}
+
+export function resumeWhatsAppSessionAI(sessionId: string): Promise<WhatsAppActionResponse> {
+  return baseRequest<WhatsAppActionResponse>(
+    `/api/whatsapp-web/sessions/${encodeURIComponent(sessionId)}/ai/resume`,
+    { method: "POST" },
+  );
+}
+
+export interface WhatsAppQuickReply {
+  id: number;
+  title: string;
+  body: string;
+}
+
+export function fetchWhatsAppQuickReplies(): Promise<WhatsAppQuickReply[]> {
+  return baseRequest<WhatsAppQuickReply[]>("/api/whatsapp-web/quick-replies");
+}
+
+export function createWhatsAppQuickReply(title: string, body: string): Promise<WhatsAppQuickReply> {
+  return baseRequest<WhatsAppQuickReply>("/api/whatsapp-web/quick-replies", {
+    method: "POST",
+    body: JSON.stringify({ title, body }),
+  });
+}
+
+export function deleteWhatsAppQuickReply(replyId: number): Promise<{ deleted: boolean }> {
+  return baseRequest<{ deleted: boolean }>(
+    `/api/whatsapp-web/quick-replies/${encodeURIComponent(String(replyId))}`,
+    { method: "DELETE" },
+  );
+}
+
+export function updateWhatsAppQuickReply(
+  replyId: number,
+  title: string,
+  body: string,
+): Promise<WhatsAppQuickReply> {
+  return baseRequest<WhatsAppQuickReply>(
+    `/api/whatsapp-web/quick-replies/${encodeURIComponent(String(replyId))}`,
+    {
+      method: "PATCH",
+      body: JSON.stringify({ title, body }),
+    },
+  );
+}
+
+export interface WhatsAppAISocketStatus {
+  configured: boolean;
+  connected: boolean;
+  provider: string | null;
+  preset: string | null;
+  slug: string | null;
+  reason?: string;
+}
+
+export function fetchWhatsAppAISocketStatus(): Promise<WhatsAppAISocketStatus> {
+  return baseRequest<WhatsAppAISocketStatus>("/api/whatsapp-web/ai/socket-status");
+}
+
+export interface WhatsAppBulkRecipient {
+  phone_number: string;
+  name?: string;
+  status: "Pending" | "Sent" | "Failed";
+  reason?: string | null;
+}
+
+export interface WhatsAppBulkJob {
+  id: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "CANCELLED";
+  recipients: WhatsAppBulkRecipient[];
+  delay_min: number;
+  delay_max: number;
+}
+
+export function createWhatsAppBulkSend(payload: {
+  session_id: string;
+  recipients: string[];
+  text: string;
+  delay_min: number;
+  delay_max: number;
+}): Promise<WhatsAppBulkJob> {
+  return baseRequest<WhatsAppBulkJob>("/api/whatsapp-web/bulk-send", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchWhatsAppBulkSend(jobId: string): Promise<WhatsAppBulkJob> {
+  return baseRequest<WhatsAppBulkJob>(
+    `/api/whatsapp-web/bulk-send/${encodeURIComponent(jobId)}`,
+  );
+}
+
+export function cancelWhatsAppBulkSend(jobId: string): Promise<WhatsAppBulkJob> {
+  return baseRequest<WhatsAppBulkJob>(
+    `/api/whatsapp-web/bulk-send/${encodeURIComponent(jobId)}/cancel`,
     { method: "POST" },
   );
 }

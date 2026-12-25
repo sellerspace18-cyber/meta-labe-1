@@ -1,10 +1,9 @@
 "use client";
 
 import QRCode from "qrcode";
-import Link from "next/link";
 import { useEffect, useMemo, useRef, useState } from "react";
 
-import { ErrorMessage, Icon, PageHeader, SubpageTabs, useToast } from "@/components/ui";
+import { ErrorMessage, Icon, Modal, PageHeader, Panel, useToast } from "@/components/ui";
 import { API_BASE } from "@/services/api";
 import {
   analyzeWhatsAppCustomer,
@@ -17,14 +16,27 @@ import {
   listCustomers,
   listSessions,
   fetchWhatsAppSessionStatus,
+  fetchWhatsAppAutoReplyTrace,
+  createWhatsAppBulkSend,
+  fetchWhatsAppBulkSend,
+  cancelWhatsAppBulkSend,
   logoutWhatsAppSession,
   pauseWhatsAppAI,
+  pauseWhatsAppSessionAI,
   resumeWhatsAppAI,
+  resumeWhatsAppSessionAI,
   sendWhatsAppMedia,
   sendWhatsAppMessage,
   startWhatsAppSession,
   updateCustomerProfile,
   updateWhatsAppSession,
+  fetchWhatsAppAISocketStatus,
+  fetchWhatsAppQuickReplies,
+  createWhatsAppQuickReply,
+  updateWhatsAppQuickReply,
+  deleteWhatsAppQuickReply,
+  type WhatsAppQuickReply,
+  type WhatsAppAISocketStatus,
 } from "./api";
 import { ConversationThreadPanel } from "./components/ConversationThreadPanel";
 import { CustomerListPanel } from "./components/CustomerListPanel";
@@ -39,6 +51,19 @@ import type {
 
 const sessionPalette = ["#6674b8", "#3f8f84", "#b07b50", "#8a6cab", "#4d83a7", "#ad6572", "#71894e", "#8b765d"];
 
+function normalizeWhatsAppPhone(sessionId: string, value: unknown): string {
+  if (typeof value !== "string") return "";
+  let phone = value.trim();
+  if (!phone) return "";
+  const sessionPrefix = `${sessionId}:`;
+  if (sessionId && phone.startsWith(sessionPrefix)) {
+    phone = phone.slice(sessionPrefix.length).trim();
+  } else if (phone.includes(":")) {
+    phone = phone.slice(phone.lastIndexOf(":") + 1).trim();
+  }
+  return phone.replace(/^\+/, "").trim();
+}
+
 async function fetchCustomerRows(sessionIds: string[]) {
   const rows = await Promise.all(sessionIds.map((sessionId) => listCustomers(sessionId)));
   return rows.flat();
@@ -46,6 +71,9 @@ async function fetchCustomerRows(sessionIds: string[]) {
 
 export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessions" }) {
   const toast = useToast();
+  const [activeView, setActiveView] = useState<"chats" | "bulk" | "quick" | "sessions">(
+    view === "sessions" ? "sessions" : "chats",
+  );
   const [sessions, setSessions] = useState<WhatsAppSession[]>([]);
   const [activeSessionId, setActiveSessionId] = useState("");
   const [sessionFilterId, setSessionFilterId] = useState<string | null>(null);
@@ -61,6 +89,23 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
   const [notice, setNotice] = useState("");
   const [liveStream, setLiveStream] = useState(true);
   const [liveNotice, setLiveNotice] = useState("");
+  const [trace, setTrace] = useState<{
+    incoming_timestamp: string | null;
+    step: string;
+    status: string;
+    reason: string | null;
+    steps?: Array<{ step: string; status: string; reason: string | null }>;
+  } | null>(null);
+  const [aiSocketStatus, setAiSocketStatus] = useState<WhatsAppAISocketStatus | null>(null);
+  const [quickReplies, setQuickReplies] = useState<WhatsAppQuickReply[]>([]);
+  const [quickDraft, setQuickDraft] = useState({ id: 0, title: "", body: "" });
+  const [quickLoading, setQuickLoading] = useState(false);
+  const [bulkModalOpen, setBulkModalOpen] = useState(false);
+  const [bulkRecipients, setBulkRecipients] = useState("");
+  const [bulkText, setBulkText] = useState("");
+  const [bulkDelayMin, setBulkDelayMin] = useState(12);
+  const [bulkDelayMax, setBulkDelayMax] = useState(25);
+  const [bulkJob, setBulkJob] = useState<Awaited<ReturnType<typeof createWhatsAppBulkSend>> | null>(null);
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(new Set());
   const activeSessionRef = useRef(activeSessionId);
   const selectedPhoneRef = useRef(selectedPhone);
@@ -165,6 +210,64 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
   }, [safeSessions]);
 
   useEffect(() => {
+    if (!activeSessionId) {
+      return;
+    }
+    let active = true;
+    void fetchWhatsAppAutoReplyTrace(activeSessionId)
+      .then((value) => {
+        if (active) setTrace(value);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError instanceof Error ? requestError.message : "Auto-reply trace could not be loaded.");
+      });
+    return () => {
+      active = false;
+    };
+  }, [activeSessionId]);
+
+  useEffect(() => {
+    let active = true;
+    void fetchWhatsAppAISocketStatus()
+      .then((value) => {
+        if (active) setAiSocketStatus(value);
+      })
+      .catch(() => {
+        if (active) setAiSocketStatus({ configured: false, connected: false, provider: null, preset: null, slug: null });
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchWhatsAppQuickReplies()
+      .then((values) => {
+        if (active) setQuickReplies(values);
+      })
+      .catch((requestError) => {
+        if (active) setError(requestError instanceof Error ? requestError.message : "Quick replies could not be loaded.");
+      })
+      .finally(() => {
+        if (active) setQuickLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!bulkJob?.id || bulkJob.status === "COMPLETED" || bulkJob.status === "CANCELLED") return;
+    const timer = window.setInterval(() => {
+      void fetchWhatsAppBulkSend(bulkJob.id)
+        .then(setBulkJob)
+        .catch(() => undefined);
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [bulkJob?.id, bulkJob?.status]);
+
+  useEffect(() => {
     if (!liveStream) return;
     const source = new EventSource(`${API_BASE}/api/whatsapp-web/events`, { withCredentials: true });
     let active = true;
@@ -189,9 +292,9 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         const reason = typeof data.reason === "string" ? data.reason : "Unknown error";
         setError(type === "send_failed" ? `Send failed: ${reason}` : `AI error: ${reason}`);
       }
-      if (type === "ai_handoff" || type === "ai_reply_sent") {
+      if (type === "ai_reply_sent") {
         const phone = typeof data.phone_number === "string" ? data.phone_number : "";
-        if (phone) setLiveNotice(type === "ai_reply_sent" ? "AI reply sent." : "AI paused for this conversation.");
+        if (phone) setLiveNotice("AI reply sent.");
       }
       const currentSessionId = activeSessionRef.current;
       const currentPhone = selectedPhoneRef.current;
@@ -235,14 +338,12 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     const onDraft = (event: Event) => handleEvent(event as MessageEvent<string>, "draft_update");
     const onAIError = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_error");
     const onSendFailed = (event: Event) => handleEvent(event as MessageEvent<string>, "send_failed");
-    const onAIHandoff = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_handoff");
     const onAIReplySent = (event: Event) => handleEvent(event as MessageEvent<string>, "ai_reply_sent");
     source.addEventListener("session_status", onStatus);
     source.addEventListener("inbound_message", onInbound);
     source.addEventListener("draft_update", onDraft);
     source.addEventListener("ai_error", onAIError);
     source.addEventListener("send_failed", onSendFailed);
-    source.addEventListener("ai_handoff", onAIHandoff);
     source.addEventListener("ai_reply_sent", onAIReplySent);
     source.onerror = () => {
       if (active) setError("Live WhatsApp stream disconnected; reconnecting automatically.");
@@ -296,20 +397,25 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
   }
 
   async function loadThread(sessionId: string, phoneNumber: string) {
+    const normalizedPhone = normalizeWhatsAppPhone(sessionId, phoneNumber);
+    if (!sessionId.trim() || !normalizedPhone) {
+      setError("Select a valid WhatsApp customer/thread before opening a conversation.");
+      return;
+    }
     activeSessionRef.current = sessionId;
-    selectedPhoneRef.current = phoneNumber;
+    selectedPhoneRef.current = normalizedPhone;
     setActiveSessionId(sessionId);
-    setSelectedPhone(phoneNumber);
+    setSelectedPhone(normalizedPhone);
     setThreadLoading(true);
     setThread(null);
     setError("");
     try {
-      const value = await getCustomerThread(sessionId, phoneNumber);
-      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+      const value = await getCustomerThread(sessionId, normalizedPhone);
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === normalizedPhone) {
         setThread(value);
       }
     } catch (requestError) {
-      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === phoneNumber) {
+      if (activeSessionRef.current === sessionId && selectedPhoneRef.current === normalizedPhone) {
         setError(requestError instanceof Error
           ? requestError.message
           : "The selected customer's conversation could not be loaded.");
@@ -428,13 +534,22 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     }
   }
 
-  async function renameSession(sessionId: string, displayName: string | null): Promise<boolean> {
+  async function renameSession(
+    sessionId: string,
+    displayName: string | null,
+    adminPhone: string | null = null,
+    aiSystemPrompt: string | null = null,
+    debounceSeconds: number = 2,
+  ): Promise<boolean> {
     setWorking(`rename-${sessionId}`);
     setError("");
     try {
-      upsertSession(await updateWhatsAppSession(sessionId, displayName));
-      setNotice("Session display name updated.");
-      toast.success("Session display name updated.");
+      upsertSession(await updateWhatsAppSession(sessionId, displayName, adminPhone, {
+        ai_system_prompt: aiSystemPrompt,
+        debounce_seconds: debounceSeconds,
+      }));
+      setNotice("Session settings updated.");
+      toast.success("Session settings updated.");
       return true;
     } catch (requestError) {
       const message = requestError instanceof Error ? requestError.message : "The session display name could not be updated.";
@@ -644,6 +759,36 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     );
   }
 
+  async function startBulkSend() {
+    if (!activeSessionId || !bulkText.trim()) return;
+    const recipients = bulkRecipients
+      .split(/[\n,\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    try {
+      const job = await createWhatsAppBulkSend({
+        session_id: activeSessionId,
+        recipients,
+        text: bulkText.trim(),
+        delay_min: Math.max(5, bulkDelayMin),
+        delay_max: Math.max(5, bulkDelayMax),
+      });
+      setBulkJob(job);
+      toast.success("Bulk send started.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Bulk send could not be started.");
+    }
+  }
+
+  async function cancelBulkSend() {
+    if (!bulkJob?.id) return;
+    try {
+      setBulkJob(await cancelWhatsAppBulkSend(bulkJob.id));
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Bulk send could not be cancelled.");
+    }
+  }
+
   async function sendMedia(file: File, caption: string) {
     if (!activeSessionId || !selectedPhone) return false;
     return performConversationAction(
@@ -654,32 +799,97 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
     );
   }
 
+  async function setSessionAIStatus(sessionId: string, paused: boolean): Promise<boolean> {
+    setWorking(`session-ai-${sessionId}`);
+    try {
+      const result = paused
+        ? await pauseWhatsAppSessionAI(sessionId)
+        : await resumeWhatsAppSessionAI(sessionId);
+      upsertSession(await fetchWhatsAppSessionStatus(sessionId));
+      toast.success(paused ? "Session auto-reply turned OFF." : "Session auto-reply turned ON.");
+      return Boolean(result);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Session auto-reply setting could not be changed.");
+      return false;
+    } finally {
+      setWorking("");
+    }
+  }
+
   async function setAIStatus(paused: boolean) {
-    if (!activeSessionId) return false;
+    const phoneNumber = normalizeWhatsAppPhone(
+      activeSessionId,
+      selectedPhone || selectedCustomer?.phone_number || thread?.customer?.phone_number,
+    );
+    if (!activeSessionId.trim() || !phoneNumber) {
+      setError("Select a customer/thread before pausing or resuming AI.");
+      return false;
+    }
     return performConversationAction(
       () => paused
-        ? pauseWhatsAppAI(activeSessionId, "")
-        : resumeWhatsAppAI(activeSessionId, ""),
+        ? pauseWhatsAppAI(activeSessionId, phoneNumber)
+        : resumeWhatsAppAI(activeSessionId, phoneNumber),
       paused ? "AI auto-reply paused." : "AI auto-reply resumed.",
       true,
       paused ? "pause-ai" : "resume-ai",
     );
   }
 
+  async function saveQuickReply() {
+    if (!quickDraft.title.trim() || !quickDraft.body.trim()) return;
+    setQuickLoading(true);
+    setError("");
+    try {
+      if (quickDraft.id) {
+        const updated = await updateWhatsAppQuickReply(
+          quickDraft.id,
+          quickDraft.title.trim(),
+          quickDraft.body.trim(),
+        );
+        setQuickReplies((current) => current.map((reply) => reply.id === updated.id ? updated : reply));
+        toast.success("Quick reply updated.");
+      } else {
+        const created = await createWhatsAppQuickReply(
+          quickDraft.title.trim(),
+          quickDraft.body.trim(),
+        );
+        setQuickReplies((current) => [created, ...current]);
+        toast.success("Quick reply created.");
+      }
+      setQuickDraft({ id: 0, title: "", body: "" });
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : "Quick reply could not be saved.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setQuickLoading(false);
+    }
+  }
+
+  async function removeQuickReply(replyId: number) {
+    setQuickLoading(true);
+    setError("");
+    try {
+      await deleteWhatsAppQuickReply(replyId);
+      setQuickReplies((current) => current.filter((reply) => reply.id !== replyId));
+      if (quickDraft.id === replyId) setQuickDraft({ id: 0, title: "", body: "" });
+      toast.success("Quick reply deleted.");
+    } catch (requestError) {
+      const message = requestError instanceof Error ? requestError.message : "Quick reply could not be deleted.";
+      setError(message);
+      toast.error(message);
+    } finally {
+      setQuickLoading(false);
+    }
+  }
+
   return (
     <>
       <PageHeader
         eyebrow="WHATSAPP WEB"
-        title={view === "sessions" ? "Sessions & QR codes" : "Inbox & chat"}
-        subtitle={view === "sessions"
-          ? "Connect and manage isolated WhatsApp sessions; scan a QR code to link a device."
-          : "Review customer conversations and send replies only after explicit human approval."}
-        action={view === "inbox" ? <Link className="button button-primary" href="/whatsapp-web/sessions"><Icon name="mobile-screen-button" /> Manage Sessions</Link> : undefined}
+        title="WhatsApp Web"
+        subtitle="A calm workspace for chats, broadcasts, saved replies, and session AI control."
       />
-      <SubpageTabs tabs={[
-        { label: "Inbox & Chat", href: "/whatsapp-web", icon: "inbox" },
-        { label: "Sessions & QR", href: "/whatsapp-web/sessions", icon: "qrcode" },
-      ]} />
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
       {liveNotice && (
@@ -688,70 +898,239 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
           <button type="button" onClick={() => setLiveNotice("")} aria-label="Dismiss notification">×</button>
         </div>
       )}
-      {view === "sessions" && <SessionManagerBar
-        sessions={safeSessions}
-        activeSessionId={activeSessionId}
-        qrImages={qrImages}
-        unreadSessionIds={unreadSessionIds}
-        loading={loading}
-        working={working}
-        onSelectSession={selectSession}
-        onAddSession={(sessionId, displayName) => void addSession(sessionId, displayName)}
-        onRenameSession={renameSession}
-        onStart={(sessionId) => void startSession(sessionId)}
-        onRefresh={(sessionId) => void refreshSessionStatus(sessionId)}
-        onRefreshAll={() => void refreshAll()}
-        onLogout={(sessionId) => void logoutSession(sessionId)}
-        onDeleteSession={removeSession}
-      />}
-      {view === "inbox" && <div className={styles.inbox}>
-        <div>
-          <CustomerListPanel
-            sessions={safeSessions}
-            sessionFilterId={sessionFilterId}
-            sessionColors={sessionColors}
-            customers={activeCustomers}
-            selectedPhone={selectedPhone}
-            selectedSessionId={activeSessionId}
-            loading={customersLoading}
-            working={working}
-            onSelectCustomer={(sessionId, phoneNumber) => void loadThread(sessionId, phoneNumber)}
-            onFilterSession={filterConversations}
-            onRefresh={() => void refreshCustomers()}
-          />
-          <div className={styles.liveActions}>
+      <div className={styles.workspace}>
+        <nav className={styles.iconRail} aria-label="WhatsApp Web views">
+          {([
+            ["chats", "comments", "Chats"],
+            ["bulk", "paper-plane", "Bulk Send"],
+            ["quick", "bolt", "Quick Replies"],
+            ["sessions", "mobile-screen-button", "Sessions & AI"],
+          ] as const).map(([key, icon, label]) => (
             <button
-              className={`button ${liveStream ? "button-primary" : "button-secondary"}`}
+              key={key}
               type="button"
-              aria-pressed={liveStream}
-              onClick={() => setLiveStream((current) => !current)}
+              className={`${styles.iconRailButton} ${activeView === key ? styles.iconRailActive : ""}`}
+              aria-current={activeView === key ? "page" : undefined}
+              title={label}
+              onClick={() => setActiveView(key)}
             >
-              {liveStream ? "Pause Live Stream" : "Resume Live Stream"}
+              <Icon name={icon} />
+              <span>{label}</span>
             </button>
+          ))}
+        </nav>
+        <main className={styles.workspaceCanvas}>
+          {activeView === "chats" && (
+            <div className={styles.inbox}>
+              <div>
+                <CustomerListPanel
+                  sessions={safeSessions}
+                  sessionFilterId={sessionFilterId}
+                  sessionColors={sessionColors}
+                  customers={activeCustomers}
+                  selectedPhone={selectedPhone}
+                  selectedSessionId={activeSessionId}
+                  loading={customersLoading}
+                  working={working}
+                  onSelectCustomer={(sessionId, phoneNumber) => void loadThread(sessionId, phoneNumber)}
+                  onFilterSession={filterConversations}
+                  onRefresh={() => void refreshCustomers()}
+                />
+                <div className={styles.liveActions}>
+                  <button
+                    className={`button ${liveStream ? "button-primary" : "button-secondary"}`}
+                    type="button"
+                    aria-pressed={liveStream}
+                    onClick={() => setLiveStream((current) => !current)}
+                  >
+                    {liveStream ? "Pause Live Stream" : "Resume Live Stream"}
+                  </button>
+                </div>
+              </div>
+              <div
+                className={styles.threadTint}
+                style={{
+                  background: `color-mix(in srgb, ${activeSession ? sessionColors[activeSession.session_id] : "#6674b8"} 10%, #fff)`,
+                }}
+              >
+                <ConversationThreadPanel
+                  key={`${activeSessionId}:${selectedPhone}`}
+                  sessionId={activeSessionId}
+                  sessionLabel={activeSessionLabel}
+                  sessionColor={activeSession ? sessionColors[activeSession.session_id] : "#6674b8"}
+                  customer={selectedCustomer ?? null}
+                  thread={thread}
+                  canSend={activeSession?.status === "CONNECTED"}
+                  loading={threadLoading}
+                  working={working}
+                  onAnalyze={analyzeCustomer}
+                  onSaveProfile={saveProfile}
+                  onDeleteThread={removeThread}
+                  onDeleteMessage={removeMessage}
+                  onApproveDraft={approveDraft}
+                  onDiscardDraft={discardDraft}
+                  onSendText={sendText}
+                  onSendMedia={sendMedia}
+                  onPauseAI={() => setAIStatus(true)}
+                  onResumeAI={() => setAIStatus(false)}
+                />
+              </div>
+            </div>
+          )}
+          {activeView === "bulk" && (
+            <Panel title="Bulk Send" action={<span className="panel-kicker">RATE-LIMITED BROADCAST</span>}>
+              <div className={styles.bulkWorkspace}>
+                <label className="field">
+                  <span>WhatsApp session</span>
+                  <select value={activeSessionId} onChange={(event) => selectSession(event.target.value)}>
+                    <option value="">Select a session</option>
+                    {safeSessions.map((session) => (
+                      <option key={session.session_id} value={session.session_id}>
+                        {session.display_name || session.phone_number || session.session_id}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="field">
+                  <span>Phone numbers</span>
+                  <textarea value={bulkRecipients} onChange={(event) => setBulkRecipients(event.target.value)} />
+                </label>
+                <label className="field">
+                  <span>Message ({`{name}`})</span>
+                  <textarea value={bulkText} onChange={(event) => setBulkText(event.target.value)} maxLength={2000} />
+                </label>
+                <div className={styles.sessionActions}>
+                  <label className="field"><span>Minimum delay (seconds)</span><input type="number" min={5} max={3600} value={bulkDelayMin} onChange={(event) => setBulkDelayMin(Number(event.target.value))} /></label>
+                  <label className="field"><span>Maximum delay (seconds)</span><input type="number" min={5} max={3600} value={bulkDelayMax} onChange={(event) => setBulkDelayMax(Number(event.target.value))} /></label>
+                </div>
+                <button className="button button-primary" type="button" disabled={!activeSessionId || !bulkText.trim() || !bulkRecipients.trim()} onClick={() => void startBulkSend()}>
+                  Start Bulk Send
+                </button>
+              </div>
+              {bulkJob && (
+                <div className={styles.bulkStatus} role="status">
+                  <strong>Job {bulkJob.status}</strong>
+                  {bulkJob.status !== "COMPLETED" && bulkJob.status !== "CANCELLED" && (
+                    <button className="button button-danger" type="button" onClick={() => void cancelBulkSend()}>Cancel</button>
+                  )}
+                  <ul>{bulkJob.recipients.map((recipient) => (
+                    <li key={recipient.phone_number}>{recipient.phone_number}: {recipient.status}{recipient.reason ? ` — ${recipient.reason}` : ""}</li>
+                  ))}</ul>
+                </div>
+              )}
+            </Panel>
+          )}
+          {activeView === "quick" && (
+            <Panel title="Quick Replies" action={<span className="panel-kicker">OWNER-SCOPED SAVED RESPONSES</span>}>
+              <div className={styles.quickGrid}>
+                <form className={styles.quickForm} onSubmit={(event) => { event.preventDefault(); void saveQuickReply(); }}>
+                  <label className="field"><span>Title</span><input value={quickDraft.title} onChange={(event) => setQuickDraft((current) => ({ ...current, title: event.target.value }))} maxLength={100} /></label>
+                  <label className="field"><span>Reply text</span><textarea value={quickDraft.body} onChange={(event) => setQuickDraft((current) => ({ ...current, body: event.target.value }))} maxLength={2000} /></label>
+                  <div className={styles.replyActions}>
+                    <button className="button button-primary" type="submit" disabled={quickLoading || !quickDraft.title.trim() || !quickDraft.body.trim()}>
+                      {quickDraft.id ? "Save Changes" : "Create Reply"}
+                    </button>
+                    {quickDraft.id > 0 && <button className="button button-secondary" type="button" onClick={() => setQuickDraft({ id: 0, title: "", body: "" })}>Cancel Edit</button>}
+                  </div>
+                </form>
+                <div className={styles.quickList}>
+                  {quickReplies.map((reply) => (
+                    <article className={styles.quickCard} key={reply.id}>
+                      <strong>{reply.title}</strong>
+                      <p>{reply.body}</p>
+                      <div className={styles.replyActions}>
+                        <button className="button button-secondary" type="button" onClick={() => setQuickDraft({ id: reply.id, title: reply.title, body: reply.body })}>Edit</button>
+                        <button className="button button-danger" type="button" disabled={quickLoading} onClick={() => void removeQuickReply(reply.id)}>Delete</button>
+                      </div>
+                    </article>
+                  ))}
+                  {!quickLoading && quickReplies.length === 0 && <p className={styles.selectedFile}>No saved quick replies.</p>}
+                </div>
+              </div>
+            </Panel>
+          )}
+          {activeView === "sessions" && (
+            <div className={styles.sessionsWorkspace}>
+              <div className={styles.aiSocketStatus} role="status">
+                <strong>AI Socket Status</strong>
+                <span className={aiSocketStatus?.connected ? styles.socketConnected : styles.socketDisconnected}>
+                  {aiSocketStatus?.connected
+                    ? `Connected: ${aiSocketStatus.provider || "AI"}`
+                    : "Not configured"}
+                </span>
+              </div>
+              {activeSessionId && (
+                <div className={styles.traceCard} role="status">
+                  <strong>Last Auto-Reply Trace</strong>
+                  <span>{trace?.incoming_timestamp ? new Date(trace.incoming_timestamp).toLocaleString() : "No inbound message"}</span>
+                  {trace?.steps?.length ? (
+                    <ol>{trace.steps.map((step, index) => (
+                      <li key={`${step.step}-${index}`}><b>{step.step}</b> · {step.status}{step.reason ? ` · ${step.reason}` : ""}</li>
+                    ))}</ol>
+                  ) : <span>{trace?.step || "idle"} · {trace?.status || "idle"}{trace?.reason ? ` · ${trace.reason}` : ""}</span>}
+                </div>
+              )}
+              <SessionManagerBar
+                sessions={safeSessions}
+                activeSessionId={activeSessionId}
+                qrImages={qrImages}
+                unreadSessionIds={unreadSessionIds}
+                loading={loading}
+                working={working}
+                onSelectSession={selectSession}
+                onAddSession={(sessionId, displayName) => void addSession(sessionId, displayName)}
+                onRenameSession={renameSession}
+                onStart={(sessionId) => void startSession(sessionId)}
+                onRefresh={(sessionId) => void refreshSessionStatus(sessionId)}
+                onRefreshAll={() => void refreshAll()}
+                onLogout={(sessionId) => void logoutSession(sessionId)}
+                onDeleteSession={removeSession}
+                onSessionAIStatus={setSessionAIStatus}
+              />
+            </div>
+          )}
+        </main>
+      </div>
+      {bulkModalOpen && (
+        <Modal
+          title="Safe Bulk Send"
+          description="Use randomized pacing and cancellation. {name} is replaced with a contact name when available."
+          onClose={() => setBulkModalOpen(false)}
+        >
+          <div className={styles.addSession}>
+            <label className="field">
+              <span>Phone numbers (comma or newline separated)</span>
+              <textarea value={bulkRecipients} onChange={(event) => setBulkRecipients(event.target.value)} />
+            </label>
+            <label className="field">
+              <span>Message ({`{name}`})</span>
+              <textarea value={bulkText} onChange={(event) => setBulkText(event.target.value)} maxLength={2000} />
+            </label>
+            <div className={styles.sessionActions}>
+              <label className="field"><span>Minimum delay (seconds)</span><input type="number" min={5} max={3600} value={bulkDelayMin} onChange={(event) => setBulkDelayMin(Number(event.target.value))} /></label>
+              <label className="field"><span>Maximum delay (seconds)</span><input type="number" min={5} max={3600} value={bulkDelayMax} onChange={(event) => setBulkDelayMax(Number(event.target.value))} /></label>
+            </div>
+            <button className="button button-primary" type="button" disabled={!bulkText.trim() || !bulkRecipients.trim()} onClick={() => void startBulkSend()}>
+              Start
+            </button>
+            {bulkJob && (
+              <div role="status">
+                <strong>Job {bulkJob.status}</strong>
+                {bulkJob.status !== "COMPLETED" && bulkJob.status !== "CANCELLED" && (
+                  <button className="button button-danger" type="button" onClick={() => void cancelBulkSend()}>Cancel</button>
+                )}
+                <ul>
+                  {bulkJob.recipients.map((recipient) => (
+                    <li key={recipient.phone_number}>
+                      {recipient.phone_number}: {recipient.status}{recipient.reason ? ` — ${recipient.reason}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
           </div>
-        </div>
-        <ConversationThreadPanel
-          key={`${activeSessionId}:${selectedPhone}`}
-          sessionId={activeSessionId}
-          sessionLabel={activeSessionLabel}
-          sessionColor={activeSession ? sessionColors[activeSession.session_id] : "#6674b8"}
-          customer={selectedCustomer ?? null}
-          thread={thread}
-          canSend={activeSession?.status === "CONNECTED"}
-          loading={threadLoading}
-          working={working}
-          onAnalyze={analyzeCustomer}
-          onSaveProfile={saveProfile}
-          onDeleteThread={removeThread}
-          onDeleteMessage={removeMessage}
-          onApproveDraft={approveDraft}
-          onDiscardDraft={discardDraft}
-          onSendText={sendText}
-          onSendMedia={sendMedia}
-          onPauseAI={() => setAIStatus(true)}
-          onResumeAI={() => setAIStatus(false)}
-        />
-      </div>}
+        </Modal>
+      )}
     </>
   );
 }

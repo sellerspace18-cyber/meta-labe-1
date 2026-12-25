@@ -89,7 +89,49 @@ export function CustomerListPanel({
             </EmptyState>
           ) : (
             <div className={styles.customerList}>
-              {customers.map((customer) => {
+              {sessionFilterId === null && sessions.map((session) => {
+                const grouped = customers.filter((customer) => customer.session_id === session.session_id);
+                if (!grouped.length) return null;
+                const color = sessionColors[session.session_id];
+                const label = session.display_name || session.phone_number || session.session_id;
+                return (
+                  <div className={styles.sessionGroup} key={session.session_id}>
+                    <div className={styles.sessionGroupHeader} style={{ background: `color-mix(in srgb, ${color} 16%, #fff)` }}>
+                      <span className={styles.sessionColorDot} style={{ backgroundColor: color }} aria-hidden="true" />
+                      <strong>{label}</strong>
+                      <span>{grouped.length} conversations</span>
+                    </div>
+                    {grouped.map((customer) => {
+                      const selected = selectedSessionId === customer.session_id
+                        && selectedPhone === customer.phone_number;
+                      return (
+                        <button
+                          className={`${styles.customerButton} ${selected ? styles.selectedCustomer : ""}`}
+                          key={`${customer.session_id}:${customer.phone_number}`}
+                          type="button"
+                          aria-current={selected ? "true" : undefined}
+                          style={{
+                            borderLeftColor: color,
+                            background: selected
+                              ? `color-mix(in srgb, ${color} 24%, #fff)`
+                              : `color-mix(in srgb, ${color} 12%, #fff)`,
+                          }}
+                          onClick={() => onSelectCustomer(customer.session_id, customer.phone_number)}
+                        >
+                          <span className={styles.customerTop}><strong>{customer.phone_number}</strong></span>
+                          <span className={styles.customerMeta}>
+                            <span>{missingValue(customer.extracted_name)}</span>
+                            <span>Product: {missingValue(customer.last_product)}</span>
+                            <span>Intent: {missingValue(customer.last_intent)}</span>
+                            <span>{customer.total_messages} messages</span>
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })}
+              {sessionFilterId !== null && customers.map((customer) => {
                 const color = sessionColors[customer.session_id];
                 const label = sessions.find((session) => session.session_id === customer.session_id);
                 const selected = selectedSessionId === customer.session_id
@@ -100,7 +142,12 @@ export function CustomerListPanel({
                     key={`${customer.session_id}:${customer.phone_number}`}
                     type="button"
                     aria-current={selected ? "true" : undefined}
-                    style={{ borderLeftColor: color }}
+                    style={{
+                      borderLeftColor: color,
+                      background: selected
+                        ? `color-mix(in srgb, ${color} 24%, #fff)`
+                        : `color-mix(in srgb, ${color} 12%, #fff)`,
+                    }}
                     onClick={() => onSelectCustomer(customer.session_id, customer.phone_number)}
                   >
                     <span className={styles.customerTop}>
@@ -115,11 +162,7 @@ export function CustomerListPanel({
                       <span>{missingValue(customer.extracted_name)}</span>
                       <span>Product: {missingValue(customer.last_product)}</span>
                       <span>Intent: {missingValue(customer.last_intent)}</span>
-                      <span>Tone: {missingValue(customer.last_tone)}</span>
                       <span>{customer.total_messages} messages</span>
-                      <span className={styles.pendingBadge}>
-                        Pending Draft: {customer.pending_drafts_count ?? "—"}
-                      </span>
                     </span>
                   </button>
                 );

@@ -16,7 +16,11 @@ export interface WhatsAppSession {
   last_error: string | null;
   phone_number: string | null;
   display_name: string | null;
+  admin_phone?: string | null;
+  ai_system_prompt?: string | null;
+  debounce_seconds?: number;
   ai_paused?: boolean;
+  auto_reply_enabled?: boolean;
 }
 
 export type WhatsAppSessionsResponse = WhatsAppSession[];

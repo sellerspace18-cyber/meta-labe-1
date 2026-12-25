@@ -497,8 +497,201 @@
 .messageTextRow :global(.copy-button) { flex: 0 0 auto; margin-top: 8px; }
 .sessionId :global(.copy-button) { margin-left: 5px; }
 
+.workspace {
+  display: grid;
+  grid-template-columns: 78px minmax(0, 1fr);
+  min-height: calc(100vh - 150px);
+  overflow: hidden;
+  border: 1px solid var(--border-soft);
+  border-radius: 14px;
+  background: #f7f9fc;
+}
+
+.iconRail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 7px;
+  border-right: 1px solid var(--border-soft);
+  background: #fff;
+}
+
+.iconRailButton {
+  display: grid;
+  justify-items: center;
+  gap: 5px;
+  min-height: 68px;
+  padding: 8px 4px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: #758096;
+  cursor: pointer;
+  font-size: 8px;
+  font-weight: 800;
+  text-align: center;
+}
+
+.iconRailActive {
+  background: #eef1fb;
+  color: #5263b2;
+  box-shadow: inset 3px 0 #6674b8;
+}
+
+.workspaceCanvas {
+  min-width: 0;
+  padding: 12px;
+  background: #f7f9fc;
+}
+
+.threadTint {
+  min-height: 100%;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  overflow: hidden;
+}
+
+.sessionGroup {
+  display: grid;
+  gap: 6px;
+  padding: 7px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.sessionGroupHeader {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 38px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  font-size: 10px;
+}
+
+.sessionGroupHeader > span:last-child {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 8px;
+}
+
+.bulkWorkspace,
+.quickGrid,
+.sessionsWorkspace {
+  display: grid;
+  gap: 12px;
+}
+
+.bulkWorkspace {
+  grid-template-columns: minmax(180px, .6fr) minmax(220px, 1fr);
+  align-items: end;
+}
+
+.bulkWorkspace > :nth-child(3) {
+  grid-column: 1 / -1;
+}
+
+.bulkStatus {
+  display: grid;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 9px;
+  background: #fff;
+}
+
+.quickGrid {
+  grid-template-columns: minmax(240px, .8fr) minmax(300px, 1.2fr);
+  align-items: start;
+}
+
+.quickForm {
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 12px;
+  background: #fff;
+}
+
+.quickList {
+  display: grid;
+  gap: 9px;
+}
+
+.quickCard {
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.quickCard p {
+  margin: 0;
+  color: var(--muted);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.aiSocketStatus,
+.traceCard {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  background: #fff;
+  font-size: 10px;
+}
+
+.socketConnected,
+.socketDisconnected {
+  margin-left: auto;
+  padding: 5px 8px;
+  border-radius: 999px;
+  font-weight: 800;
+}
+
+.socketConnected {
+  background: #e8f6ef;
+  color: #39775f;
+}
+
+.socketDisconnected {
+  background: #f8eff0;
+  color: #9a4b56;
+}
+
+.traceCard {
+  align-items: flex-start;
+  flex-direction: column;
+}
+
+.traceCard ol {
+  display: grid;
+  gap: 5px;
+  width: 100%;
+  margin: 0;
+  padding-left: 18px;
+}
+
 @media (max-width: 900px) {
   .inbox {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .workspace {
+    grid-template-columns: 64px minmax(0, 1fr);
+  }
+  .quickGrid,
+  .bulkWorkspace {
     grid-template-columns: minmax(0, 1fr);
   }
 }

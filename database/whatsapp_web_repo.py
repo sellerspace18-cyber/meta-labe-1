@@ -1,6 +1,7 @@
 """MySQL repository for channel-agnostic WhatsApp Web conversations."""
 
 from datetime import datetime, timedelta, timezone
+import json
 from typing import Any
 
 from database.database import run_query, run_transaction
@@ -9,7 +10,7 @@ from logger import ErrorCode, log_error
 
 
 _PROFILE_FIELDS = {
-    "session_id", "extracted_name",
+    "session_id", "extracted_name", "ai_paused",
     "last_channel_type",
     "last_session_id",
     "last_product",
@@ -32,93 +33,151 @@ _DRAFT_FIELDS = {
     "created_at", "updated_at",
 }
 
-
-SESSION_AI_HANDOFF_PHONE = "__session__"
-
-
-def set_session_ai_handoff(
+def set_session_auto_reply_enabled(
     owner_user_id: int,
     session_id: str,
-    paused: bool,
-) -> dict[str, Any]:
-    return set_ai_handoff(
-        owner_user_id,
-        session_id,
-        SESSION_AI_HANDOFF_PHONE,
-        paused,
+    enabled: bool,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_web_sessions
+        SET auto_reply_enabled = %s, updated_at = %s
+        WHERE owner_user_id = %s AND session_id = %s
+        """,
+        (enabled, _now(), owner_user_id, session_id),
+        fetch=False,
     )
+    return get_session(session_id, owner_user_id)
 
 
-def is_session_ai_paused(
-    owner_user_id: int,
-    session_id: str,
-) -> bool:
-    return is_ai_paused(
-        owner_user_id,
-        session_id,
-        SESSION_AI_HANDOFF_PHONE,
-    )
-
-
-def set_ai_handoff(
+def set_customer_ai_paused(
     owner_user_id: int,
     session_id: str,
     phone_number: str,
     paused: bool,
-) -> dict[str, Any]:
-    now = _now()
+) -> dict[str, Any] | None:
     run_query(
         """
-        INSERT INTO wa_ai_handoff
-            (owner_user_id, session_id, phone_number, paused, paused_at, resumed_at, updated_at)
-        VALUES (%s, %s, %s, %s, %s, %s, %s)
-        ON DUPLICATE KEY UPDATE
-            paused = VALUES(paused),
-            paused_at = CASE WHEN VALUES(paused) THEN VALUES(paused_at) ELSE paused_at END,
-            resumed_at = CASE WHEN VALUES(paused) THEN resumed_at ELSE VALUES(resumed_at) END,
-            updated_at = VALUES(updated_at)
+        UPDATE wa_customer_profiles
+        SET ai_paused = %s, updated_at = %s
+        WHERE session_id = %s AND phone_number = %s
+          AND EXISTS (
+              SELECT 1 FROM wa_web_sessions AS sessions
+              WHERE sessions.session_id = wa_customer_profiles.session_id
+                AND sessions.owner_user_id = %s
+          )
+        """,
+        (paused, _now(), session_id, phone_number, owner_user_id),
+        fetch=False,
+    )
+    return get_customer_profile(session_id, phone_number, owner_user_id)
+
+
+def is_customer_ai_paused(
+    owner_user_id: int,
+    session_id: str,
+    phone_number: str,
+) -> bool:
+    rows = run_query(
+        """
+        SELECT profiles.ai_paused
+        FROM wa_customer_profiles AS profiles
+        INNER JOIN wa_web_sessions AS sessions
+                ON sessions.session_id = profiles.session_id
+        WHERE sessions.owner_user_id = %s
+          AND profiles.session_id = %s
+          AND profiles.phone_number = %s
+        LIMIT 1
+        """,
+        (owner_user_id, session_id, phone_number),
+    )
+    return bool(rows and bool(rows[0].get("ai_paused")))
+
+
+def set_auto_reply_trace(
+    owner_user_id: int,
+    session_id: str,
+    *,
+    phone_number: str | None = None,
+    incoming_timestamp: datetime | None = None,
+    step: str,
+    status: str,
+    reason: str | None = None,
+) -> dict[str, Any]:
+    run_query(
+        """
+        INSERT INTO wa_auto_reply_traces
+            (owner_user_id, session_id, phone_number, incoming_timestamp,
+             step, status, reason, updated_at)
+        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
         """,
         (
             owner_user_id,
             session_id,
             phone_number,
-            paused,
-            now if paused else None,
-            None if paused else now,
-            now,
+            incoming_timestamp,
+            step,
+            status,
+            reason,
+            _now(),
         ),
         fetch=False,
     )
-    rows = run_query(
-        """
-        SELECT * FROM wa_ai_handoff
-        WHERE owner_user_id = %s AND session_id = %s AND phone_number = %s
-        LIMIT 1
-        """,
-        (owner_user_id, session_id, phone_number),
-    )
-    return rows[0] if rows else {
-        "owner_user_id": owner_user_id,
-        "session_id": session_id,
-        "phone_number": phone_number,
-        "paused": paused,
-    }
+    return get_auto_reply_trace(owner_user_id, session_id)
 
 
-def is_ai_paused(
+def get_auto_reply_trace(
     owner_user_id: int,
     session_id: str,
-    phone_number: str,
-) -> bool:
+) -> dict[str, Any]:
     rows = run_query(
         """
-        SELECT paused FROM wa_ai_handoff
-        WHERE owner_user_id = %s AND session_id = %s AND phone_number = %s
-        LIMIT 1
+        SELECT phone_number, incoming_timestamp, step, status, reason, updated_at
+        FROM wa_auto_reply_traces
+        WHERE owner_user_id = %s AND session_id = %s
+        ORDER BY updated_at DESC, id DESC
+        LIMIT 20
         """,
-        (owner_user_id, session_id, phone_number),
+        (owner_user_id, session_id),
     )
-    return bool(rows and bool(rows[0].get("paused")))
+    if not rows:
+        return {
+            "incoming_timestamp": None,
+            "step": "idle",
+            "status": "idle",
+            "reason": None,
+            "updated_at": None,
+            "steps": [],
+        }
+    latest = rows[0]
+    return {
+        "incoming_timestamp": (
+            latest["incoming_timestamp"].isoformat()
+            if latest.get("incoming_timestamp") is not None
+            else None
+        ),
+        "step": latest.get("step"),
+        "status": latest.get("status"),
+        "reason": latest.get("reason"),
+        "updated_at": (
+            latest["updated_at"].isoformat()
+            if latest.get("updated_at") is not None
+            else None
+        ),
+        "steps": [
+            {
+                "step": row.get("step"),
+                "status": row.get("status"),
+                "reason": row.get("reason"),
+                "updated_at": (
+                    row["updated_at"].isoformat()
+                    if row.get("updated_at") is not None
+                    else None
+                ),
+            }
+            for row in reversed(rows)
+        ],
+    }
 
 
 def _now() -> datetime:
@@ -211,6 +270,46 @@ def update_session_display_name(
         SET display_name = %s, updated_at = %s
         WHERE """ + where,
         parameters,
+        fetch=False,
+    )
+    return get_session(session_id, owner_user_id)
+
+
+def update_session_settings(
+    session_id: str,
+    *,
+    display_name: str | None = None,
+    admin_phone: str | None = None,
+    auto_reply_enabled: bool | None = None,
+    ai_system_prompt: str | None = None,
+    debounce_seconds: int | None = None,
+    owner_user_id: int | None = None,
+) -> dict[str, Any] | None:
+    assignments = ["updated_at = %s"]
+    parameters: list[Any] = [_now()]
+    if display_name is not None:
+        assignments.append("display_name = %s")
+        parameters.append(display_name)
+    if admin_phone is not None:
+        assignments.append("admin_phone = %s")
+        parameters.append(admin_phone)
+    if auto_reply_enabled is not None:
+        assignments.append("auto_reply_enabled = %s")
+        parameters.append(auto_reply_enabled)
+    if ai_system_prompt is not None:
+        assignments.append("ai_system_prompt = %s")
+        parameters.append(ai_system_prompt)
+    if debounce_seconds is not None:
+        assignments.append("debounce_seconds = %s")
+        parameters.append(debounce_seconds)
+    where = "session_id = %s"
+    parameters.append(session_id)
+    if owner_user_id is not None:
+        where += " AND owner_user_id = %s"
+        parameters.append(owner_user_id)
+    run_query(
+        "UPDATE wa_web_sessions SET " + ", ".join(assignments) + " WHERE " + where,
+        tuple(parameters),
         fetch=False,
     )
     return get_session(session_id, owner_user_id)
@@ -407,6 +506,7 @@ def update_customer_profile_manual(
         "last_tone",
         "anomaly_flag",
         "anomaly_reason",
+        "ai_paused",
     }
     if not fields or not fields.keys() <= allowed_fields:
         raise ValueError("Customer profile contains an unsupported field.")
@@ -956,3 +1056,147 @@ def count_recent_outbound_messages(
         parameters,
     )
     return int(rows[0]["message_count"]) if rows else 0
+
+
+def list_quick_replies(owner_user_id: int) -> list[dict[str, Any]]:
+    return run_query(
+        """
+        SELECT * FROM wa_quick_replies
+        WHERE owner_user_id = %s
+        ORDER BY updated_at DESC, id DESC
+        """,
+        (owner_user_id,),
+    )
+
+
+def create_quick_reply(owner_user_id: int, title: str, body: str) -> dict[str, Any]:
+    run_query(
+        """
+        INSERT INTO wa_quick_replies (owner_user_id, title, body)
+        VALUES (%s, %s, %s)
+        """,
+        (owner_user_id, title, body),
+        fetch=False,
+    )
+    rows = run_query(
+        """
+        SELECT * FROM wa_quick_replies
+        WHERE owner_user_id = %s
+        ORDER BY id DESC LIMIT 1
+        """,
+        (owner_user_id,),
+    )
+    return rows[0]
+
+
+def delete_quick_reply(owner_user_id: int, reply_id: int) -> bool:
+    rows = run_query(
+        "SELECT id FROM wa_quick_replies WHERE owner_user_id = %s AND id = %s LIMIT 1",
+        (owner_user_id, reply_id),
+    )
+    if not rows:
+        return False
+    run_query(
+        "DELETE FROM wa_quick_replies WHERE owner_user_id = %s AND id = %s",
+        (owner_user_id, reply_id),
+        fetch=False,
+    )
+    return True
+
+
+def update_quick_reply(
+    owner_user_id: int,
+    reply_id: int,
+    title: str,
+    body: str,
+) -> dict[str, Any] | None:
+    run_query(
+        """
+        UPDATE wa_quick_replies
+        SET title = %s, body = %s, updated_at = %s
+        WHERE owner_user_id = %s AND id = %s
+        """,
+        (title, body, _now(), owner_user_id, reply_id),
+        fetch=False,
+    )
+    rows = run_query(
+        """
+        SELECT * FROM wa_quick_replies
+        WHERE owner_user_id = %s AND id = %s
+        LIMIT 1
+        """,
+        (owner_user_id, reply_id),
+    )
+    return rows[0] if rows else None
+
+
+def create_bulk_job(
+    job_id: str,
+    owner_user_id: int,
+    session_id: str,
+    text: str | None,
+    media_filename: str | None,
+    media_mime: str | None,
+    delay_min: int,
+    delay_max: int,
+    recipients: list[dict[str, Any]],
+) -> dict[str, Any]:
+    run_query(
+        """
+        INSERT INTO wa_bulk_jobs
+            (id, owner_user_id, session_id, status, text, media_filename, media_mime,
+             delay_min, delay_max, recipients)
+        VALUES (%s, %s, %s, 'PENDING', %s, %s, %s, %s, %s, %s)
+        """,
+        (
+            job_id, owner_user_id, session_id, text, media_filename, media_mime,
+            delay_min, delay_max, json.dumps(recipients, ensure_ascii=True),
+        ),
+        fetch=False,
+    )
+    return get_bulk_job(job_id, owner_user_id)
+
+
+def get_bulk_job(job_id: str, owner_user_id: int) -> dict[str, Any] | None:
+    rows = run_query(
+        "SELECT * FROM wa_bulk_jobs WHERE id = %s AND owner_user_id = %s LIMIT 1",
+        (job_id, owner_user_id),
+    )
+    if not rows:
+        return None
+    job = dict(rows[0])
+    if isinstance(job.get("recipients"), str):
+        try:
+            job["recipients"] = json.loads(job["recipients"])
+        except json.JSONDecodeError:
+            job["recipients"] = []
+    return job
+
+
+def update_bulk_job(
+    job_id: str,
+    owner_user_id: int,
+    *,
+    status: str | None = None,
+    recipients: list[dict[str, Any]] | None = None,
+    cancel_requested: bool | None = None,
+) -> dict[str, Any] | None:
+    assignments: list[str] = ["updated_at = %s"]
+    parameters: list[Any] = [_now()]
+    if status is not None:
+        assignments.append("status = %s")
+        parameters.append(status)
+    if recipients is not None:
+        assignments.append("recipients = %s")
+        parameters.append(json.dumps(recipients, ensure_ascii=True))
+    if cancel_requested is not None:
+        assignments.append("cancel_requested = %s")
+        parameters.append(cancel_requested)
+    parameters.extend((job_id, owner_user_id))
+    run_query(
+        "UPDATE wa_bulk_jobs SET " + ", ".join(assignments)
+        + " WHERE id = %s AND owner_user_id = %s",
+        tuple(parameters),
+        fetch=False,
+    )
+    return get_bulk_job(job_id, owner_user_id)

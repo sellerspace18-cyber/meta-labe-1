@@ -15,7 +15,7 @@ import {
 const app = express();
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 
-app.use(express.json({ limit: '30mb' }));
+app.use(express.json({ limit: '26mb' }));
 
 app.get('/health', (_request, response) => {
   response.json({ status: 'ok', service: 'whatsapp-web-bridge' });
@@ -135,6 +135,13 @@ app.get('/media/:filename', async (request, response) => {
 });
 
 app.use((error, _request, response, _next) => {
+  if (error && (error.type === 'entity.too.large' || error.status === 413)) {
+    response.status(413).json({
+      error_code: 'PAYLOAD_TOO_LARGE',
+      message: 'Media payload is too large (max 16 MB raw / 25 MB JSON overhead).'
+    });
+    return;
+  }
   logger.error('Request could not be processed');
   response.status(400).json({ error_code: 'INVALID_REQUEST', message: 'Request body must be valid JSON' });
 });

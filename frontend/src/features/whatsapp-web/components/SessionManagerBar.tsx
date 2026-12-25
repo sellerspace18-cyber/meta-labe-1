@@ -16,16 +16,30 @@ interface SessionManagerBarProps {
   working: string;
   onSelectSession: (sessionId: string) => void;
   onAddSession: (sessionId: string, displayName: string) => void;
-  onRenameSession: (sessionId: string, displayName: string | null) => Promise<boolean>;
+  onRenameSession: (
+    sessionId: string,
+    displayName: string | null,
+    adminPhone: string | null,
+    aiSystemPrompt?: string | null,
+    debounceSeconds?: number,
+  ) => Promise<boolean>;
   onStart: (sessionId: string) => void;
   onRefresh: (sessionId: string) => void;
   onRefreshAll: () => void;
   onLogout: (sessionId: string) => void;
   onDeleteSession: (sessionId: string, deleteMessages: boolean) => Promise<boolean>;
+  onSessionAIStatus: (sessionId: string, paused: boolean) => Promise<boolean>;
 }
 
 function statusClass(status: string) {
   return status === "CONNECTED" ? "status-tag status-live" : "status-tag";
+}
+
+const sessionPalette = ["#6674b8", "#3f8f84", "#b07b50", "#8a6cab", "#4d83a7", "#ad6572", "#71894e", "#8b765d"];
+function sessionColor(sessionId: string) {
+  let hash = 0;
+  for (const character of sessionId) hash = ((hash * 31) + character.charCodeAt(0)) >>> 0;
+  return sessionPalette[hash % sessionPalette.length];
 }
 
 export function SessionManagerBar({
@@ -43,11 +57,15 @@ export function SessionManagerBar({
   onRefreshAll,
   onLogout,
   onDeleteSession,
+  onSessionAIStatus,
 }: SessionManagerBarProps) {
   const [newSessionId, setNewSessionId] = useState("");
   const [newDisplayName, setNewDisplayName] = useState("");
   const [editingSessionId, setEditingSessionId] = useState("");
   const [displayNameDraft, setDisplayNameDraft] = useState("");
+  const [adminPhoneDraft, setAdminPhoneDraft] = useState("");
+  const [aiSystemPromptDraft, setAiSystemPromptDraft] = useState("");
+  const [debounceSecondsDraft, setDebounceSecondsDraft] = useState("2");
   const [logoutConfirmation, setLogoutConfirmation] = useState("");
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [deleteSessionId, setDeleteSessionId] = useState("");
@@ -70,7 +88,13 @@ export function SessionManagerBar({
   }
 
   async function saveDisplayName(sessionId: string) {
-    if (await onRenameSession(sessionId, displayNameDraft.trim() || null)) {
+    if (await onRenameSession(
+      sessionId,
+      displayNameDraft.trim() || null,
+      adminPhoneDraft.trim() || null,
+      aiSystemPromptDraft.trim() || null,
+      Math.max(0, Math.min(10, Number.parseInt(debounceSecondsDraft, 10) || 0)),
+    )) {
       setEditingSessionId("");
     }
   }
@@ -185,6 +209,7 @@ export function SessionManagerBar({
             <article
               className={`${styles.sessionCard} ${activeSessionId === session.session_id ? styles.activeSession : ""}`}
               key={session.session_id}
+              style={{ background: `color-mix(in srgb, ${sessionColor(session.session_id)} 10%, #fff)`, borderLeft: `4px solid ${sessionColor(session.session_id)}` }}
               role="button"
               tabIndex={0}
               aria-pressed={activeSessionId === session.session_id}
@@ -208,6 +233,28 @@ export function SessionManagerBar({
                         onChange={(event) => setDisplayNameDraft(event.target.value)}
                         maxLength={100}
                       />
+                      <input
+                        aria-label={`Admin phone for ${session.session_id}`}
+                        value={adminPhoneDraft}
+                        onChange={(event) => setAdminPhoneDraft(event.target.value)}
+                        placeholder="Admin phone (+212...)"
+                        maxLength={32}
+                      />
+                      <textarea
+                        aria-label={`AI instructions for ${session.session_id}`}
+                        value={aiSystemPromptDraft}
+                        onChange={(event) => setAiSystemPromptDraft(event.target.value)}
+                        placeholder="Optional AI system instructions"
+                        maxLength={10000}
+                      />
+                      <input
+                        aria-label={`Debounce seconds for ${session.session_id}`}
+                        type="number"
+                        min={0}
+                        max={10}
+                        value={debounceSecondsDraft}
+                        onChange={(event) => setDebounceSecondsDraft(event.target.value)}
+                      />
                       <button className="button button-primary" type="submit">Save</button>
                       <button
                         className="button button-secondary"
@@ -228,6 +275,9 @@ export function SessionManagerBar({
                         onClick={(event) => {
                           event.stopPropagation();
                           setDisplayNameDraft(session.display_name || "");
+                          setAdminPhoneDraft(session.admin_phone || "");
+                          setAiSystemPromptDraft(session.ai_system_prompt || "");
+                          setDebounceSecondsDraft(String(session.debounce_seconds ?? 2));
                           setEditingSessionId(session.session_id);
                         }}
                       ><Icon name="pen-to-square" /></button>
@@ -253,6 +303,15 @@ export function SessionManagerBar({
                 />
               )}
               <div className={styles.sessionActions} onClick={(event) => event.stopPropagation()}>
+                {session.auto_reply_enabled === false || session.ai_paused ? (
+                  <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => void onSessionAIStatus(session.session_id, false)}>
+                    Auto-Reply: OFF · Turn ON
+                  </button>
+                ) : (
+                  <button className="button button-secondary" type="button" disabled={Boolean(working)} onClick={() => void onSessionAIStatus(session.session_id, true)}>
+                    Auto-Reply: ON · Turn OFF
+                  </button>
+                )}
                 <button
                   className="button button-primary"
                   type="button"
