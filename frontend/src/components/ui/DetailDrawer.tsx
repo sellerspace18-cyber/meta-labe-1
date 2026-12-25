@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 
 import { Icon } from "./Icon";
 
@@ -33,7 +34,7 @@ export function DetailDrawer({ title, children, trigger, open, onOpenChange }: D
   return (
     <>
       {trigger && <span onClick={() => setOpen(true)}>{trigger}</span>}
-      {isOpen && (
+      {isOpen && typeof document !== "undefined" && createPortal(
         <div className="detail-drawer-layer">
           <button className="detail-drawer-backdrop" type="button" aria-label="Close details" onClick={() => setOpen(false)} />
           <aside className="detail-drawer" role="dialog" aria-modal="true" aria-label={title}>
@@ -43,7 +44,8 @@ export function DetailDrawer({ title, children, trigger, open, onOpenChange }: D
             </header>
             <div className="detail-drawer-content">{children}</div>
           </aside>
-        </div>
+        </div>,
+        document.body,
       )}
     </>
   );

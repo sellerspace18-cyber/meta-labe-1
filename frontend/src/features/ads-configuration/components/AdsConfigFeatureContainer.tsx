@@ -2,7 +2,7 @@
 
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 
-import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, ErrorMessage, Icon, InlineBarChart, LoadingSkeleton, Modal, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
+import { CollapsibleSection, CopyButton, DetailDrawer, EmptyState, ErrorMessage, Icon, InlineBarChart, LoadingSkeleton, NeumorphicModal, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
 import { gatewayApi, providersApi } from "../api";
 import { ConnectMetaCard } from "./ConnectMetaCard";
 import type {
@@ -1158,7 +1158,7 @@ export function AdsConfigFeature({ section = "providers" }: { section?: "provide
       </DetailDrawer>
 
       {providerModalOpen && (
-        <Modal
+        <NeumorphicModal
           title={editingProviderId === null ? "Add Connection" : "Edit Provider"}
           description={editingProviderId === null
             ? "Follow a few simple steps to connect a service."
@@ -1296,11 +1296,11 @@ export function AdsConfigFeature({ section = "providers" }: { section?: "provide
               </div>
             </form>
           )}
-        </Modal>
+        </NeumorphicModal>
       )}
 
       {variableModalOpen && expandedProvider && (
-        <Modal
+        <NeumorphicModal
           title={editingVariableId === null ? "Add Variable" : "Edit Variable"}
           description={`Manage a masked credential for ${expandedProvider.name}.`}
           onClose={closeVariableModal}
@@ -1322,11 +1322,11 @@ export function AdsConfigFeature({ section = "providers" }: { section?: "provide
                 <button className="button button-primary" type="submit" disabled={savingVariable}>{savingVariable ? "Saving…" : "Confirm & Save"}</button>
               </div>
             </form>
-        </Modal>
+        </NeumorphicModal>
       )}
 
       {rotationTarget && expandedProvider && (
-        <Modal
+        <NeumorphicModal
           title="Rotate Credential"
           description={`Replace a secret for ${expandedProvider.name}.`}
           onClose={closeRotateModal}
@@ -1343,7 +1343,7 @@ export function AdsConfigFeature({ section = "providers" }: { section?: "provide
                 <button className="button button-primary" type="submit" disabled={savingRotation}>{savingRotation ? "Rotating…" : "Confirm Rotation"}</button>
               </div>
             </form>
-        </Modal>
+        </NeumorphicModal>
       )}
     </>
   );

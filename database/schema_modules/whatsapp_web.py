@@ -71,6 +71,10 @@ TABLES: dict[str, dict[str, Any]] = {
                 phone_number VARCHAR(32) NOT NULL,
                 ai_paused BOOLEAN NOT NULL DEFAULT FALSE,
                 extracted_name VARCHAR(255) NULL,
+                display_name VARCHAR(255) NULL,
+                avatar_url VARCHAR(1024) NULL,
+                last_message_preview VARCHAR(500) NULL,
+                unread_count INT NOT NULL DEFAULT 0,
                 last_channel_type VARCHAR(32) NOT NULL DEFAULT 'whatsapp_web',
                 last_session_id VARCHAR(64) NULL,
                 last_product VARCHAR(255) NULL,
@@ -89,6 +93,7 @@ TABLES: dict[str, dict[str, Any]] = {
         """,
         "columns": (
             "session_id", "phone_number", "ai_paused", "extracted_name", "last_channel_type",
+            "display_name", "avatar_url", "last_message_preview", "unread_count",
             "last_session_id", "last_product", "last_intent", "last_tone",
             "anomaly_flag", "anomaly_reason", "total_messages",
             "last_message_at", "created_at", "updated_at",
@@ -98,6 +103,22 @@ TABLES: dict[str, dict[str, Any]] = {
             "ai_paused": (
                 "ALTER TABLE wa_customer_profiles ADD COLUMN "
                 "ai_paused BOOLEAN NOT NULL DEFAULT FALSE"
+            ),
+            "display_name": (
+                "ALTER TABLE wa_customer_profiles ADD COLUMN "
+                "display_name VARCHAR(255) NULL"
+            ),
+            "avatar_url": (
+                "ALTER TABLE wa_customer_profiles ADD COLUMN "
+                "avatar_url VARCHAR(1024) NULL"
+            ),
+            "last_message_preview": (
+                "ALTER TABLE wa_customer_profiles ADD COLUMN "
+                "last_message_preview VARCHAR(500) NULL"
+            ),
+            "unread_count": (
+                "ALTER TABLE wa_customer_profiles ADD COLUMN "
+                "unread_count INT NOT NULL DEFAULT 0"
             ),
         },
     },

@@ -1,12 +1,12 @@
 .app {
   display: flex;
   flex-direction: column;
-  height: calc(100vh - 70px);
+  height: calc(100vh - 100px);
   min-height: 420px;
-  margin: -36px calc(0px - clamp(22px, 3.2vw, 52px)) -72px;
+  margin: -28px calc(0px - clamp(16px, 2vw, 32px)) -48px;
   overflow: hidden;
-  background: #f4f5fa;
-  color: #2f2b3d;
+  background: var(--surface);
+  color: var(--text);
 }
 
 .topbar {

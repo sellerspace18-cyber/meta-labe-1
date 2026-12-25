@@ -1,6 +1,7 @@
 "use client";
 
 import { EmptyState, Panel } from "@/components/ui";
+import { PanelLeftClose, PanelLeftOpen, RefreshCw, Smartphone } from "lucide-react";
 import styles from "../WhatsAppWebFeature.module.css";
 import type { WhatsAppCustomer, WhatsAppSession } from "../types";
 
@@ -16,10 +17,25 @@ interface CustomerListPanelProps {
   onSelectCustomer: (sessionId: string, phoneNumber: string) => void;
   onFilterSession: (sessionId: string | null) => void;
   onRefresh: () => void;
+  collapsed: boolean;
+  onToggleCollapsed: () => void;
 }
 
-function missingValue(value: string | null | undefined) {
-  return value || "—";
+function formatPhone(value: string) {
+  const digits = value.replace(/\D/g, "");
+  return digits ? `+${digits}` : value;
+}
+
+function formatTimestamp(value: string | null | undefined) {
+  if (!value) return "";
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+function initials(name: string) {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  return (parts[0]?.[0] || "?").concat(parts.length > 1 ? parts[parts.length - 1]?.[0] || "" : "").toUpperCase();
 }
 
 export function CustomerListPanel({
@@ -34,19 +50,43 @@ export function CustomerListPanel({
   onSelectCustomer,
   onFilterSession,
   onRefresh,
+  collapsed,
+  onToggleCollapsed,
 }: CustomerListPanelProps) {
+  function CustomerAvatar({ customer, color }: { customer: WhatsAppCustomer; color: string }) {
+    const name = customer.display_name || customer.extracted_name || formatPhone(customer.phone_number);
+    return (
+      <span className={styles.customerAvatar} style={{ background: `color-mix(in srgb, ${color} 20%, #fff)`, borderColor: color }}>
+        {customer.avatar_url
+          ? <img src={customer.avatar_url} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} />
+          : null}
+        <span>{initials(name)}</span>
+      </span>
+    );
+  }
   return (
     <Panel
       title="Conversations"
       action={
-        <button
-          className="button button-secondary"
-          type="button"
-          disabled={!sessions.length || working === "customers"}
-          onClick={onRefresh}
-        >
-          {working === "customers" ? "Refreshing…" : "Refresh"}
-        </button>
+        <div className={styles.paneActions}>
+          <button
+            className="button button-secondary"
+            type="button"
+            disabled={!sessions.length || working === "customers"}
+            onClick={onRefresh}
+          >
+            {working === "customers" ? "Refreshing…" : <><RefreshCw size={14} /> Refresh</>}
+          </button>
+          <button
+            className={styles.iconButton}
+            type="button"
+            title={collapsed ? "Expand conversations" : "Collapse conversations"}
+            aria-label={collapsed ? "Expand conversations" : "Collapse conversations"}
+            onClick={onToggleCollapsed}
+          >
+            {collapsed ? <PanelLeftOpen size={16} /> : <PanelLeftClose size={16} />}
+          </button>
+        </div>
       }
     >
       {loading ? (
@@ -62,6 +102,7 @@ export function CustomerListPanel({
               aria-pressed={sessionFilterId === null}
               onClick={() => onFilterSession(null)}
             >
+              <Smartphone size={12} />
               All Numbers
             </button>
             {sessions.map((session) => {
@@ -104,6 +145,8 @@ export function CustomerListPanel({
                     {grouped.map((customer) => {
                       const selected = selectedSessionId === customer.session_id
                         && selectedPhone === customer.phone_number;
+                      const name = customer.display_name || customer.extracted_name || formatPhone(customer.phone_number);
+                      const preview = customer.last_message_preview || "";
                       return (
                         <button
                           className={`${styles.customerButton} ${selected ? styles.selectedCustomer : ""}`}
@@ -118,12 +161,17 @@ export function CustomerListPanel({
                           }}
                           onClick={() => onSelectCustomer(customer.session_id, customer.phone_number)}
                         >
-                          <span className={styles.customerTop}><strong>{customer.phone_number}</strong></span>
-                          <span className={styles.customerMeta}>
-                            <span>{missingValue(customer.extracted_name)}</span>
-                            <span>Product: {missingValue(customer.last_product)}</span>
-                            <span>Intent: {missingValue(customer.last_intent)}</span>
-                            <span>{customer.total_messages} messages</span>
+                          <CustomerAvatar customer={customer} color={color} />
+                          <span className={styles.customerContent}>
+                            <span className={styles.customerTop}>
+                              <strong>{name}</strong>
+                              <time>{formatTimestamp(customer.last_message_at)}</time>
+                            </span>
+                            <span className={styles.customerPhone}>{formatPhone(customer.phone_number)}</span>
+                            {preview && <span className={styles.customerPreview}>{preview}</span>}
+                            {(customer.unread_count ?? 0) > 0 && (
+                              <span className={styles.unreadBadge}>{customer.unread_count}</span>
+                            )}
                           </span>
                         </button>
                       );
@@ -136,6 +184,8 @@ export function CustomerListPanel({
                 const label = sessions.find((session) => session.session_id === customer.session_id);
                 const selected = selectedSessionId === customer.session_id
                   && selectedPhone === customer.phone_number;
+                const name = customer.display_name || customer.extracted_name || formatPhone(customer.phone_number);
+                const preview = customer.last_message_preview || "";
                 return (
                   <button
                     className={`${styles.customerButton} ${selected ? styles.selectedCustomer : ""}`}
@@ -150,19 +200,20 @@ export function CustomerListPanel({
                     }}
                     onClick={() => onSelectCustomer(customer.session_id, customer.phone_number)}
                   >
-                    <span className={styles.customerTop}>
-                      <strong>{customer.phone_number}</strong>
-                      {customer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
-                    </span>
-                    <span className={styles.customerMeta}>
-                      <span className={styles.conversationSession}>
-                        <span className={styles.sessionColorDot} style={{ backgroundColor: color }} aria-hidden="true" />
-                        {label?.display_name || label?.phone_number || customer.session_id}
+                    <CustomerAvatar customer={customer} color={color} />
+                    <span className={styles.customerContent}>
+                      <span className={styles.customerTop}>
+                        <strong>{name}</strong>
+                        <time>{formatTimestamp(customer.last_message_at)}</time>
                       </span>
-                      <span>{missingValue(customer.extracted_name)}</span>
-                      <span>Product: {missingValue(customer.last_product)}</span>
-                      <span>Intent: {missingValue(customer.last_intent)}</span>
-                      <span>{customer.total_messages} messages</span>
+                      <span className={styles.customerPhone}>
+                        {formatPhone(customer.phone_number)}
+                        {label?.display_name || label?.phone_number ? ` · ${label?.display_name || label?.phone_number}` : ""}
+                      </span>
+                      {preview && <span className={styles.customerPreview}>{preview}</span>}
+                      {(customer.unread_count ?? 0) > 0 && (
+                        <span className={styles.unreadBadge}>{customer.unread_count}</span>
+                      )}
                     </span>
                   </button>
                 );

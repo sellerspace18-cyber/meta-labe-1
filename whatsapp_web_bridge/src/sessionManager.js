@@ -13,6 +13,7 @@ import { config } from './config.js';
 
 const logger = pino({ level: process.env.LOG_LEVEL || 'info' });
 const sessions = new Map();
+const profilePictureCache = new Map();
 const sessionIdPattern = /^[a-zA-Z0-9_-]{2,40}$/;
 const reconnectDelaysMs = [5000, 15000, 30000, 60000];
 const maxReconnectAttempts = 5;
@@ -270,6 +271,24 @@ async function connectSession(sessionId, forceReconnect = false) {
   return getSessionStatus(sessionId);
 }
 
+export async function fetchProfilePicture(sessionId, jid) {
+  if (!jid) return null;
+  const cacheKey = `${sessionId}:${jid}`;
+  if (profilePictureCache.has(cacheKey)) {
+    return profilePictureCache.get(cacheKey);
+  }
+  const socket = sessions.get(sessionId)?.socket;
+  if (!socket) return null;
+  try {
+    const url = await socket.profilePictureUrl(jid, 'image');
+    profilePictureCache.set(cacheKey, url || null);
+    return url || null;
+  } catch {
+    profilePictureCache.set(cacheKey, null);
+    return null;
+  }
+}
+
 function unwrapMessage(message) {
   let content = message.message;
   while (content) {
@@ -392,6 +411,8 @@ async function forwardInboundMessage(sessionId, message) {
     }
   }
   phoneJid = phoneJid || conversationId;
+  const pushName = typeof message.pushName === 'string' ? message.pushName.trim() : '';
+  const avatarUrl = await fetchProfilePicture(sessionId, conversationId);
   const rawTimestamp = message.messageTimestamp;
   const numericTimestamp = Number(rawTimestamp?.toString?.() ?? rawTimestamp);
   await notifyBackend({
@@ -404,6 +425,8 @@ async function forwardInboundMessage(sessionId, message) {
     message_type: messageType,
     media_filename: mediaFilename,
     media_mime: mediaMime,
+    push_name: pushName || null,
+    avatar_url: avatarUrl,
     timestamp: Number.isFinite(numericTimestamp) ? numericTimestamp : Math.floor(Date.now() / 1000)
   });
 }

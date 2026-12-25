@@ -104,6 +104,66 @@ def test_inbound_interactive_reply_text_is_stored(monkeypatch) -> None:
     assert stored[0]["text"] == "Track my order"
 
 
+def test_inbound_webhook_persists_push_name_and_avatar(monkeypatch) -> None:
+    profile_updates: list[dict] = []
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "insert_message",
+        lambda message: ({"id": 16, **message}, True),
+    )
+    monkeypatch.setattr(
+        whatsapp_web_service,
+        "upsert_customer_profile",
+        lambda session_id, phone, values, **kwargs: profile_updates.append({
+            "session_id": session_id,
+            "phone": phone,
+            "values": values,
+        }),
+    )
+    monkeypatch.setattr(whatsapp_web_service, "analyze_inbound_message", lambda *_args, **_kwargs: None)
+
+    response = whatsapp_web_service.process_webhook({
+        "event_type": "inbound_message",
+        "session_id": "primary",
+        "message_id": "message-contact-fields",
+        "conversation_id": "15551234567@s.whatsapp.net",
+        "phone_number": "15551234567",
+        "text": "Hello",
+        "timestamp": 1765843200,
+        "push_name": "Sara Ahmed",
+        "avatar_url": "https://example.invalid/avatar.jpg",
+    })
+
+    assert response["inserted"] is True
+    assert profile_updates
+    assert profile_updates[0]["values"]["display_name"] == "Sara Ahmed"
+    assert profile_updates[0]["values"]["avatar_url"] == "https://example.invalid/avatar.jpg"
+
+
+def test_customer_manual_update_never_accepts_push_name_as_custom_name() -> None:
+    allowed = {
+        "extracted_name",
+        "last_product",
+        "last_intent",
+        "last_tone",
+        "anomaly_flag",
+        "anomaly_reason",
+        "ai_paused",
+    }
+    try:
+        whatsapp_web_repo.update_customer_profile_manual(
+            "primary",
+            "15551234567",
+            {"display_name": "Should not persist"},
+            owner_user_id=1,
+        )
+    except ValueError:
+        assert True
+    else:
+        assert False
+    assert "display_name" not in allowed
+
+
 def test_inbound_webhook_profile_fields_match_customer_profile_columns(monkeypatch) -> None:
     statements: list[tuple[str, tuple]] = []
 

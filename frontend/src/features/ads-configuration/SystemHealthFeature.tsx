@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 
 import { baseRequest } from "@/services/api";
-import { AskAIButton, DetailDrawer, EmptyState, ErrorMessage, Icon, LoadingSkeleton, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
+import { AskAIButton, CollapsibleSection, EmptyState, ErrorMessage, Icon, LoadingSkeleton, NeumorphicModal, PageHeading, Panel, SubpageTabs, useToast } from "@/components/ui";
 
 interface SystemHealth {
   status: string;
@@ -141,7 +141,7 @@ export function SystemHealthFeature() {
           </div>
         ) : <EmptyState>Health data is not available.</EmptyState>}
       </Panel>
-      <Panel title="Unresolved errors" description="Inspect the full error context before resolving an item.">
+      <CollapsibleSection title="Unresolved errors" description="Inspect the full error context before resolving an item.">
         {loading ? <LoadingSkeleton rows={4} /> : errors.length ? (
           <div className="table-wrap">
             <table className="noyau-data-table">
@@ -177,9 +177,13 @@ export function SystemHealthFeature() {
             </table>
           </div>
         ) : <EmptyState>No unresolved errors were returned.</EmptyState>}
-      </Panel>
-      <DetailDrawer title="Error details" open={Boolean(selectedError)} onOpenChange={(open) => { if (!open) setSelectedError(null); }}>
-        {selectedError && (
+      </CollapsibleSection>
+      {selectedError && (
+        <NeumorphicModal
+          title="Error details"
+          description={`${selectedError.service_name} · ${selectedError.error_type}`}
+          onClose={() => setSelectedError(null)}
+        >
           <div className="detail-list">
             <p>{selectedError.error_message || "No error message was provided."}</p>
             <dl>
@@ -192,8 +196,8 @@ export function SystemHealthFeature() {
             </dl>
             <button className="button button-primary" type="button" onClick={() => void resolveError(selectedError)}><Icon name="check" /> Resolve error</button>
           </div>
-        )}
-      </DetailDrawer>
+        </NeumorphicModal>
+      )}
     </>
   );
 }

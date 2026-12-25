@@ -358,6 +358,7 @@ def _flush_ai_auto_reply(
                     "last_channel_type": "whatsapp_web",
                     "last_session_id": session_id,
                     "last_message_at": timestamp,
+                    "last_message_preview": str(reply or "")[:500],
                 },
                 increment_messages=True,
             )
@@ -752,12 +753,17 @@ def process_webhook(payload: dict[str, Any]) -> dict[str, Any]:
             "last_channel_type": "whatsapp_web",
             "last_session_id": session_id,
             "last_message_at": message_timestamp,
+            "last_message_preview": text[:500],
             "last_product": extracted_fields["extracted_product"],
             "last_intent": extracted_fields["extracted_intent"],
             "last_tone": extracted_fields["extracted_tone"],
             "anomaly_flag": extracted_fields["anomaly_flag"],
             "anomaly_reason": extracted_fields["anomaly_reason"],
         }
+        if payload.get("push_name"):
+            profile_fields["display_name"] = str(payload["push_name"]).strip()[:255]
+        if payload.get("avatar_url"):
+            profile_fields["avatar_url"] = str(payload["avatar_url"]).strip()[:1024]
         if payload.get("extracted_name"):
             profile_fields["extracted_name"] = payload["extracted_name"]
         upsert_customer_profile(
@@ -1342,6 +1348,7 @@ def send_message(
                 "last_channel_type": "whatsapp_web",
                 "last_session_id": session_id,
                 "last_message_at": message_timestamp,
+                "last_message_preview": str(text or "")[:500],
             },
             increment_messages=True,
         )
@@ -1412,6 +1419,7 @@ def send_media_message(
                 "last_channel_type": "whatsapp_web",
                 "last_session_id": session_id,
                 "last_message_at": message_timestamp,
+                "last_message_preview": str(caption or text or "")[:500],
             },
             increment_messages=True,
         )
@@ -1503,6 +1511,7 @@ def approve_draft(
                 "last_channel_type": str(draft.get("channel_type") or "whatsapp_web"),
                 "last_session_id": session_id,
                 "last_message_at": message_timestamp,
+                "last_message_preview": str(text or "")[:500],
             },
             increment_messages=True,
         )

@@ -2,8 +2,9 @@
 
 import Image from "next/image";
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Bot, RotateCcw, Trash2, UserRound } from "lucide-react";
 
-import { AskAIButton, CollapsibleSection, CopyButton, DetailDrawer, EmptyState, Icon, Panel } from "@/components/ui";
+import { AskAIButton, CopyButton, DetailDrawer, EmptyState, Icon } from "@/components/ui";
 import {
   fetchWhatsAppQuickReplies,
   whatsappMediaUrl,
@@ -36,10 +37,6 @@ interface ConversationThreadPanelProps {
   onSendMedia: (file: File, caption: string) => Promise<boolean>;
   onPauseAI: () => Promise<boolean>;
   onResumeAI: () => Promise<boolean>;
-}
-
-function missingValue(value: string | null | undefined) {
-  return value || "—";
 }
 
 function formatTime(value: string) {
@@ -133,7 +130,10 @@ export function ConversationThreadPanel({
   const [deleteMessageConfirmation, setDeleteMessageConfirmation] = useState<number | string | null>(null);
   const [localError, setLocalError] = useState("");
   const [quickReplies, setQuickReplies] = useState<WhatsAppQuickReply[]>([]);
+  const [showJumpButton, setShowJumpButton] = useState(false);
   const mediaFileInput = useRef<HTMLInputElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const nearBottomRef = useRef(true);
   const messages = thread?.messages ?? [];
   const drafts = thread?.drafts ?? [];
   const pendingDraft = drafts.find((draft) => draft.status === "PENDING_APPROVAL") ?? null;
@@ -151,6 +151,25 @@ export function ConversationThreadPanel({
       .then(setQuickReplies)
       .catch((error) => setLocalError(error instanceof Error ? error.message : "Quick replies could not be loaded."));
   }, []);
+
+  useEffect(() => {
+    const element = messagesRef.current;
+    if (!element) return;
+    nearBottomRef.current = true;
+    setShowJumpButton(false);
+    element.scrollTop = element.scrollHeight;
+  }, [sessionId, customer?.phone_number]);
+
+  useEffect(() => {
+    const element = messagesRef.current;
+    if (!element) return;
+    if (nearBottomRef.current) {
+      element.scrollTop = element.scrollHeight;
+      setShowJumpButton(false);
+    } else {
+      setShowJumpButton(true);
+    }
+  }, [messages.length]);
 
   function startEditingProfile() {
     if (!customer) return;
@@ -178,9 +197,14 @@ export function ConversationThreadPanel({
     if (await onSaveProfile(fields)) setEditingProfile(false);
   }
 
-  async function sendText(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    if (!replyText.trim() || !canSend) return;
+  async function sendReply(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault();
+    if (!canSend) return;
+    if (mediaFile) {
+      await sendMedia();
+      return;
+    }
+    if (!replyText.trim()) return;
     if (await onSendText(replyText.trim())) setReplyText("");
   }
 
@@ -233,31 +257,75 @@ export function ConversationThreadPanel({
   }
 
   return (
-    <Panel
-      title={`Conversation · ${sessionLabel || sessionId || "Select a session"}`}
-      action={customer ? (
-        <div className={styles.headerActions}>
-          <span className="panel-kicker">SESSION-ISOLATED THREAD</span>
-          <AskAIButton
-            scope="whatsapp_thread"
-            title="Conversation Summary"
-            questionPlaceholder="Ask about intent or a possible reply (never sent)"
-            data={{
-              customer_context: {
-                product: customer.last_product,
-                intent: customer.last_intent,
-                tone: customer.last_tone,
-              },
-              recent_messages: messages.slice(-20).map((message) => ({
-                direction: message.direction,
-                timestamp: message.message_timestamp,
-                text: message.text.slice(0, 800),
-              })),
-            }}
-          />
-        </div>
-      ) : undefined}
-    >
+    <div className={styles.threadPanel}>
+      {customer && (
+        <header className={styles.chatHeader}>
+          <div className={styles.chatIdentity}>
+            <span className={styles.chatAvatar} style={{ background: `color-mix(in srgb, ${sessionColor} 22%, #fff)`, borderColor: sessionColor }}>
+              {customer.avatar_url
+                ? <img src={customer.avatar_url} alt="" onError={(event) => { event.currentTarget.style.display = "none"; }} />
+                : null}
+              <span>{(customer.display_name || customer.extracted_name || customer.phone_number).split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase()}</span>
+            </span>
+            <div>
+              <strong className={styles.chatPhone}>{customer.display_name || customer.extracted_name || `+${customer.phone_number.replace(/\D/g, "")}`}</strong>
+              <span className={styles.chatPhoneSecondary}>+{customer.phone_number.replace(/\D/g, "")}</span>
+              <span className={styles.chatMeta}>
+                <span className={styles.sessionColorDot} style={{ backgroundColor: sessionColor }} />
+                {sessionLabel || sessionId}
+              </span>
+            </div>
+            <CopyButton value={customer.phone_number} label="Copy phone" />
+          </div>
+          <div className={styles.headerActions}>
+            <button
+              className={styles.iconTextButton}
+              type="button"
+              disabled={aiControlDisabled}
+              onClick={() => void (customer.ai_paused ? onResumeAI() : onPauseAI())}
+            >
+              <Bot size={15} />
+              AI {customer.ai_paused ? "OFF" : "ON"}
+            </button>
+            <button className={styles.iconButton} type="button" title="Customer details" aria-label="Customer details" onClick={startEditingProfile}>
+              <UserRound size={15} />
+            </button>
+            <button className={styles.iconButton} type="button" title="Re-analyze" aria-label="Re-analyze" disabled={busy || loading} onClick={() => void onAnalyze()}>
+              <RotateCcw size={15} />
+            </button>
+            {customer && (
+              <AskAIButton
+                scope="whatsapp_thread"
+                title="Conversation Summary"
+                buttonLabel="Ask AI"
+                questionPlaceholder="Ask about intent or a possible reply (never sent)"
+                data={{
+                  customer_context: { product: customer.last_product, intent: customer.last_intent, tone: customer.last_tone },
+                  recent_messages: messages.slice(-20).map((message) => ({
+                    direction: message.direction,
+                    timestamp: message.message_timestamp,
+                    text: message.text.slice(0, 800),
+                  })),
+                }}
+              />
+            )}
+            <button
+              className={`${styles.iconButton} ${styles.dangerIconButton}`}
+              type="button"
+              title="Delete thread"
+              aria-label="Delete thread"
+              disabled={busy || loading}
+              onClick={() => {
+                if (!deleteThreadConfirmation) { setDeleteThreadConfirmation(true); return; }
+                setDeleteThreadConfirmation(false);
+                void onDeleteThread();
+              }}
+            >
+              <Trash2 size={15} />
+            </button>
+          </div>
+        </header>
+      )}
       {!customer ? (
         <EmptyState>
           {!sessionId
@@ -266,85 +334,6 @@ export function ConversationThreadPanel({
         </EmptyState>
       ) : (
         <>
-          <div className={styles.customerHeader}>
-            <div>
-              <h2>{customer.phone_number} <CopyButton value={customer.phone_number} label="Copy phone" /></h2>
-              <span className={styles.threadSession}>
-                <span className={styles.sessionColorDot} style={{ backgroundColor: sessionColor }} aria-hidden="true" />
-                {sessionLabel || sessionId}
-              </span>
-              <div className={styles.customerSummary}>
-                <span>{missingValue(customer.extracted_name)}</span>
-                <span>Product: {missingValue(customer.last_product)}</span>
-                <span>Intent: {missingValue(customer.last_intent)}</span>
-                {customer.anomaly_flag && <span className={styles.anomalyBadge}>ANOMALY</span>}
-                <CollapsibleSection title="Customer details">
-                  <div className={styles.customerSummary}>
-                    <span>Tone: {missingValue(customer.last_tone)}</span>
-                    <span>Anomaly reason: {missingValue(customer.anomaly_reason)}</span>
-                  </div>
-                </CollapsibleSection>
-              </div>
-            </div>
-            <div className={styles.headerActions}>
-              {!customer && (
-                <span className={styles.anomalyBadge} title="Select a customer/thread to control AI">
-                  Select a customer/thread
-                </span>
-              )}
-              {customer.ai_paused ? (
-                <>
-                  <span className={styles.anomalyBadge}>AI: OFF</span>
-                  <button
-                    className="button button-secondary"
-                    type="button"
-                    disabled={aiControlDisabled}
-                    title={aiControlDisabled ? "Select a customer/thread to control AI" : undefined}
-                    onClick={() => void onResumeAI()}
-                  >
-                    Resume AI
-                  </button>
-                </>
-              ) : (
-                <button
-                  className="button button-secondary"
-                  type="button"
-                  disabled={aiControlDisabled}
-                  title={aiControlDisabled ? "Select a customer/thread to control AI" : undefined}
-                  onClick={() => void onPauseAI()}
-                >
-                  AI: ON · Pause AI
-                </button>
-              )}
-              <button className="button button-secondary" type="button" disabled={busy || loading} onClick={startEditingProfile}>
-                Edit Profile
-              </button>
-              <button className="button button-secondary" type="button" disabled={busy || loading} onClick={() => void onAnalyze()}>
-                {working === "analyze" ? "Analyzing…" : "Re-analyze"}
-              </button>
-              <button
-                className="button button-danger"
-                type="button"
-                disabled={busy || loading}
-                onClick={() => {
-                  if (!deleteThreadConfirmation) {
-                    setDeleteThreadConfirmation(true);
-                    return;
-                  }
-                  setDeleteThreadConfirmation(false);
-                  void onDeleteThread();
-                }}
-              >
-                {working === "delete-thread" ? "Deleting…" : deleteThreadConfirmation ? "Confirm Delete Thread" : "Delete Thread"}
-              </button>
-              {deleteThreadConfirmation && (
-                <button className="button button-secondary" type="button" disabled={busy} onClick={() => setDeleteThreadConfirmation(false)}>
-                  Cancel
-                </button>
-              )}
-            </div>
-          </div>
-
           <DetailDrawer
             title={`Edit customer profile · ${customer.phone_number}`}
             open={editingProfile}
@@ -405,8 +394,18 @@ export function ConversationThreadPanel({
           {loading ? (
             <EmptyState>Loading conversation…</EmptyState>
           ) : (
-            <>
-              <div className={styles.messages} aria-live="polite">
+            <div className={styles.conversationContent}>
+              <div
+                ref={messagesRef}
+                className={styles.messages}
+                aria-live="polite"
+                onScroll={(event) => {
+                  const element = event.currentTarget;
+                  const distance = element.scrollHeight - element.scrollTop - element.clientHeight;
+                  nearBottomRef.current = distance < 80;
+                  if (nearBottomRef.current) setShowJumpButton(false);
+                }}
+              >
                 {messages.map((message) => (
                   <article
                     key={message.id}
@@ -433,7 +432,6 @@ export function ConversationThreadPanel({
                         return (
                           <>
                             <p>{linkedText(text)}</p>
-                            {message.text && <CopyButton value={text} label="Copy message" />}
                           </>
                         );
                       })()}
@@ -500,9 +498,23 @@ export function ConversationThreadPanel({
                       </div>
                     )}
                     <div className={styles.messageActions}>
+                      {message.text && <CopyButton value={message.text} label="Copy message" />}
+                      {message.media_filename && (
+                        <button
+                          className={styles.hoverIconButton}
+                          type="button"
+                          title="Download"
+                          aria-label="Download media"
+                          onClick={() => void downloadMedia(message.media_filename as string)}
+                        >
+                          <Icon name="download" />
+                        </button>
+                      )}
                       <button
-                        className="button button-danger"
+                        className={styles.hoverIconButton}
                         type="button"
+                        title="Delete message"
+                        aria-label="Delete message"
                         disabled={busy}
                         onClick={() => {
                           if (deleteMessageConfirmation !== message.id) {
@@ -534,6 +546,20 @@ export function ConversationThreadPanel({
                 ))}
                 {thread && messages.length === 0 && <EmptyState>No stored messages in this conversation.</EmptyState>}
               </div>
+              {showJumpButton && (
+                <button
+                  className={styles.jumpToLatest}
+                  type="button"
+                  onClick={() => {
+                    const element = messagesRef.current;
+                    if (element) element.scrollTo({ top: element.scrollHeight, behavior: "smooth" });
+                    nearBottomRef.current = true;
+                    setShowJumpButton(false);
+                  }}
+                >
+                  ↓ New messages
+                </button>
+              )}
 
               {pendingDraft && (
                 <section className={styles.draftCard} aria-label="Pending draft approval">
@@ -571,8 +597,6 @@ export function ConversationThreadPanel({
               )}
 
               <section className={styles.replyBox}>
-                <h3>Manual reply</h3>
-                <details className="record-details"><summary><Icon name="circle-info" /> Session details</summary>{sessionId} <CopyButton value={sessionId} /></details>
                 {quickReplies.length > 0 && (
                   <div className={styles.replyActions}>
                     {quickReplies.map((reply) => (
@@ -588,24 +612,21 @@ export function ConversationThreadPanel({
                     ))}
                   </div>
                 )}
-                <form onSubmit={(event) => void sendText(event)}>
-                  <label className={`field ${styles.field}`}>
-                    <span>Message</span>
-                    <textarea
-                      value={replyText}
-                      onChange={(event) => setReplyText(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "/" && !replyText && quickReplies[0]) {
-                          event.preventDefault();
-                          setReplyText(quickReplies[0].body);
-                        }
-                      }}
-                    />
-                  </label>
-                  <label className={`field ${styles.field}`}>
-                    <span>Image, video, audio, or document</span>
+                <form className={styles.composerForm} onSubmit={(event) => void sendReply(event)}>
+                  {mediaFile && (
+                    <div className={styles.attachmentChip}>
+                      <Icon name="paperclip" />
+                      <span>{mediaFile.name}</span>
+                      <button type="button" aria-label="Remove attachment" onClick={() => {
+                        setMediaFile(null);
+                        if (mediaFileInput.current) mediaFileInput.current.value = "";
+                      }}>×</button>
+                    </div>
+                  )}
+                  <div className={styles.composerBar}>
                     <input
                       ref={mediaFileInput}
+                      className={styles.hiddenFileInput}
                       type="file"
                       accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.txt,.csv,.zip"
                       onChange={(event) => {
@@ -620,35 +641,48 @@ export function ConversationThreadPanel({
                         setMediaFile(selectedFile);
                       }}
                     />
-                  </label>
-                  {mediaFile && <p className={styles.selectedFile}>{mediaFile.name}</p>}
-                  <div className={styles.replyActions}>
                     <button
-                      className="button button-primary"
-                      type="submit"
-                      disabled={!replyText.trim() || Boolean(mediaFile) || !canSend || busy}
-                    >
-                      {working === "send" ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="paper-plane" /> Send</>}
-                    </button>
-                    <button
-                      className="button button-secondary"
+                      className={styles.paperclipButton}
                       type="button"
-                      disabled={!mediaFile || !canSend || busy}
-                      onClick={() => void sendMedia()}
+                      aria-label="Attach file"
+                      disabled={!canSend || busy}
+                      onClick={() => mediaFileInput.current?.click()}
                     >
-                      {mediaSending || working === "send-media" ? <><Icon name="spinner" className="fa-spin" /> Processing…</> : <><Icon name="paperclip" /> Send Media</>}
+                      <Icon name="paperclip" />
                     </button>
-                    {working === "send" || working === "send-media" || mediaSending ? (
-                      <span role="status">Sending...</span>
-                    ) : null}
+                    <textarea
+                      value={replyText}
+                      onChange={(event) => setReplyText(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter" && !event.shiftKey) {
+                          event.preventDefault();
+                          void sendReply();
+                        }
+                        if (event.key === "/" && !replyText && quickReplies[0]) {
+                          event.preventDefault();
+                          setReplyText(quickReplies[0].body);
+                        }
+                      }}
+                      placeholder={mediaFile ? "Add a caption…" : "Write a message…"}
+                      rows={1}
+                      maxLength={4000}
+                    />
+                    <button
+                      className={styles.smartSendButton}
+                      type="submit"
+                      disabled={(!replyText.trim() && !mediaFile) || !canSend || busy}
+                    >
+                      {busy ? <Icon name="spinner" className="fa-spin" /> : <Icon name="paper-plane" />}
+                      <span>Send</span>
+                    </button>
                   </div>
                   {!canSend && <p className={styles.selectedFile}>This number is disconnected. Reconnect it before sending.</p>}
                 </form>
               </section>
-            </>
+            </div>
           )}
         </>
       )}
-    </Panel>
+    </div>
   );
 }

@@ -6,6 +6,7 @@ import { config } from './config.js';
 import {
   autoStartSavedSessions,
   getSessionStatus,
+  fetchProfilePicture,
   listSessions,
   logoutSession,
   sendMessage,
@@ -55,6 +56,17 @@ app.get('/sessions/:sessionId/status', (request, response) => {
   } catch (error) {
     response.status(400).json({ error_code: 'INVALID_SESSION_ID', message: error.message });
   }
+});
+
+app.get('/sessions/:sessionId/contacts/:jid/avatar', async (request, response) => {
+  const { sessionId, jid } = request.params;
+  if (!/^[a-zA-Z0-9_-]{2,40}$/.test(sessionId) || !/^[0-9]+(?::[0-9]+)?@(?:s\.whatsapp\.net|lid)$/.test(jid)) {
+    response.status(400).json({ error_code: 'INVALID_CONTACT_JID', message: 'Invalid WhatsApp contact JID' });
+    return;
+  }
+  response.json({
+    avatar_url: await fetchProfilePicture(sessionId, jid)
+  });
 });
 
 app.post('/sessions/:sessionId/logout', async (request, response) => {

@@ -5,11 +5,20 @@ export interface NavItemManifest {
   iconKey: string;
   enabled: boolean;
   section: string;
+  accent?: string;
   apiPrefix?: string;
   children?: NavItemManifest[];
 }
 
 export const navigation: NavItemManifest[] = [
+  {
+    id: "home",
+    label: "Home",
+    href: "/",
+    iconKey: "house",
+    enabled: true,
+    section: "workspace",
+  },
   {
     id: "meta-ads",
     label: "Meta Ads",
@@ -17,6 +26,7 @@ export const navigation: NavItemManifest[] = [
     iconKey: "chart-line",
     enabled: true,
     section: "workspace",
+    accent: "#5B6EE1",
     apiPrefix: "/api/meta-hierarchy",
     children: [
       { id: "meta-hierarchy-tree", label: "Tree & Extract", href: "/meta-hierarchy/tree", iconKey: "folder-tree", enabled: true, section: "meta-hierarchy", apiPrefix: "/api/meta-hierarchy" },
@@ -26,11 +36,12 @@ export const navigation: NavItemManifest[] = [
   },
   {
     id: "ads-configuration",
-    label: "Noyau / Connections",
+    label: "Connections",
     href: "/ads-configuration",
     iconKey: "plug",
     enabled: true,
     section: "workspace",
+    accent: "#5B6EE1",
     children: [
       { id: "ads-providers", label: "Providers", href: "/ads-configuration", iconKey: "server", enabled: true, section: "configuration", apiPrefix: "/api/providers" },
       { id: "ads-variables", label: "Variables & Keys", href: "/ads-configuration/variables", iconKey: "key", enabled: true, section: "configuration", apiPrefix: "/api/providers" },
@@ -45,6 +56,7 @@ export const navigation: NavItemManifest[] = [
     iconKey: "whatsapp",
     enabled: true,
     section: "workspace",
+    accent: "#16A36A",
     apiPrefix: "/api/whatsapp-web",
     children: [
       { id: "whatsapp-inbox", label: "Inbox & Chat", href: "/whatsapp-web", iconKey: "inbox", enabled: true, section: "whatsapp", apiPrefix: "/api/whatsapp-web" },
@@ -60,6 +72,7 @@ export const navigation: NavItemManifest[] = [
     section: "workspace",
     apiPrefix: "/api/pages",
   },
-  { id: "messaging", label: "Messaging", href: "/messaging", iconKey: "comments", enabled: true, section: "workspace", apiPrefix: "/api/messaging" },
-  { id: "ai-agent", label: "AI Agent", href: "/ai-agent", iconKey: "robot", enabled: true, section: "workspace", apiPrefix: "/api/ai-agent" },
+  { id: "messaging", label: "Messaging", href: "/messaging", iconKey: "comments", enabled: true, section: "workspace", accent: "#16A36A", apiPrefix: "/api/messaging" },
+  { id: "ai-agent", label: "AI Chat", href: "/ai-agent", iconKey: "robot", enabled: true, section: "workspace", accent: "#8B5CF6", apiPrefix: "/api/ai-agent" },
+  { id: "settings", label: "Settings", href: "/settings", iconKey: "gear", enabled: true, section: "workspace" },
 ];

@@ -41,6 +41,11 @@ export interface WhatsAppCustomerProfile {
   session_id: string;
   phone_number: string;
   extracted_name: string | null;
+  display_name?: string | null;
+  avatar_url?: string | null;
+  last_message_preview?: string | null;
+  last_message_at?: string | null;
+  unread_count?: number;
   last_product: string | null;
   last_intent: string | null;
   last_tone: string | null;

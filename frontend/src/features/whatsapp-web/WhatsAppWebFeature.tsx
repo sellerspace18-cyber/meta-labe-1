@@ -2,8 +2,9 @@
 
 import QRCode from "qrcode";
 import { useEffect, useMemo, useRef, useState } from "react";
+import { MessageSquare, Send, Smartphone, Zap } from "lucide-react";
 
-import { ErrorMessage, Icon, Modal, PageHeader, Panel, useToast } from "@/components/ui";
+import { ErrorMessage, Modal, PageHeader, Panel, useToast } from "@/components/ui";
 import { API_BASE } from "@/services/api";
 import {
   analyzeWhatsAppCustomer,
@@ -107,6 +108,7 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
   const [bulkDelayMax, setBulkDelayMax] = useState(25);
   const [bulkJob, setBulkJob] = useState<Awaited<ReturnType<typeof createWhatsAppBulkSend>> | null>(null);
   const [unreadSessionIds, setUnreadSessionIds] = useState<Set<string>>(new Set());
+  const [conversationPaneCollapsed, setConversationPaneCollapsed] = useState(false);
   const activeSessionRef = useRef(activeSessionId);
   const selectedPhoneRef = useRef(selectedPhone);
   activeSessionRef.current = activeSessionId;
@@ -888,7 +890,6 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
       <PageHeader
         eyebrow="WHATSAPP WEB"
         title="WhatsApp Web"
-        subtitle="A calm workspace for chats, broadcasts, saved replies, and session AI control."
       />
       {error && <ErrorMessage>{error}</ErrorMessage>}
       {notice && <p className="success-message" role="status">{notice}</p>}
@@ -899,30 +900,41 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
         </div>
       )}
       <div className={styles.workspace}>
-        <nav className={styles.iconRail} aria-label="WhatsApp Web views">
+        <nav className={styles.submenuBar} aria-label="WhatsApp Web views">
+          <div className={styles.submenuItems}>
           {([
-            ["chats", "comments", "Chats"],
-            ["bulk", "paper-plane", "Bulk Send"],
-            ["quick", "bolt", "Quick Replies"],
-            ["sessions", "mobile-screen-button", "Sessions & AI"],
-          ] as const).map(([key, icon, label]) => (
+            ["chats", MessageSquare, "Chats"],
+            ["bulk", Send, "Bulk Send"],
+            ["quick", Zap, "Quick Replies"],
+            ["sessions", Smartphone, "Sessions & AI"],
+          ] as const).map(([key, SubmenuIcon, label]) => (
             <button
               key={key}
               type="button"
-              className={`${styles.iconRailButton} ${activeView === key ? styles.iconRailActive : ""}`}
+              className={`${styles.submenuButton} ${activeView === key ? styles.submenuActive : ""}`}
               aria-current={activeView === key ? "page" : undefined}
               title={label}
               onClick={() => setActiveView(key)}
             >
-              <Icon name={icon} />
+              <SubmenuIcon size={16} strokeWidth={2} aria-hidden="true" />
               <span>{label}</span>
             </button>
           ))}
+          </div>
+          <button
+            className={`${styles.liveIndicator} ${liveStream ? styles.liveIndicatorOn : ""}`}
+            type="button"
+            aria-pressed={liveStream}
+            onClick={() => setLiveStream((current) => !current)}
+          >
+            <span className={styles.liveDot} />
+            {liveStream ? "Live" : "Pause"} Stream
+          </button>
         </nav>
         <main className={styles.workspaceCanvas}>
           {activeView === "chats" && (
-            <div className={styles.inbox}>
-              <div>
+            <div className={`${styles.inbox} ${conversationPaneCollapsed ? styles.inboxCollapsed : ""}`}>
+              <div className={styles.conversationPane}>
                 <CustomerListPanel
                   sessions={safeSessions}
                   sessionFilterId={sessionFilterId}
@@ -935,17 +947,9 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
                   onSelectCustomer={(sessionId, phoneNumber) => void loadThread(sessionId, phoneNumber)}
                   onFilterSession={filterConversations}
                   onRefresh={() => void refreshCustomers()}
+                  collapsed={conversationPaneCollapsed}
+                  onToggleCollapsed={() => setConversationPaneCollapsed((current) => !current)}
                 />
-                <div className={styles.liveActions}>
-                  <button
-                    className={`button ${liveStream ? "button-primary" : "button-secondary"}`}
-                    type="button"
-                    aria-pressed={liveStream}
-                    onClick={() => setLiveStream((current) => !current)}
-                  >
-                    {liveStream ? "Pause Live Stream" : "Resume Live Stream"}
-                  </button>
-                </div>
               </div>
               <div
                 className={styles.threadTint}
@@ -1060,15 +1064,19 @@ export function WhatsAppWebFeature({ view = "inbox" }: { view?: "inbox" | "sessi
                 </span>
               </div>
               {activeSessionId && (
-                <div className={styles.traceCard} role="status">
-                  <strong>Last Auto-Reply Trace</strong>
-                  <span>{trace?.incoming_timestamp ? new Date(trace.incoming_timestamp).toLocaleString() : "No inbound message"}</span>
-                  {trace?.steps?.length ? (
-                    <ol>{trace.steps.map((step, index) => (
-                      <li key={`${step.step}-${index}`}><b>{step.step}</b> · {step.status}{step.reason ? ` · ${step.reason}` : ""}</li>
-                    ))}</ol>
-                  ) : <span>{trace?.step || "idle"} · {trace?.status || "idle"}{trace?.reason ? ` · ${trace.reason}` : ""}</span>}
-                </div>
+                <details className={styles.traceCard}>
+                  <summary>
+                    <strong>Last Auto-Reply Trace</strong>
+                    <span>{trace?.incoming_timestamp ? new Date(trace.incoming_timestamp).toLocaleString() : "No inbound message"}</span>
+                  </summary>
+                  <div>
+                    {trace?.steps?.length ? (
+                      <ol>{trace.steps.map((step, index) => (
+                        <li key={`${step.step}-${index}`}><b>{step.step}</b> · {step.status}{step.reason ? ` · ${step.reason}` : ""}</li>
+                      ))}</ol>
+                    ) : <span>{trace?.step || "idle"} · {trace?.status || "idle"}{trace?.reason ? ` · ${trace.reason}` : ""}</span>}
+                  </div>
+                </details>
               )}
               <SessionManagerBar
                 sessions={safeSessions}

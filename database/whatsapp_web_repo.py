@@ -11,6 +11,7 @@ from logger import ErrorCode, log_error
 
 _PROFILE_FIELDS = {
     "session_id", "extracted_name", "ai_paused",
+    "display_name", "avatar_url", "last_message_preview", "unread_count",
     "last_channel_type",
     "last_session_id",
     "last_product",
@@ -404,7 +405,8 @@ def upsert_customer_profile(
         if column in {"session_id", "phone_number", "created_at", "total_messages"}:
             continue
         if column in {"last_message_at", "last_session_id", "extracted_name",
-                      "last_product", "last_intent", "last_tone", "anomaly_reason"}:
+                      "display_name", "avatar_url", "last_product", "last_intent",
+                      "last_tone", "anomaly_reason"}:
             updates.append(
                 f"`{column}` = COALESCE(VALUES(`{column}`), `{column}`)"
             )
